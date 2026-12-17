@@ -1,0 +1,103 @@
+name: Windows app
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt pytest
+      - run: python -m pytest -q tests
+
+  build:
+    name: Build CrateMate.exe
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        run: python -m pip install -r requirements.txt numpy pyinstaller
+      - name: Check tag matches app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          app=$(python -c "import re;print(re.search(r'^VERSION = \"(v[^\"]+)\"', open('cratemate.py',encoding='utf-8').read(), re.M).group(1))")
+          if [ "$app" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match VERSION $app in cratemate.py"; exit 1
+          fi
+      - name: Build
+        run: python packaging/build_windows.py
+      - name: Smoke test the .exe
+        shell: pwsh
+        env:
+          CRATEMATE_CONFIG_DIR: ${{ runner.temp }}\cm-config
+        run: |
+          .\dist\CrateMate.exe --version
+          .\dist\CrateMate.exe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "--help failed" }
+          # First-run wizard + interactive menu must accept defaults and quit
+          # cleanly on end-of-input (empty stdin)
+          cmd /c "dist\CrateMate.exe < NUL"
+          if ($LASTEXITCODE -ne 0) { throw "interactive menu failed" }
+          if (-not (Test-Path "$env:CRATEMATE_CONFIG_DIR\config.json")) { throw "first-run config not written" }
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem dist\*.zip, dist\CrateMate.exe | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Out-File -Encoding ascii dist\SHA256SUMS.txt
+          Get-Content dist\SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CrateMate-windows
+          path: |
+            dist/*.zip
+            dist/CrateMate.exe
+            dist/SHA256SUMS.txt
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: CrateMate-windows
+          path: dist
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          awk -v tag="${GITHUB_REF_NAME}" '
+            /^## / { if (found) exit; if (index($0, tag)) { found=1; next } }
+            found { print }' CHANGELOG.md > notes.md
+          test -s notes.md || echo "CrateMate ${GITHUB_REF_NAME}" > notes.md
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/*.zip dist/CrateMate.exe dist/SHA256SUMS.txt \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "CrateMate ${GITHUB_REF_NAME} — Windows app" \
+            --notes-file notes.md

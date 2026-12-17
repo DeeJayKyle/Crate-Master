@@ -2,15 +2,17 @@
 """
 CrateMate — Smart music file organizer.
 
-Parses artist/title/mix info from filenames, fetches album art from Spotify,
-writes clean tags, and copies files to your library with normalized names.
+Parses artist/title/mix info from filenames, fetches album art and tags from
+iTunes (plus Spotify/Discogs when configured), writes clean tags, and copies
+files to your library with normalized names.
 
-No manual intervention. Your originals are never touched.
+Your originals are never touched during import.
 
 Usage:
-    python3 cratemate.py /path/to/downloads
-    python3 cratemate.py /path/to/downloads --dry-run
-    python3 cratemate.py  (opens folder picker)
+    cratemate                         (interactive menu)
+    cratemate /path/to/downloads
+    cratemate /path/to/downloads --dry-run
+    cratemate --help                  (all operations)
 """
 
 import argparse
@@ -23,7 +25,6 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 import time
 import unicodedata
 from io import BytesIO
@@ -34,12 +35,110 @@ import requests
 from dotenv import load_dotenv
 from PIL import Image
 
-_SCRIPT_DIR = Path(__file__).resolve().parent
-CONFIG_DIR = Path.home() / ".config" / "cratemate"
-# Load API keys: prefer ~/.config/cratemate/.env (works after pip install),
-# fall back to script directory (convenient for local dev).
-load_dotenv(CONFIG_DIR / ".env")
-load_dotenv(_SCRIPT_DIR / ".env", override=False)
+IS_WINDOWS = sys.platform == "win32"
+IS_FROZEN = bool(getattr(sys, "frozen", False))  # running as a PyInstaller .exe
+
+# Directory holding the program itself. For a frozen .exe this is the folder
+# the .exe lives in (not PyInstaller's temporary unpack dir), so a portable
+# .env or ffmpeg.exe can sit right next to CrateMate.exe.
+_SCRIPT_DIR = (Path(sys.executable).resolve().parent if IS_FROZEN
+               else Path(__file__).resolve().parent)
+
+
+def _default_config_dir() -> Path:
+    """Per-user config directory.
+
+    macOS/Linux: ~/.config/cratemate. Windows: %APPDATA%\\CrateMate, unless a
+    ~/.config/cratemate folder already exists (keeps pre-1.5 installs working).
+    CRATEMATE_CONFIG_DIR overrides both.
+    """
+    override = os.environ.get("CRATEMATE_CONFIG_DIR")
+    if override:
+        return Path(os.path.expanduser(override))
+    legacy = Path.home() / ".config" / "cratemate"
+    if IS_WINDOWS and not legacy.exists() and os.environ.get("APPDATA"):
+        return Path(os.environ["APPDATA"]) / "CrateMate"
+    return legacy
+
+
+CONFIG_DIR = _default_config_dir()
+# Load API keys: prefer the config-dir .env (works after pip install / for the
+# .exe), fall back to the program directory (local dev or portable installs).
+load_dotenv(CONFIG_DIR / ".env", encoding="utf-8")
+load_dotenv(_SCRIPT_DIR / ".env", override=False, encoding="utf-8")
+
+
+def _setup_console() -> None:
+    """Make console output safe on every platform.
+
+    - Never crash on characters the console encoding can't represent
+      (Windows cp1252 consoles/pipes choke on ♪ █ → ✓ etc.).
+    - On Windows 10+, enable ANSI escape processing so colors and the
+      progress bar render instead of printing raw escape codes.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+            if IS_WINDOWS and (stream.encoding or "").lower() not in ("utf-8", "utf8"):
+                stream.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+            for handle_id in (-11, -12):  # STD_OUTPUT_HANDLE, STD_ERROR_HANDLE
+                handle = kernel32.GetStdHandle(handle_id)
+                mode = ctypes.c_uint32()
+                if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                    kernel32.SetConsoleMode(
+                        handle, mode.value | ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+        except Exception:
+            pass
+
+
+def _colors_supported() -> bool:
+    """ANSI colors only when writing to a real terminal (honours NO_COLOR)."""
+    if os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("FORCE_COLOR"):
+        return True
+    try:
+        return sys.stdout.isatty()
+    except Exception:
+        return False
+
+
+def ffmpeg_install_hint() -> str:
+    """Platform-appropriate instructions for installing FFmpeg."""
+    if IS_WINDOWS:
+        return ("Install with: winget install Gyan.FFmpeg  "
+                "(or put ffmpeg.exe and ffprobe.exe next to CrateMate.exe)")
+    if sys.platform == "darwin":
+        return "Install with: brew install ffmpeg"
+    return "Install with your package manager, e.g.: sudo apt install ffmpeg"
+
+
+def _tool_path(name: str) -> str:
+    """Resolve ffmpeg/ffprobe: prefer a copy next to the program, else PATH."""
+    exe = name + (".exe" if IS_WINDOWS else "")
+    local = _SCRIPT_DIR / exe
+    if local.is_file():
+        return str(local)
+    return shutil.which(name) or name
+
+
+def _clean_path_input(raw: str) -> str:
+    """Normalise a typed/pasted path: trims whitespace and surrounding quotes
+    (Windows Explorer's "Copy as path" wraps paths in double quotes, and
+    drag-and-drop into a terminal often adds quotes or escaped spaces)."""
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in "'\"":
+        s = s[1:-1].strip()
+    if not IS_WINDOWS:
+        s = s.replace("\\ ", " ")
+    return s
 
 # ── CONFIG ──────────────────────────────────────────────────────────────────
 
@@ -59,15 +158,16 @@ def load_config() -> dict:
         except Exception:
             pass
     try:
-        return json.loads(CONFIG_FILE.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):  # missing, unreadable, or corrupt config
         return {}
 
 
 def save_config(config: dict) -> None:
     """Save persistent config to ~/.config/cratemate/config.json."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_FILE.write_text(json.dumps(config, indent=2) + "\n")
+    CONFIG_FILE.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
 
 def get_library_dir() -> Path:
@@ -78,7 +178,7 @@ def get_library_dir() -> Path:
 
 def set_library_dir(path: str | Path) -> Path:
     """Save a new library directory to persistent config. Returns the resolved Path."""
-    path = Path(os.path.expanduser(str(path))).resolve()
+    path = Path(os.path.expanduser(_clean_path_input(str(path)))).resolve()
     config = load_config()
     config["library_dir"] = str(path)
     save_config(config)
@@ -93,7 +193,7 @@ SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "")
 DISCOGS_USER_TOKEN = os.environ.get("DISCOGS_USER_TOKEN", "")
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-GEMINI_MODEL = "gemini-3.1-flash-lite"
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
 GEMINI_BATCH_SIZE = 30  # filenames per API call
 
 AUDIO_EXTENSIONS = {".mp3", ".flac", ".aiff", ".aif", ".wav", ".m4a", ".ogg", ".opus"}
@@ -353,7 +453,7 @@ def spotify_search(artist: str, title: str) -> dict | None:
 def fetch_art(url: str, max_size: int = ART_MAX_SIZE) -> bytes | None:
     """Download album art, resize if needed, return as JPEG bytes."""
     try:
-        resp = requests.get(url, timeout=15, headers={"User-Agent": "CrateMate/1.0"})
+        resp = requests.get(url, timeout=15, headers={"User-Agent": USER_AGENT})
         resp.raise_for_status()
         img = Image.open(BytesIO(resp.content))
         if img.mode != "RGB":
@@ -381,7 +481,7 @@ def discogs_search_art(artist, title):
             params={"q": query, "type": "release", "per_page": 5},
             headers={
                 "Authorization": f"Discogs token={DISCOGS_USER_TOKEN}",
-                "User-Agent": "CrateMate/1.0",
+                "User-Agent": USER_AGENT,
             },
             timeout=10,
         )
@@ -410,7 +510,7 @@ def discogs_search_genre(artist: str, title: str) -> str:
             params={"q": query, "type": "release", "per_page": 3},
             headers={
                 "Authorization": f"Discogs token={DISCOGS_USER_TOKEN}",
-                "User-Agent": "CrateMate/1.0",
+                "User-Agent": USER_AGENT,
             },
             timeout=10,
         )
@@ -431,6 +531,21 @@ def discogs_search_genre(artist: str, title: str) -> str:
 
 
 # ── ITUNES SEARCH ──────────────────────────────────────────────────────────
+
+USER_AGENT = "CrateMate/1.5 (+https://github.com/deejaykyle/crate-master)"
+ITUNES_MIN_DELAY = 0.35  # seconds between iTunes calls (smooths bursts)
+_itunes_cache: dict[str, list] = {}
+_itunes_state = {"disabled": False}
+_last_itunes_call = 0.0
+
+
+def _itunes_throttle() -> None:
+    global _last_itunes_call
+    elapsed = time.time() - _last_itunes_call
+    if elapsed < ITUNES_MIN_DELAY:
+        time.sleep(ITUNES_MIN_DELAY - elapsed)
+    _last_itunes_call = time.time()
+
 
 def itunes_search(artist: str, title: str) -> dict | None:
     """Search the iTunes catalog for a track. No API key required.
@@ -462,17 +577,47 @@ def itunes_search(artist: str, title: str) -> dict | None:
         ])
 
     def _query_itunes(artist_q: str, title_q: str):
-        try:
-            resp = requests.get(
-                "https://itunes.apple.com/search",
-                params={"term": f"{artist_q} {title_q}".strip(),
-                        "media": "music", "entity": "song", "limit": 10},
-                timeout=8,
-            )
-            resp.raise_for_status()
-            results = resp.json().get("results", [])
-        except Exception:
+        term = f"{artist_q} {title_q}".strip()
+        cache_key = term.lower()
+        if cache_key in _itunes_cache:
+            return _itunes_cache[cache_key]
+        if _itunes_state["disabled"]:
             return []
+        results = None
+        rate_limited = False
+        # Apple's Search API allows roughly 20 requests/minute and answers
+        # bursts with 403/429. Back off and retry instead of silently
+        # reporting "no match" for the rest of a large import.
+        for wait in (0, 15, 45):
+            if wait:
+                print(f"    iTunes rate limit — waiting {wait}s...")
+                time.sleep(wait)
+            _itunes_throttle()
+            try:
+                resp = requests.get(
+                    "https://itunes.apple.com/search",
+                    params={"term": term, "media": "music",
+                            "entity": "song", "limit": 10},
+                    headers={"User-Agent": USER_AGENT},
+                    timeout=8,
+                )
+                if resp.status_code in (403, 429, 503):
+                    rate_limited = True
+                    continue
+                rate_limited = False
+                resp.raise_for_status()
+                results = resp.json().get("results", [])
+                break
+            except Exception:
+                break
+        if results is None:
+            if rate_limited:
+                # Still refused after ~1 minute of backing off: stop asking for
+                # the rest of this run instead of stalling on every file.
+                _itunes_state["disabled"] = True
+                print("    iTunes is refusing requests — skipping iTunes for the rest of this run")
+            return []  # don't cache failures — a later call may succeed
+        _itunes_cache[cache_key] = results
         # Sort: standalone singles/EPs before compilations so that when title
         # scores are equal the original release wins over a festival set or mix.
         return sorted(results, key=_is_compilation)
@@ -727,8 +872,10 @@ def gemini_fix_names(filenames):
             resp = requests.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/"
                 f"{GEMINI_MODEL}:generateContent",
-                params={"key": GEMINI_API_KEY},
-                headers={"Content-Type": "application/json"},
+                # Key goes in a header, not the URL — otherwise any HTTP
+                # error message (printed to the console) would leak it.
+                headers={"Content-Type": "application/json",
+                         "x-goog-api-key": GEMINI_API_KEY},
                 json={
                     "contents": [{"parts": [{"text": GEMINI_PROMPT + json.dumps(batch_stems)}]}],
                     "generationConfig": {
@@ -929,16 +1076,35 @@ def smart_title(s: str) -> str:
 
 # ── SAFE FILENAME ───────────────────────────────────────────────────────────
 
-def safe_filename(s: str) -> str:
-    """Make a string safe for use as a filename."""
+_WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL",
+                     *(f"COM{i}" for i in range(1, 10)),
+                     *(f"LPT{i}" for i in range(1, 10))}
+SAFE_NAME_MAX = 150  # chars per name component — leaves room for folders + ext
+
+
+def safe_filename(s: str, max_len: int = SAFE_NAME_MAX) -> str:
+    """Make a string safe for use as a filename on Windows, macOS and Linux."""
     # Normalize unicode
     s = unicodedata.normalize("NFC", s)
     # Replace slash with comma (common for collabs: "Artist1/Artist2")
     s = s.replace("/", ", ")
+    # Control characters (tabs, newlines, NUL...) are invalid or invisible
+    s = "".join(" " if unicodedata.category(c) == "Cc" else c for c in s)
     # Remove other unsafe chars
     s = re.sub(r'[<>:"|?*\\]', "", s)
     s = re.sub(r"\s+", " ", s).strip()
+    if len(s) > max_len:
+        s = s[:max_len].rstrip()
     s = s.strip(". ")
+    return s
+
+
+def safe_component(s: str) -> str:
+    """safe_filename() for a whole path component (e.g. a genre folder).
+    Windows refuses device names like CON, NUL or COM1 as file/folder names."""
+    s = safe_filename(s) or "_"
+    if s.split(".")[0].strip().upper() in _WINDOWS_RESERVED:
+        s = "_" + s
     return s
 
 
@@ -948,8 +1114,31 @@ def find_audio_files(directory: str | Path) -> list[Path]:
     """Find all audio files recursively, sorted by path."""
     return sorted(
         f for f in Path(directory).rglob("*")
-        if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS
+        if f.suffix.lower() in AUDIO_EXTENSIONS
+        and not _is_junk_file(f)
+        and f.is_file()
     )
+
+
+def _is_within(path: Path, parent: Path) -> bool:
+    """True if ``path`` is ``parent`` or lies inside it (resolved paths)."""
+    try:
+        Path(path).resolve().relative_to(Path(parent).resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _is_junk_file(f: Path) -> bool:
+    """macOS AppleDouble files ("._Track.mp3", common on USB sticks and
+    network shares) and our own temp files are not music."""
+    return f.name.startswith("._") or f.name.startswith(".__cmtmp__")
+
+
+def _same_name(a: Path, b: Path) -> bool:
+    """Exact, case-sensitive path comparison. WindowsPath.__eq__ ignores case,
+    which would make case-only renames ("dj x" → "DJ X") look like no-ops."""
+    return str(a) == str(b)
 
 
 def _safe_rename(old: Path, new_name: str) -> Path | None:
@@ -961,7 +1150,7 @@ def _safe_rename(old: Path, new_name: str) -> Path | None:
     blocked the rename.
     """
     new = old.parent / new_name
-    if new == old:
+    if _same_name(new, old):
         return old
     if new.exists() and not old.samefile(new):
         return None  # a different file already has that name — refuse
@@ -1007,7 +1196,7 @@ def search_cover_art(artist: str, title: str) -> tuple[bytes | None, str | None]
         if art_data:
             return art_data, "iTunes"
 
-    search_artist = artist if artist else title
+    search_artist = artist  # empty is fine: the searchers fall back to title-only queries
     spotify = spotify_search(search_artist, title)
     if spotify and spotify.get("art_url"):
         art_data = fetch_art(spotify["art_url"])
@@ -1085,13 +1274,16 @@ def print_import_summary(stats: ImportStats) -> None:
 
 def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
                   gemini_names: dict | None = None, source_folder: Path | None = None,
-                  stats: ImportStats | None = None, convert_flac: bool = False) -> None:
-    """Process a single music file: parse, tag, fetch art, copy."""
+                  stats: ImportStats | None = None,
+                  convert_flac: bool = False) -> Path | None:
+    """Process a single music file: parse, tag, fetch art, copy.
+
+    Returns the path of the new library file, or None if nothing was copied."""
     filepath = Path(filepath)
     ext = filepath.suffix.lower()
 
     if ext not in AUDIO_EXTENSIONS:
-        return
+        return None
 
     print(f"\n  {filepath.name}")
 
@@ -1119,7 +1311,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
         print("    Skipping: couldn't parse title")
         if stats:
             stats.skipped_parse_fail += 1
-        return
+        return None
 
     # ── 2. iTunes lookup (primary) ──────────────────────────────────────────
     art_data = None
@@ -1173,7 +1365,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
 
     # ── 3. Spotify — genre override when iTunes genre is too broad ──────────
     if genre.lower() in _ITUNES_BROAD_GENRES or not itunes:
-        search_artist = artist if artist else title
+        search_artist = artist  # empty is fine: the searchers fall back to title-only queries
         spotify = spotify_search(search_artist, title)
         if spotify:
             if spotify.get("genre"):
@@ -1189,7 +1381,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
 
     # ── 4. Discogs — art-only last resort ───────────────────────────────────
     if not art_data:
-        search_artist = artist if artist else title
+        search_artist = artist  # empty is fine: the searchers fall back to title-only queries
         discogs_url = discogs_search_art(search_artist, title)
         if discogs_url:
             art_data = fetch_art(discogs_url)
@@ -1224,20 +1416,25 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
     else:
         print(f"    -> {dest_name}")
 
+    # When converting, the file that ends up in the library is the .mp3 —
+    # check for it too, or every re-import would copy the FLAC again.
+    final_path = (dest_path.with_suffix(".mp3")
+                  if convert_flac and ext == ".flac" else dest_path)
+
     if dry_run:
         print("    (dry run — not copying)")
         if stats:
             stats.imported += 1
             stats.genres[genre] = stats.genres.get(genre, 0) + 1
-        return
+        return None
 
     # ── 6. Copy file (never touch original) ─────────────────────────────────
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    if dest_path.exists():
+    if dest_path.exists() or final_path.exists():
         print("    Already exists — skipping")
         if stats:
             stats.skipped_existing += 1
-        return
+        return None
+    dest_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(filepath, dest_path)
     if stats:
         stats.imported += 1
@@ -1246,23 +1443,21 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
 
     # 6b. Convert FLAC to MP3 in-place if requested
     if convert_flac and ext == ".flac":
-        mp3_dest = dest_path.with_suffix(".mp3")
-        if mp3_dest.exists():
-            print(f"    MP3 already exists — skipping conversion")
+        mp3_dest = final_path
+        print(f"    Converting to 320kbps MP3...", end="", flush=True)
+        flac_size = dest_path.stat().st_size
+        if convert_flac_to_mp3(dest_path, mp3_dest):
+            mp3_size = mp3_dest.stat().st_size
+            print(f"  {C_DIM}[{flac_size//(1024*1024)}MB → {mp3_size//(1024*1024)}MB]{C_RESET}")
+            dest_path.unlink()
+            dest_path = mp3_dest
         else:
-            print(f"    Converting to 320kbps MP3...", end="", flush=True)
-            flac_size = dest_path.stat().st_size
-            if convert_flac_to_mp3(dest_path, mp3_dest):
-                mp3_size = mp3_dest.stat().st_size
-                print(f"  {C_DIM}[{flac_size//(1024*1024)}MB → {mp3_size//(1024*1024)}MB]{C_RESET}")
-                dest_path.unlink()
-                dest_path = mp3_dest
-            else:
-                print(f"  {C_RED}failed — keeping FLAC{C_RESET}")
+            print(f"  {C_RED}failed — keeping FLAC{C_RESET}")
 
     # ── 7. Write all tags to the copy ───────────────────────────────────────
-    # Title and mix always come from our filename parser — never overwritten by
-    # the API — so extended/radio/remix info is always preserved correctly.
+    # The mix is always parsed from the filename and re-appended, so
+    # extended/radio/remix info is preserved even when the base title comes
+    # from iTunes' canonical catalog entry.
     try:
         mf = mediafile.MediaFile(str(dest_path))
         if artist:
@@ -1278,21 +1473,32 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
                 mf.year = int(year)
             except (ValueError, TypeError):
                 pass
-        mf.art = None  # strip promo/junk art
         if art_data:
-            mf.art = art_data
+            mf.art = art_data  # replaces promo/junk art
+        elif mf.art and len(mf.art) < ART_JUNK_THRESHOLD:
+            mf.art = None      # strip tiny placeholder art, keep real artwork
         mf.save()
     except Exception as e:
         print(f"    Warning: couldn't write tags: {e}")
         if stats:
             stats.errors += 1
+    return dest_path
 
 
 def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
                     use_gemini: bool = False, convert_flac: bool = False) -> None:
     """Process all music files in a folder (recursive)."""
-    folder = Path(folder)
+    folder = Path(folder).resolve()
+    library_dir = Path(library_dir).resolve()
     files = find_audio_files(folder)
+
+    # Never re-import the library into itself (e.g. importing ~/Music when
+    # the library is ~/Music/DJ_Library).
+    if _is_within(library_dir, folder):
+        before = len(files)
+        files = [f for f in files if not _is_within(f, library_dir)]
+        if before != len(files):
+            print(f"Skipping {before - len(files)} file(s) that are already inside the library")
 
     if not files:
         print(f"No music files found in {folder}")
@@ -1312,13 +1518,29 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
     stats = ImportStats(total_files=len(files), start_time=time.time())
     progress = _start_progress(len(files), "Importing")
 
-    for i, f in enumerate(files, 1):
-        progress.update(i - 1, f"Importing {f.name[:40]}")
-        process_file(f, library_dir, dry_run, gemini_names, source_folder=folder, stats=stats, convert_flac=convert_flac)
-        progress.update(i)
-
-    _end_progress(progress)
+    undo_actions: list[dict] = []
+    try:
+        for i, f in enumerate(files, 1):
+            progress.update(i - 1, f"Importing {f.name[:40]}")
+            try:
+                dest = process_file(f, library_dir, dry_run, gemini_names,
+                                    source_folder=folder, stats=stats,
+                                    convert_flac=convert_flac)
+                if dest:
+                    undo_actions.append({"type": "copy", "src": str(f), "dest": str(dest)})
+            except OSError as e:
+                # One bad file (permissions, path too long, disk full...) must
+                # not abort the whole import.
+                print(f"    {C_RED}Error: {e}{C_RESET}")
+                stats.errors += 1
+            progress.update(i)
+    finally:
+        _end_progress(progress)
+        if not dry_run:
+            _save_undo("Import", undo_actions)
     print_import_summary(stats)
+    if undo_actions:
+        print(f"  {C_DIM}Undo with 'u' in the menu or --undo (removes the imported copies){C_RESET}")
     print(f"Library: {library_dir}")
 
 
@@ -1404,6 +1626,7 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
 
     updated = 0
     skipped = 0
+    undo_actions: list[dict] = []
 
     progress = _start_progress(len(files), "Fixing tags")
     for i, filepath in enumerate(files, 1):
@@ -1452,7 +1675,7 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
 
         # ── Spotify (genre override when iTunes genre too broad) ─────────────
         if not itunes or not new_genre or new_genre.lower() in _ITUNES_BROAD_GENRES:
-            search_artist = artist if artist else title_clean
+            search_artist = artist  # empty is fine: the searchers fall back to title-only queries
             spotify = spotify_search(search_artist, title_clean)
             if spotify:
                 if spotify.get("genre"):
@@ -1541,23 +1764,50 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
             if art_data:
                 mf.art = art_data
             mf.save()
-            # Rename the file to match the corrected artist/title (mix preserved).
-            if (artist_changed or title_changed) and final_artist:
-                ext = filepath.suffix
-                new_name = (f"{safe_filename(final_artist)} - {safe_filename(new_base_title)}"
-                            + (f" ({safe_filename(mix)})" if mix else "") + ext)
-                if _safe_rename(filepath, new_name) is None:
-                    print(f"    {C_YELLOW}tags fixed; rename skipped "
-                          f"(a different file named {new_name} exists){C_RESET}")
-            print(f"    Tags updated!")
-            updated += 1
         except Exception as e:
             print(f"    Warning: couldn't write tags: {e}")
             skipped += 1
+            progress.update(i)
+            continue
+        print(f"    Tags updated!")
+        updated += 1
+        # Rename the file to match the corrected artist/title (mix preserved).
+        if (artist_changed or title_changed) and final_artist:
+            ext = filepath.suffix
+            new_name = (f"{safe_filename(final_artist)} - {safe_filename(new_base_title)}"
+                        + (f" ({safe_filename(mix)})" if mix else "") + ext)
+            try:
+                renamed_to = _safe_rename(filepath, new_name)
+                if renamed_to is None:
+                    print(f"    {C_YELLOW}tags fixed; rename skipped "
+                          f"(a different file named {new_name} exists){C_RESET}")
+                elif not _same_name(renamed_to, filepath):
+                    undo_actions.append({"type": "rename", "src": str(filepath),
+                                         "dest": str(renamed_to)})
+            except OSError as e:
+                # e.g. the file is open in Rekordbox/Serato on Windows
+                print(f"    {C_YELLOW}tags fixed; rename failed: {e}{C_RESET}")
         progress.update(i)
 
     _end_progress(progress)
+    _save_undo("Fix tags (renames)", undo_actions)
     print(f"\nDone! Updated {updated} file(s), skipped {skipped}. Library: {library_dir}")
+
+
+def _dedup_remix_key(mix: str) -> str:
+    """Normalised identity of a named remix/edit, or "" for generic versions.
+
+    'Original Mix', 'Extended', 'Radio Edit', 'Club Mix' → '' (same track);
+    'Skrillex Remix', 'Bob Sinclar Edit' → 'skrillex remix' / 'bob sinclar edit'.
+    """
+    if not mix:
+        return ""
+    rest = re.sub(r"\b(original|extended|club|radio|edit|mix|version|cut|"
+                  r"short|long|remaster(ed)?|\d+)\b", "", mix, flags=re.IGNORECASE)
+    rest = re.sub(r"\s+", " ", _DEDUP_NORM.sub("", rest.lower())).strip()
+    if not rest:
+        return ""
+    return re.sub(r"\s+", " ", _DEDUP_NORM.sub("", mix.lower())).strip()
 
 
 def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
@@ -1586,10 +1836,15 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
         return re.sub(r"\s+", " ", s).strip()
 
     def canonical_key(filepath: Path) -> tuple[str, str]:
-        artist, title, _mix = parse_library_filename(filepath)
+        artist, title, mix = parse_library_filename(filepath)
         title = _DEDUP_MIX.sub("", title)
         title = _DEDUP_FEAT.sub("", title)
         artist_parts = sorted(_DEDUP_SEP.split(artist))
+        # Generic versions (Original/Extended/Radio...) collapse together, but
+        # a named remix/edit ("Skrillex Remix") is a different track for a DJ.
+        remix = _dedup_remix_key(mix)
+        if remix:
+            title = f"{title} [{remix}]"
         return (_norm(" ".join(artist_parts)), _norm(title))
 
     def quality_score(filepath: Path):
@@ -1628,6 +1883,9 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
             cluster = [f_i]
             for j, (cs_j, f_j) in enumerate(bucket[i + 1:], i + 1):
                 if j in used:
+                    continue
+                # "Part 1" vs "Part 2", "Vol. 3" vs "Vol. 4" are different tracks
+                if re.findall(r"\d+", cs_i) != re.findall(r"\d+", cs_j):
                     continue
                 ratio = difflib.SequenceMatcher(None, cs_i, cs_j).ratio()
                 if ratio >= 0.92:
@@ -1680,23 +1938,34 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
         label = f"{a.title() if a else 'Unknown'} — {t.title()}  (fuzzy match)"
         all_groups.append((group, label))
 
-    progress = _start_progress(len(all_groups), "Removing duplicates")
-    for i, (group, label) in enumerate(all_groups, 1):
-        progress.update(i - 1)
+    # Show the full plan first, then ask — deletion is permanent.
+    for group, label in all_groups:
         _show_group(group, label)
-        to_delete = group[1:]
-        for f in to_delete:
-            if not dry_run:
-                freed += f.stat().st_size
-                deleted_dirs.add(f.parent)
-                f.unlink()
-                removed += 1
-            else:
-                freed += f.stat().st_size
+        freed += sum(f.stat().st_size for f in group[1:])
         print()
-        progress.update(i)
 
-    _end_progress(progress)
+    if not dry_run:
+        if not _confirm(f"  {C_YELLOW}Type YES to permanently delete "
+                        f"{total_dupes} file(s): {C_RESET}"):
+            print(f"  {C_DIM}Cancelled — nothing deleted.{C_RESET}")
+            return
+
+    if not dry_run:
+        freed = 0
+        progress = _start_progress(len(all_groups), "Removing duplicates")
+        for i, (group, label) in enumerate(all_groups, 1):
+            progress.update(i - 1)
+            for f in group[1:]:
+                try:
+                    size = f.stat().st_size
+                    f.unlink()
+                    freed += size
+                    deleted_dirs.add(f.parent)
+                    removed += 1
+                except OSError as e:
+                    print(f"    {C_RED}Couldn't delete {f.name}: {e}{C_RESET}")
+            progress.update(i)
+        _end_progress(progress)
 
     # Clean up empty directories left behind by deletions
     if not dry_run and deleted_dirs:
@@ -1729,14 +1998,15 @@ def clean_source_folder(source_dir: str | Path, library_dir: str | Path,
     library_dir = Path(library_dir).resolve()
 
     # Safety: refuse if source folder is the library or inside it
-    try:
-        source_dir.relative_to(library_dir)
+    if _is_within(source_dir, library_dir):
         print(f"{C_RED}Error: source folder is inside the library — refusing to delete.{C_RESET}")
         return
-    except ValueError:
-        pass  # not relative — that's fine
 
     source_files = find_audio_files(source_dir)
+    # Safety: if the library lives inside the source folder (e.g. source
+    # ~/Music, library ~/Music/DJ_Library), every library file would "match
+    # itself" and be deleted. Never consider files inside the library.
+    source_files = [f for f in source_files if not _is_within(f, library_dir)]
     if not source_files:
         print(f"  No audio files found in {source_dir}")
         return
@@ -1749,24 +2019,28 @@ def clean_source_folder(source_dir: str | Path, library_dir: str | Path,
         s = re.sub(r"\s+", " ", s).strip()
         return s
 
-    # Build library lookup: normalised (artist, title) keys and stem set
-    lib_keys: set[tuple[str, str]] = set()
+    # Build library lookup: normalised (artist, title, version) keys and stems.
+    # The version matters: a source "Track (Skrillex Remix)" is NOT safely
+    # deletable just because "Track (Original Mix)" is in the library.
+    lib_keys: set[tuple[str, str, str]] = set()
     lib_stems: set[str] = set()
     for lf in library_files:
-        artist, title, _mix = parse_library_filename(lf)
-        lib_keys.add((norm(artist), norm(title)))
+        artist, title, mix = parse_library_filename(lf)
+        lib_keys.add((norm(artist), norm(title), _dedup_remix_key(mix)))
         lib_stems.add(norm(lf.stem))
 
     # Find source files matching something in the library
     matches: list[tuple[Path, str]] = []  # (source_file, match_description)
     for sf in source_files:
-        artist, title, _mix = parse_filename(sf)
+        artist, title, mix = parse_filename(sf)
         if not title:
             continue  # skip unparseable files
 
-        key = (norm(artist), norm(title))
+        key = (norm(artist), norm(title), _dedup_remix_key(mix))
         if key in lib_keys:
             match_desc = f"{artist} — {title}" if artist else title
+            if mix:
+                match_desc += f" ({mix})"
             matches.append((sf, match_desc))
         elif norm(sf.stem) in lib_stems:
             matches.append((sf, sf.stem))
@@ -1790,8 +2064,7 @@ def clean_source_folder(source_dir: str | Path, library_dir: str | Path,
         print(f"  {C_DIM}DRY RUN — would delete {len(matches)} files, freeing {size_str}{C_RESET}")
         return
 
-    confirm = _prompt(f"  {C_YELLOW}Type YES to delete {len(matches)} source files: {C_RESET}").strip()
-    if confirm != "YES":
+    if not _confirm(f"  {C_YELLOW}Type YES to delete {len(matches)} source files: {C_RESET}"):
         print(f"  {C_DIM}Cancelled.{C_RESET}")
         return
 
@@ -1819,9 +2092,10 @@ def clean_source_folder(source_dir: str | Path, library_dir: str | Path,
 def check_ffmpeg() -> bool:
     """Return True if FFmpeg is installed and accessible."""
     try:
-        subprocess.run(["ffmpeg", "-version"], capture_output=True, timeout=10)
-        return True
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+        result = subprocess.run([_tool_path("ffmpeg"), "-version"],
+                                capture_output=True, timeout=10)
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 
@@ -1853,7 +2127,7 @@ def convert_flac_to_mp3(src: Path, dest: Path) -> bool:
             dest.unlink(missing_ok=True)
             return False
         return True
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    except (subprocess.TimeoutExpired, OSError):
         return False
 
 
@@ -1867,7 +2141,7 @@ def batch_convert_flac(library_dir: str | Path, dry_run: bool = False,
     library_dir = Path(library_dir)
 
     if not check_ffmpeg():
-        print(f"{C_RED}FFmpeg not found. Install with: brew install ffmpeg{C_RESET}")
+        print(f"{C_RED}FFmpeg not found. {ffmpeg_install_hint()}{C_RESET}")
         return
 
     flac_files = [f for f in find_audio_files(library_dir) if f.suffix.lower() == ".flac"]
@@ -1911,7 +2185,10 @@ def batch_convert_flac(library_dir: str | Path, dry_run: bool = False,
             print(f"  {i}/{total}  {flac_path.name} → .mp3  "
                   f"{C_DIM}[{flac_mb:.1f} MB → {mp3_size / (1024*1024):.1f} MB]{C_RESET}  {C_GREEN}✓{C_RESET}")
             if not keep_original:
-                flac_path.unlink()
+                try:
+                    flac_path.unlink()
+                except OSError as e:  # e.g. file open in a DJ app on Windows
+                    print(f"    {C_YELLOW}kept {flac_path.name}: {e}{C_RESET}")
             total_saved += flac_size - mp3_size
             converted += 1
         else:
@@ -1972,18 +2249,19 @@ Classify these tracks:
 
 
 def gemini_classify_genres(tracks: list[tuple[str, str, str]],
-                            hints: list[str] | None = None) -> list[str]:
+                            hints: list[str] | None = None) -> list[str | None]:
     """Classify tracks into electronic music genres using Gemini AI.
 
     Takes a list of (artist, title, mix) tuples and optional genre hints
     from Spotify/Discogs APIs. Returns a list of genre strings (same length
-    as input). Tracks that fail classification get "Other".
+    as input). Tracks whose batch failed get None, so callers can leave
+    their existing genre alone instead of overwriting it with "Other".
     """
     if not GEMINI_API_KEY:
         print("  Gemini API key not set — cannot classify genres")
         return []
 
-    results: list[str] = ["Other"] * len(tracks)
+    results: list[str | None] = [None] * len(tracks)
     total_batches = (len(tracks) + GEMINI_BATCH_SIZE - 1) // GEMINI_BATCH_SIZE
 
     for i in range(0, len(tracks), GEMINI_BATCH_SIZE):
@@ -2001,8 +2279,10 @@ def gemini_classify_genres(tracks: list[tuple[str, str, str]],
             resp = requests.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/"
                 f"{GEMINI_MODEL}:generateContent",
-                params={"key": GEMINI_API_KEY},
-                headers={"Content-Type": "application/json"},
+                # Key goes in a header, not the URL — otherwise any HTTP
+                # error message (printed to the console) would leak it.
+                headers={"Content-Type": "application/json",
+                         "x-goog-api-key": GEMINI_API_KEY},
                 json={
                     "contents": [{"parts": [{"text": GEMINI_GENRE_PROMPT + json.dumps(batch_dicts)}]}],
                     "generationConfig": {
@@ -2024,7 +2304,7 @@ def gemini_classify_genres(tracks: list[tuple[str, str, str]],
 
             for j, entry in enumerate(parsed):
                 if isinstance(entry, dict) and "genre" in entry:
-                    raw = entry["genre"].strip()
+                    raw = str(entry["genre"] or "").strip()
                     canonical = _GENRE_LOOKUP.get(raw.lower())
                     results[i + j] = canonical if canonical else "Other"
 
@@ -2088,7 +2368,7 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
         if cache_key and cache_key in spotify_genre_cache:
             sp_genre = spotify_genre_cache[cache_key]
         else:
-            sp = spotify_search(artist if artist else title, title)
+            sp = spotify_search(artist, title)
             sp_genre = sp.get("genre") if sp else None
             if cache_key:
                 spotify_genre_cache[cache_key] = sp_genre
@@ -2116,11 +2396,18 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
     genres = gemini_classify_genres(tracks, hints=hints)
     if not genres:
         return
+    failed = sum(1 for g in genres if g is None)
+    if failed == len(genres):
+        print(f"\n  {C_RED}Gemini classified no tracks — nothing changed.{C_RESET}")
+        return
+    if failed:
+        print(f"\n  {C_YELLOW}{failed} track(s) could not be classified and will be left as-is.{C_RESET}")
 
     # Genre breakdown
     genre_counts: dict[str, int] = {}
     for g in genres:
-        genre_counts[g] = genre_counts.get(g, 0) + 1
+        if g is not None:
+            genre_counts[g] = genre_counts.get(g, 0) + 1
 
     print(f"\n  Genre breakdown:")
     for genre, count in sorted(genre_counts.items(), key=lambda x: -x[1]):
@@ -2136,6 +2423,9 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
         write_progress = _start_progress(len(files), "Writing genre tags")
         for i, (filepath, genre) in enumerate(zip(files, genres), 1):
             write_progress.set_message(f"Tagging {filepath.name[:40]}")
+            if genre is None:
+                write_progress.update(i)
+                continue
             try:
                 mf = mediafile.MediaFile(str(filepath))
                 if mf.genre != genre:
@@ -2163,7 +2453,10 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
     organize_progress = _start_progress(len(files), "Organizing into genre folders")
     for i, (filepath, genre) in enumerate(zip(files, genres), 1):
         organize_progress.set_message(f"Moving {filepath.name[:40]}")
-        genre_dir = library_dir / safe_filename(genre)
+        if genre is None:  # unclassified — leave where it is
+            organize_progress.update(i)
+            continue
+        genre_dir = library_dir / safe_component(genre)
         dest = genre_dir / filepath.name
 
         # Already in the correct genre folder
@@ -2182,10 +2475,14 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
             print(f"    {C_DIM}{filepath.name} → {genre}/{C_RESET}")
             moved += 1
         else:
-            genre_dir.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(filepath), str(dest))
-            undo_actions.append({"type": "move", "src": str(filepath), "dest": str(dest)})
-            moved += 1
+            try:
+                genre_dir.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(filepath), str(dest))
+                undo_actions.append({"type": "move", "src": str(filepath), "dest": str(dest)})
+                moved += 1
+            except OSError as e:
+                print(f"    {C_RED}Couldn't move {filepath.name}: {e}{C_RESET}")
+                skipped += 1
         organize_progress.update(i)
 
     _end_progress(organize_progress)
@@ -2244,12 +2541,12 @@ def _get_duration_secs(filepath: Path) -> float | None:
     """Get audio duration in seconds via ffprobe."""
     try:
         result = subprocess.run(
-            ["ffprobe", "-v", "quiet", "-show_entries", "format=duration",
+            [_tool_path("ffprobe"), "-v", "quiet", "-show_entries", "format=duration",
              "-of", "csv=p=0", str(filepath)],
             capture_output=True, text=True, timeout=15,
         )
         return float(result.stdout.strip())
-    except (subprocess.TimeoutExpired, FileNotFoundError, ValueError):
+    except (subprocess.TimeoutExpired, OSError, ValueError):
         return None
 
 
@@ -2257,13 +2554,13 @@ def _get_sample_rate(filepath: Path) -> int | None:
     """Get the sample rate of an audio file via ffprobe."""
     try:
         result = subprocess.run(
-            ["ffprobe", "-v", "quiet", "-select_streams", "a:0",
+            [_tool_path("ffprobe"), "-v", "quiet", "-select_streams", "a:0",
              "-show_entries", "stream=sample_rate",
              "-of", "csv=p=0", str(filepath)],
             capture_output=True, text=True, timeout=15,
         )
         return int(result.stdout.strip())
-    except (subprocess.TimeoutExpired, FileNotFoundError, ValueError):
+    except (subprocess.TimeoutExpired, OSError, ValueError):
         return None
 
 
@@ -2275,7 +2572,7 @@ def decode_to_pcm(filepath: Path, offset_secs: float, duration_secs: float,
     """
     try:
         result = subprocess.run(
-            ["ffmpeg", "-ss", str(offset_secs), "-i", str(filepath),
+            [_tool_path("ffmpeg"), "-ss", str(offset_secs), "-i", str(filepath),
              "-t", str(duration_secs),
              "-f", "f32le", "-acodec", "pcm_f32le",
              "-ac", "1", "-ar", str(sample_rate),
@@ -2285,7 +2582,7 @@ def decode_to_pcm(filepath: Path, offset_secs: float, duration_secs: float,
         if result.returncode != 0 or len(result.stdout) == 0:
             return None
         return result.stdout
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+    except (subprocess.TimeoutExpired, OSError):
         return None
 
 
@@ -2498,7 +2795,7 @@ def analyze_bitrate_quality(library_dir: str | Path,
         return
 
     if not check_ffmpeg():
-        print(f"  {C_RED}FFmpeg not found. Install with: brew install ffmpeg{C_RESET}")
+        print(f"  {C_RED}FFmpeg not found. {ffmpeg_install_hint()}{C_RESET}")
         return
 
     library_dir = Path(library_dir)
@@ -2525,7 +2822,8 @@ def analyze_bitrate_quality(library_dir: str | Path,
 
     if not files:
         label = "audio" if include_lossless else "lossy audio"
-        print(f"  No {label} files found in {library_dir}")
+        where = ", ".join(str(t) for t in target_paths) if target_paths else library_dir
+        print(f"  No {label} files found in {where}")
         return
 
     total = len(files)
@@ -2649,7 +2947,7 @@ def analyze_bitrate_quality(library_dir: str | Path,
             lines.append("and certain mastering styles can produce lower frequency cutoffs.")
             lines.append("Verify with a spectrogram tool like Spek (https://www.spek.cc).")
 
-            report_path.write_text("\n".join(lines) + "\n")
+            report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
             print(f"\n  Report saved to: {report_path}")
         except OSError:
             pass
@@ -2671,14 +2969,14 @@ def _save_undo(operation: str, actions: list[dict]) -> None:
         "actions": actions,
     }
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    UNDO_FILE.write_text(json.dumps(entry, indent=2) + "\n")
+    UNDO_FILE.write_text(json.dumps(entry, indent=2) + "\n", encoding="utf-8")
 
 
 def _load_undo() -> dict | None:
     """Load the last undo log entry, or None if no log exists."""
     try:
-        return json.loads(UNDO_FILE.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
+        return json.loads(UNDO_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return None
 
 
@@ -2711,13 +3009,12 @@ def undo_last_operation() -> None:
         elif a["type"] == "rename":
             print(f"    {C_DIM}{Path(a['dest']).name} → {Path(a['src']).name}{C_RESET}")
         elif a["type"] == "copy":
-            print(f"    {C_DIM}delete {Path(a['dest']).name}{C_RESET}")
+            print(f"    {C_DIM}remove imported copy {Path(a['dest']).name}{C_RESET}")
     if len(actions) > 10:
         print(f"    {C_DIM}... and {len(actions) - 10} more{C_RESET}")
     print()
 
-    confirm = _prompt(f"  {C_YELLOW}Type YES to undo: {C_RESET}").strip()
-    if confirm != "YES":
+    if not _confirm(f"  {C_YELLOW}Type YES to undo: {C_RESET}"):
         print(f"  {C_DIM}Cancelled.{C_RESET}")
         return
 
@@ -2732,17 +3029,33 @@ def undo_last_operation() -> None:
             if a["type"] in ("move", "rename"):
                 # Reverse: move dest back to src
                 if dest.exists():
+                    if src.exists() and not _same_name(src, dest) and not src.samefile(dest):
+                        # Something new now lives at the original path —
+                        # never overwrite it.
+                        print(f"    {C_RED}Skipped: {src.name} already exists again{C_RESET}")
+                        errors += 1
+                        progress.update(i)
+                        continue
                     src.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(dest), str(src))
+                    if a["type"] == "rename" and src.parent == dest.parent:
+                        _safe_rename(dest, src.name)  # handles case-only renames
+                    else:
+                        shutil.move(str(dest), str(src))
                     undone += 1
                 else:
                     print(f"    {C_RED}Not found: {dest.name}{C_RESET}")
                     errors += 1
             elif a["type"] == "copy":
-                # Reverse: delete the copy
+                # Reverse: delete the copy (the original source is untouched)
                 if dest.exists():
                     dest.unlink()
                     undone += 1
+                    try:  # tidy up folders the import created
+                        if (dest.parent.resolve() != get_library_dir().resolve()
+                                and not any(dest.parent.iterdir())):
+                            dest.parent.rmdir()
+                    except OSError:
+                        pass
                 else:
                     print(f"    {C_RED}Not found: {dest.name}{C_RESET}")
                     errors += 1
@@ -2796,8 +3109,13 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
         artist, title, mix = gemini_names[key]
         if not title:
             continue
+        if not artist:
+            # Never rename a file to "Unknown Artist" when its current
+            # name already carries an artist.
+            artist = parse_library_filename(filepath)[0]
+            gemini_names[key] = (artist, title, mix)
 
-        ext = filepath.suffix.lower()
+        ext = filepath.suffix  # keep the original extension case
         safe_artist = safe_filename(artist) if artist else "Unknown Artist"
         safe_title = safe_filename(title)
         if mix:
@@ -2807,13 +3125,13 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
 
         new_path = filepath.parent / new_name
 
-        # Skip if name is unchanged
-        if new_path == filepath:
+        # Skip if name is unchanged (case-sensitive: case fixes are renames)
+        if _same_name(new_path, filepath):
             skipped_same += 1
             continue
 
         # Skip if destination already exists (different file)
-        if new_path.exists() and new_path != filepath:
+        if new_path.exists() and not new_path.samefile(filepath):
             print(f"    {C_YELLOW}skip{C_RESET} {filepath.name} — {new_name} already exists")
             skipped_conflict += 1
             continue
@@ -2838,8 +3156,7 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
         print(f"  {C_DIM}DRY RUN — no files will be renamed{C_RESET}")
         return
 
-    confirm = _prompt(f"  {C_YELLOW}Type YES to rename {len(renames)} files: {C_RESET}").strip()
-    if confirm != "YES":
+    if not _confirm(f"  {C_YELLOW}Type YES to rename {len(renames)} files: {C_RESET}"):
         print(f"  {C_DIM}Cancelled.{C_RESET}")
         return
 
@@ -2852,7 +3169,10 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
         try:
             # Also update tags to match new filename
             artist, title, mix = gemini_names[str(old_path)]
-            shutil.move(str(old_path), str(new_path))
+            if _safe_rename(old_path, new_path.name) is None:
+                print(f"    {C_YELLOW}skip{C_RESET} {old_path.name} — {new_path.name} already exists")
+                progress.update(i)
+                continue
             undo_actions.append({"type": "rename", "src": str(old_path), "dest": str(new_path)})
             renamed += 1
 
@@ -2899,7 +3219,7 @@ C_GRAY = "\033[38;5;244m"
 C_BLUE = "\033[38;5;69m"
 C_BLUE_LT = "\033[38;5;111m"
 
-VERSION = "v1.4.5"
+VERSION = "v1.5.0"
 
 # ── SPLASH LOGO ────────────────────────────────────────────────────────────
 
@@ -2956,252 +3276,9 @@ def _get_term_height():
         return 24
 
 
-class _WaveStdout:
-    """Stdout wrapper that serializes writes with the waveform animation.
-
-    Every write():
-      lock → hide waveform → write content → redraw waveform → unlock
-
-    This guarantees that application print() output and the background
-    animation thread never interleave, eliminating visual glitches.
-    """
-
-    def __init__(self, original, lock: threading.Lock, loader: "WaveformLoader"):
-        self._original = original
-        self._lock = lock
-        self._loader = loader
-
-    # ── file-like interface expected by print() / sys.stdout ──
-
-    def write(self, text: str) -> int:
-        if not text:
-            return 0
-        with self._lock:
-            h = _get_term_height()
-            raw = self._original
-            # Save cursor, jump to bottom line, erase it (hide waveform)
-            raw.write(f"\033[s\033[{h};1H\033[2K\033[u")
-            # Write the actual application content in the scroll region
-            n = raw.write(text)
-            # Redraw the waveform on the bottom line
-            wave = self._loader._render_wave()
-            raw.write(f"\033[s\033[{h};1H{wave}\033[u")
-            raw.flush()
-            return n
-
-    def flush(self):
-        self._original.flush()
-
-    # Forward everything else to the real stdout
-    def __getattr__(self, name):
-        return getattr(self._original, name)
-
-
-class WaveformLoader:
-    """A threaded waveform animation pinned to the bottom of the terminal.
-
-    Uses a scroll-region to reserve the last line for the waveform, and a
-    stdout wrapper + shared lock to serialize ALL terminal writes.  This is
-    the same approach used by tqdm, rich, and alive-progress.
-    """
-
-    def __init__(self, message: str = "Working...", bars: int = 32):
-        self._message = message
-        self._bars = bars
-        self._running = False
-        self._thread: threading.Thread | None = None
-        self._lock = threading.Lock()
-        self._frame = 0
-        self._original_stdout = None
-        # Progress tracking — set via set_progress() so a numeric counter and
-        # ETA can be rendered alongside the animated waveform.
-        self._current = 0
-        self._total = 0
-        self._progress_started_at = 0.0
-
-    def _format_eta(self) -> str:
-        """Estimate remaining time based on elapsed/current ratio."""
-        if self._total <= 0 or self._current <= 0:
-            return ""
-        elapsed = time.time() - self._progress_started_at
-        if elapsed < 0.5:
-            return ""
-        per_item = elapsed / self._current
-        remaining = max(0, self._total - self._current) * per_item
-        if remaining < 1:
-            return "almost done"
-        if remaining < 60:
-            return f"~{int(remaining)}s left"
-        if remaining < 3600:
-            mins = int(remaining // 60)
-            secs = int(remaining % 60)
-            return f"~{mins}m {secs:02d}s left"
-        hrs = int(remaining // 3600)
-        mins = int((remaining % 3600) // 60)
-        return f"~{hrs}h {mins:02d}m left"
-
-    def _progress_str(self) -> tuple[str, int]:
-        """Build the progress counter chunk and its visible width.
-        Returns ("", 0) when no total has been set."""
-        if self._total <= 0:
-            return "", 0
-        counter = f"{self._current}/{self._total}"
-        eta = self._format_eta()
-        if eta:
-            visible = f"  {counter} · {eta}"
-            colored = f"  {C_WHITE}{counter}{C_RESET} {C_DIM}· {eta}{C_RESET}"
-        else:
-            visible = f"  {counter}"
-            colored = f"  {C_WHITE}{counter}{C_RESET}"
-        return colored, len(visible)
-
-    def _render_wave(self) -> str:
-        """Render one frame of the waveform animation.
-
-        Called from both the animation thread and the stdout wrapper,
-        always under self._lock.
-        """
-        w = get_term_width()
-        t = self._frame * 0.15  # time progression
-
-        # Build waveform bars
-        wave_chars: list[str] = []
-        for i in range(self._bars):
-            # Combine multiple sine waves for an organic, audio-like feel
-            x = i / self._bars
-            v = (
-                math.sin(t + x * 8.0) * 0.35 +
-                math.sin(t * 1.7 + x * 12.0) * 0.25 +
-                math.sin(t * 0.6 + x * 4.0) * 0.25 +
-                math.sin(t * 2.3 + x * 16.0) * 0.15
-            )
-            # Normalize to 0–7 range for block character index
-            level = int((v + 1.0) * 3.5)
-            level = max(0, min(7, level))
-
-            color = _WAVE_COLORS[level]
-            block = _WAVE_BLOCKS[level]
-            wave_chars.append(f"{color}{block}")
-
-        wave_str = "".join(wave_chars) + C_RESET
-
-        # Build the status line:
-        #   "  ♪ message  47/200 · ~12s left  ▁▂▃▄▅▆▇..  ♪"
-        progress_colored, progress_vis = self._progress_str()
-        prefix = f"  {C_DIM}♪{C_RESET} {C_PEACH}{self._message}{C_RESET}{progress_colored}  "
-        prefix_vis = len(f"  ♪ {self._message}") + progress_vis + 2
-        wave_vis = self._bars
-        suffix = f"  {C_DIM}♪{C_RESET}"
-        suffix_vis = 3
-
-        total_vis = prefix_vis + wave_vis + suffix_vis
-        if total_vis < w:
-            pad = " " * (w - total_vis)
-            return f"{prefix}{wave_str}{pad}{suffix}"
-        # Terminal is too narrow — drop the trailing waveform symbol
-        if prefix_vis + wave_vis < w:
-            return f"{prefix}{wave_str}"
-        # Still too narrow — drop the wave entirely so the counter stays visible
-        return prefix.rstrip()
-
-    def _animate(self):
-        """Background thread: redraw the waveform at ~15 fps."""
-        raw = self._original_stdout
-        while self._running:
-            with self._lock:
-                h = _get_term_height()
-                wave = self._render_wave()
-                # Jump to bottom line, clear it, draw waveform, return cursor
-                raw.write(f"\033[s\033[{h};1H\033[2K{wave}\033[u")
-                raw.flush()
-                self._frame += 1
-            time.sleep(0.066)  # ~15 fps
-
-    def start(self):
-        """Start the waveform animation."""
-        if self._running:
-            return
-        self._running = True
-        self._frame = 0
-
-        # Save the real stdout before replacing it
-        self._original_stdout = sys.stdout
-
-        # Set scroll region: lines 1..(h-1), reserving line h for waveform
-        h = _get_term_height()
-        raw = self._original_stdout
-        raw.write(f"\033[1;{h - 1}r")   # restrict scrolling to top region
-        raw.write(f"\033[{h - 1};1H")   # position cursor at bottom of scroll region
-        raw.flush()
-
-        # Draw the initial waveform frame
-        wave = self._render_wave()
-        raw.write(f"\033[s\033[{h};1H\033[2K{wave}\033[u")
-        raw.flush()
-
-        # Replace sys.stdout with the serialized wrapper
-        sys.stdout = _WaveStdout(raw, self._lock, self)
-
-        # Start the animation thread
-        self._thread = threading.Thread(target=self._animate, daemon=True)
-        self._thread.start()
-
-    def stop(self):
-        """Stop the waveform animation and restore the terminal."""
-        if not self._running:
-            return
-        self._running = False
-        if self._thread:
-            self._thread.join(timeout=1.0)
-            self._thread = None
-
-        # Restore real stdout
-        raw = self._original_stdout
-        if raw:
-            sys.stdout = raw
-
-            # Restore full scroll region and clean up the bottom line
-            h = _get_term_height()
-            raw.write(f"\033[1;{h}r")       # full scroll region
-            raw.write(f"\033[{h};1H\033[2K") # clear waveform line
-            raw.write(f"\033[{h - 1};1H")    # cursor back above
-            raw.flush()
-
-        self._original_stdout = None
-
-    def update_message(self, message: str):
-        """Update the status message shown alongside the waveform."""
-        with self._lock:
-            self._message = message
-
-    def set_progress(self, current: int, total: int) -> None:
-        """Update the progress counter rendered alongside the waveform.
-        First call (re)starts the ETA clock so the estimate reflects the
-        active operation rather than the time the loader was created."""
-        with self._lock:
-            if self._total <= 0 or total != self._total:
-                self._progress_started_at = time.time()
-            self._current = current
-            self._total = total
-
-    def reset_progress(self) -> None:
-        """Clear the progress counter (returns the loader to indeterminate mode)."""
-        with self._lock:
-            self._current = 0
-            self._total = 0
-            self._progress_started_at = 0.0
-
-    def __enter__(self):
-        self.start()
-        return self
-
-    def __exit__(self, *args):
-        self.stop()
-
-
 # ── INLINE PROGRESS BAR ─────────────────────────────────────────────────────
 #
-# The bottom-anchored WaveformLoader was visually nice but unreliable: setting
+# An earlier bottom-anchored waveform loader was visually nice but unreliable: setting
 # a scroll region and using cursor save/restore broke per-file output on some
 # terminals (Apple Terminal in particular), and the constant redraw thread
 # corrupted input() prompts. For long-running operations we now use a simple
@@ -3424,6 +3501,16 @@ def _print(*args, **kwargs) -> None:
     print(*args, **kwargs)
 
 
+_ASSUME_YES = False  # set by --yes for unattended/scripted runs
+
+
+def _confirm(text: str) -> bool:
+    """Ask the user to type YES before a destructive step."""
+    if _ASSUME_YES:
+        return True
+    return _prompt(text).strip() == "YES"
+
+
 def _prompt(text: str) -> str:
     """input() replacement that clears the inline progress bar so the
     prompt and the user's keystrokes appear cleanly."""
@@ -3435,53 +3522,23 @@ def _prompt(text: str) -> str:
         return ""
 
 
-def _preview_waveform():
-    """Run a simulated task with the waveform loader for preview purposes."""
-    loader = WaveformLoader("Scanning library...")
-    loader.start()
+def _preview_progress():
+    """Show the inline progress bar with simulated work (Settings → 6)."""
+    names = ["Mall Grab - You Thought (Original Mix).flac",
+             "Peggy Gou - 1+1=11 (Spray Remix).mp3",
+             "Sam Alfred - Suzuka (Extended).flac",
+             "Folamour - The Journey (Extended Mix).mp3"]
+    progress = _start_progress(len(names), "Preview")
     try:
-        time.sleep(2.0)
-
-        loader.update_message("Fetching metadata from Spotify...")
-        print(f"  {C_GREEN}✓{C_RESET} Library scanned — 42 files found")
-        time.sleep(2.5)
-
-        loader.update_message("Processing files...")
-        print(f"  {C_GREEN}✓{C_RESET} Metadata fetched from Spotify")
-        time.sleep(1.0)
-
-        # Simulate per-file output scrolling above the waveform
-        print()
-        print(f"  {C_DIM}Processing tracks:{C_RESET}")
-        artists = [
-            "Mall Grab", "Peggy Gou", "Sam Alfred", "Ross From Friends",
-            "DJ Seinfeld", "Palms Trax", "Chaos in the CBD", "Folamour",
-        ]
-        titles = [
-            "You Thought (Original Mix)", "1+1=11 (Spray Remix)",
-            "Suzuka (Extended)", "Talk to Me You'll Understand",
-            "U (DJ Seinfeld Remix)", "Forever (Club Mix)",
-            "Midnight in Peckham", "The Journey (Extended Mix)",
-        ]
-        for i, (a, t) in enumerate(zip(artists, titles), 1):
-            loader.update_message(f"Processing {i}/8...")
-            print(f"    {C_DIM}{i}/8{C_RESET}  {a} - {t}.flac")
-            time.sleep(0.5)
-
-        loader.update_message("Writing tags...")
-        print()
-        print(f"  {C_GREEN}✓{C_RESET} Tags written")
-        time.sleep(1.5)
-
-        loader.update_message("Done!")
-        print(f"  {C_GREEN}✓ Complete — 8 files processed{C_RESET}")
-        time.sleep(1.5)
-
+        for i, name in enumerate(names, 1):
+            progress.update(i - 1, f"Importing {name[:40]}")
+            time.sleep(0.6)
+            print(f"  {C_GREEN}✓{C_RESET} {name}")
+            progress.update(i)
+        time.sleep(0.4)
     finally:
-        loader.stop()
-
-    print(f"\n  {C_DIM}Preview finished. The waveform will appear at the bottom")
-    print(f"  of the terminal during real operations.{C_RESET}")
+        _end_progress(progress)
+    print(f"\n  {C_DIM}Preview finished — this bar appears during real operations.{C_RESET}")
 
 
 def _splash_animation(hold: bool = False):
@@ -3632,8 +3689,19 @@ def show_header(library_dir, lib_count):
     print(f"  {'  ' * 12}   {C_DIM}{library_dir}{C_RESET}")
 
 
+def _ask_yes_no(question: str, default: bool = False) -> bool:
+    """Ask a y/n question. Enter (or end-of-input) picks the default."""
+    hint = "Y/n" if default else "y/N"
+    answer = _prompt(f"  {C_YELLOW}{question} ({hint}): {C_RESET}").strip().lower()
+    if not answer:
+        return default
+    return answer in ("y", "yes")
+
+
 def pick_folder(prompt="Enter folder path"):
-    """Ask user for a folder path, with native dialog or manual input."""
+    """Ask user for a folder path, with native dialog or manual input.
+
+    Returns a Path, or None if the user cancelled."""
     # On macOS, use osascript for a native Finder folder picker.
     # Tkinter file dialogs on macOS corrupt terminal stdin, crashing
     # subsequent input() calls — no cleanup workaround is reliable.
@@ -3657,27 +3725,38 @@ def pick_folder(prompt="Enter folder path"):
             return None
         except Exception:
             pass
-    else:
-        # Non-macOS: tkinter is safe to use
+    elif IS_WINDOWS or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        # Windows / Linux desktop: tkinter's dialog is native and safe here.
+        root = None
         try:
             import tkinter as tk
             from tkinter import filedialog
             print(f"  {C_DIM}Opening folder picker...{C_RESET}")
             root = tk.Tk()
             root.withdraw()
+            # Without this the dialog often opens *behind* the console window.
+            root.attributes("-topmost", True)
+            initial = Path.home() / "Downloads"
             folder = filedialog.askdirectory(
+                parent=root,
                 title=prompt,
-                initialdir=str(Path.home() / "Downloads"),
+                initialdir=str(initial if initial.is_dir() else Path.home()),
+                mustexist=True,
             )
-            root.quit()
-            root.destroy()
             if folder:
                 return Path(folder)
+            return None  # dialog opened and the user cancelled
         except Exception:
-            pass
+            pass  # no Tk available — fall back to typing a path
+        finally:
+            if root is not None:
+                try:
+                    root.destroy()
+                except Exception:
+                    pass
 
     # Manual input fallback
-    path = input(f"  {C_CYAN}{prompt}: {C_RESET}").strip()
+    path = _clean_path_input(_prompt(f"  {C_CYAN}{prompt}: {C_RESET}"))
     if not path:
         return None
     return Path(os.path.expanduser(path))
@@ -3685,8 +3764,26 @@ def pick_folder(prompt="Enter folder path"):
 
 def ask_dry_run():
     """Ask user if they want a dry run first."""
-    choice = input(f"  {C_YELLOW}Dry run first? (y/N): {C_RESET}").strip().lower()
-    return choice in ("y", "yes")
+    return _ask_yes_no("Dry run first?")
+
+
+def open_folder(path: Path) -> None:
+    """Open a folder in Explorer / Finder / the desktop file manager."""
+    path = Path(path)
+    if not path.exists():
+        print(f"  {C_RED}Folder doesn't exist yet: {path}{C_RESET}")
+        return
+    try:
+        if IS_WINDOWS:
+            os.startfile(str(path))  # noqa: S606 — opens Explorer
+        elif sys.platform == "darwin":
+            subprocess.run(["open", str(path)], check=False)
+        else:
+            subprocess.run(["xdg-open", str(path)], check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(f"  {C_DIM}Opened {path}{C_RESET}")
+    except Exception as e:
+        print(f"  {C_RED}Couldn't open folder: {e}{C_RESET}")
 
 
 def _mask_key(key: str) -> str:
@@ -3699,68 +3796,83 @@ def _mask_key(key: str) -> str:
 
 
 def _read_env_file() -> dict[str, str]:
-    """Read ~/.config/cratemate/.env into a dict."""
+    """Read the config-dir .env (and the program-dir .env) into a dict."""
     env = {}
     for env_path in (CONFIG_DIR / ".env", _SCRIPT_DIR / ".env"):
         try:
-            for line in env_path.read_text().splitlines():
+            for line in env_path.read_text(encoding="utf-8-sig").splitlines():
                 line = line.strip()
                 if line and not line.startswith("#") and "=" in line:
                     k, v = line.split("=", 1)
-                    env.setdefault(k.strip(), v.strip())  # primary wins
-        except FileNotFoundError:
+                    v = v.strip()
+                    if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+                        v = v[1:-1]
+                    env.setdefault(k.strip(), v)  # primary wins
+        except (OSError, UnicodeDecodeError):
             pass
     return env
 
 
 def _write_env_file(env: dict[str, str]) -> None:
-    """Write a dict to ~/.config/cratemate/.env (the primary config location)."""
+    """Write a dict to the config-dir .env (the primary config location)."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     env_path = CONFIG_DIR / ".env"
     lines = [f"{k}={v}" for k, v in env.items()]
-    env_path.write_text("\n".join(lines) + "\n")
+    env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if not IS_WINDOWS:
+        try:
+            env_path.chmod(0o600)  # API keys: readable by the owner only
+        except OSError:
+            pass
+
+
+_API_KEY_NAMES = ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET",
+                  "DISCOGS_USER_TOKEN", "GEMINI_API_KEY")
+
+
+def _set_runtime_key(env_key: str, value: str) -> None:
+    """Update the in-memory copy of an API key (and os.environ)."""
+    global SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, DISCOGS_USER_TOKEN, GEMINI_API_KEY
+    global _spotify_token
+    if value:
+        os.environ[env_key] = value
+    else:
+        os.environ.pop(env_key, None)
+    if env_key == "SPOTIFY_CLIENT_ID":
+        SPOTIFY_CLIENT_ID = value
+    elif env_key == "SPOTIFY_CLIENT_SECRET":
+        SPOTIFY_CLIENT_SECRET = value
+    elif env_key == "DISCOGS_USER_TOKEN":
+        DISCOGS_USER_TOKEN = value
+    elif env_key == "GEMINI_API_KEY":
+        GEMINI_API_KEY = value
+    if env_key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET"):
+        _spotify_token = None  # force re-auth with the new credentials
+
+
+def _save_api_keys(updates: dict[str, str]) -> None:
+    """Persist key changes (empty value = remove) without losing other keys."""
+    env = {k: globals()[k] for k in _API_KEY_NAMES}
+    env.update(_read_env_file())  # overlay with anything already in .env
+    env.update(updates)
+    _write_env_file({k: v for k, v in env.items() if v})
+    for k, v in updates.items():
+        _set_runtime_key(k, v)
 
 
 def _update_api_key(env_key: str, label: str) -> None:
     """Prompt user to update an API key, save to .env, and reload the global."""
-    global SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, DISCOGS_USER_TOKEN, GEMINI_API_KEY
-
-    current = os.environ.get(env_key, "")
+    current = globals().get(env_key, "")
     print(f"    {C_DIM}Current: {_mask_key(current)}{C_RESET}")
-    new_val = input(f"    {C_CYAN}New {label} (enter to keep): {C_RESET}").strip()
+    new_val = _prompt(f"    {C_CYAN}New {label} (enter to keep, - to clear): {C_RESET}").strip()
     if not new_val:
         print(f"    {C_DIM}Unchanged.{C_RESET}")
         return
-
-    # Read existing .env, seed with current runtime values to never lose keys
-    env = {
-        "SPOTIFY_CLIENT_ID": SPOTIFY_CLIENT_ID,
-        "SPOTIFY_CLIENT_SECRET": SPOTIFY_CLIENT_SECRET,
-        "DISCOGS_USER_TOKEN": DISCOGS_USER_TOKEN,
-        "GEMINI_API_KEY": GEMINI_API_KEY,
-    }
-    env.update(_read_env_file())  # overlay with anything already in .env
-    env[env_key] = new_val
-    # Remove empty entries so we don't write blank keys
-    env = {k: v for k, v in env.items() if v}
-    _write_env_file(env)
-
-    # Update runtime
-    os.environ[env_key] = new_val
-    if env_key == "SPOTIFY_CLIENT_ID":
-        SPOTIFY_CLIENT_ID = new_val
-    elif env_key == "SPOTIFY_CLIENT_SECRET":
-        SPOTIFY_CLIENT_SECRET = new_val
-    elif env_key == "DISCOGS_USER_TOKEN":
-        DISCOGS_USER_TOKEN = new_val
-    elif env_key == "GEMINI_API_KEY":
-        GEMINI_API_KEY = new_val
-
-    # Clear cached Spotify token if Spotify creds changed
-    if env_key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET"):
-        global _spotify_token
-        _spotify_token = None
-
+    if new_val == "-":
+        _save_api_keys({env_key: ""})
+        print(f"    {C_GREEN}Cleared.{C_RESET}")
+        return
+    _save_api_keys({env_key: new_val})
     print(f"    {C_GREEN}Saved!{C_RESET}")
 
 
@@ -3776,20 +3888,24 @@ def settings_menu(library_dir: Path) -> Path:
         print(f"  {C_GREEN}4{C_RESET}  Discogs Token    {C_DIM}{_mask_key(DISCOGS_USER_TOKEN)}{C_RESET}")
         print(f"  {C_GREEN}5{C_RESET}  Gemini API Key   {C_DIM}{_mask_key(GEMINI_API_KEY)}{C_RESET}")
         print(f"  {C_DIM}{'─' * 40}{C_RESET}")
-        print(f"  {C_GREEN}6{C_RESET}  Preview waveform loader")
+        print(f"  {C_GREEN}6{C_RESET}  Preview progress bar")
+        print(f"  {C_GREEN}7{C_RESET}  Open config folder  {C_DIM}{CONFIG_DIR}{C_RESET}")
         print(f"  {C_DIM}b{C_RESET}  Back")
         print()
 
-        choice = input(f"  {C_CYAN}settings>{C_RESET} ").strip().lower()
+        choice = _prompt(f"  {C_CYAN}settings>{C_RESET} ").strip().lower()
 
         if choice in ("b", "back", "q", ""):
             break
         elif choice == "1":
             print(f"    {C_DIM}Current: {library_dir}{C_RESET}")
-            new_path = input(f"    {C_CYAN}New library path (enter to keep): {C_RESET}").strip()
+            new_path = _clean_path_input(
+                _prompt(f"    {C_CYAN}New library path (enter to keep): {C_RESET}"))
             if new_path:
                 library_dir = set_library_dir(new_path)
                 print(f"    {C_GREEN}Library set to: {library_dir} (saved){C_RESET}")
+                if not library_dir.exists():
+                    print(f"    {C_DIM}(it will be created on the first import){C_RESET}")
             else:
                 print(f"    {C_DIM}Unchanged.{C_RESET}")
         elif choice == "2":
@@ -3802,8 +3918,12 @@ def settings_menu(library_dir: Path) -> Path:
             _update_api_key("GEMINI_API_KEY", "Gemini Key")
         elif choice == "6":
             print()
-            _preview_waveform()
-            print()
+            _preview_progress()
+        elif choice == "7":
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            open_folder(CONFIG_DIR)
+        else:
+            print(f"  {C_DIM}Choose 1-7 or b{C_RESET}")
 
     return library_dir
 
@@ -3825,7 +3945,8 @@ def show_menu():
     print(f"  {C_GREEN}8{C_RESET}  AI genre tagging {C_MAGENTA}(Gemini){C_RESET}")
     print(f"  {C_GREEN}9{C_RESET}  Detect fake bitrates {C_RED}(experimental){C_RESET}")
     print()
-    print(f"  {C_YELLOW}u{C_RESET}  Undo last    {C_YELLOW}s{C_RESET}  Settings    {C_RED}q{C_RESET}  Quit")
+    print(f"  {C_YELLOW}o{C_RESET}  Open library   {C_YELLOW}u{C_RESET}  Undo last   "
+          f"{C_YELLOW}s{C_RESET}  Settings   {C_RED}q{C_RESET}  Quit")
     print()
 
 
@@ -3835,228 +3956,263 @@ def _menu_separator() -> None:
     print(f"\n  {C_DIM}{'─' * min(width - 4, 48)}{C_RESET}\n")
 
 
+def _count_library(library_dir: Path) -> int:
+    try:
+        return len(find_audio_files(library_dir)) if library_dir.exists() else 0
+    except OSError:
+        return 0
+
+
+def _abort_active_progress() -> None:
+    """Restore stdout if an operation was interrupted mid-progress-bar."""
+    if _active_progress is not None:
+        _end_progress(_active_progress)
+
+
+def _run_action(action) -> None:
+    """Run one menu action; Ctrl+C cancels it and returns to the menu
+    instead of killing the whole program."""
+    try:
+        action()
+    except KeyboardInterrupt:
+        _abort_active_progress()
+        print(f"\n  {C_YELLOW}Cancelled.{C_RESET}")
+
+
+def _menu_import(library_dir: Path) -> None:
+    folder = pick_folder("Select folder to import")
+    if not folder or not folder.is_dir():
+        print(f"  {C_RED}Not a valid directory.{C_RESET}")
+        return
+    gemini = False
+    if GEMINI_API_KEY:
+        gemini = _ask_yes_no("Use Gemini AI for filename parsing?")
+    conv = False
+    if check_ffmpeg():
+        conv = _ask_yes_no("Convert FLACs to 320kbps MP3?")
+    dry = ask_dry_run()
+    print()
+    process_folder(folder, library_dir, dry_run=dry, use_gemini=gemini, convert_flac=conv)
+
+
+def _menu_clean_source(library_dir: Path) -> None:
+    folder = pick_folder("Select source folder to clean up")
+    if not folder or not folder.is_dir():
+        print(f"  {C_RED}Not a valid directory.{C_RESET}")
+        return
+    dry = ask_dry_run()
+    print()
+    clean_source_folder(folder, library_dir, dry_run=dry)
+
+
+def _menu_convert(library_dir: Path) -> None:
+    if not check_ffmpeg():
+        print(f"  {C_RED}FFmpeg not found. {ffmpeg_install_hint()}{C_RESET}")
+        return
+    dry = ask_dry_run()
+    keep = _ask_yes_no("Keep original FLAC files after conversion?")
+    print()
+    batch_convert_flac(library_dir, dry_run=dry, keep_original=keep)
+
+
+def _menu_needs_gemini() -> bool:
+    if GEMINI_API_KEY:
+        return True
+    print(f"  {C_RED}Gemini API key not set — add it in Settings (s).{C_RESET}")
+    return False
+
+
+def _menu_ai_genres(library_dir: Path) -> None:
+    if not _menu_needs_gemini():
+        return
+    dry = ask_dry_run()
+    org = _ask_yes_no("Organize files into genre folders?")
+    print()
+    ai_genre_tag(library_dir, dry_run=dry, organize=org)
+
+
+def _menu_detect_fakes(library_dir: Path) -> None:
+    if not check_ffmpeg():
+        print(f"  {C_RED}FFmpeg not found. {ffmpeg_install_hint()}{C_RESET}")
+        return
+    if _check_numpy() is None:
+        print(f"  {C_RED}numpy is required. Install with: pip install numpy{C_RESET}")
+        return
+    scope = _prompt(f"  {C_YELLOW}Scan entire library or specific files/folder? "
+                    f"(L)ibrary / (f)iles: {C_RESET}").strip().lower()
+    targets = None
+    if scope in ("f", "files"):
+        path_input = _prompt(f"  {C_YELLOW}Enter file or folder path(s), comma-separated: {C_RESET}").strip()
+        if not path_input:
+            print(f"  {C_DIM}No path entered.{C_RESET}")
+            return
+        targets = [Path(os.path.expanduser(_clean_path_input(p)))
+                   for p in path_input.split(",") if p.strip()]
+        invalid = [p for p in targets if not p.exists()]
+        if invalid:
+            for p in invalid:
+                print(f"  {C_RED}Not found: {p}{C_RESET}")
+            return
+    lossless = _ask_yes_no("Also scan lossless files (FLAC/WAV/AIFF) for transcode artifacts?")
+    print()
+    analyze_bitrate_quality(library_dir, include_lossless=lossless, target_paths=targets)
+
+
 def interactive_menu():
     """Interactive CLI menu."""
-    library_dir = LIBRARY_DIR
+    library_dir = get_library_dir()
 
-    # Count library files
-    lib_count = 0
-    if library_dir.exists():
-        lib_count = sum(1 for f in library_dir.rglob("*")
-                        if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS)
+    # Play splash animation on startup (only on a real terminal)
+    if sys.stdout.isatty() and not os.environ.get("CRATEMATE_NO_SPLASH"):
+        _splash_animation()
 
-    # Play splash animation on startup
-    _splash_animation()
-
-    show_header(library_dir, lib_count)
+    show_header(library_dir, _count_library(library_dir))
     print()
     show_menu()
 
+    actions = {
+        "1": lambda: _menu_import(library_dir),
+        "2": lambda: _menu_clean_source(library_dir),
+        "3": lambda: fix_covers(library_dir, dry_run=ask_dry_run()),
+        "4": lambda: fix_tags(library_dir, dry_run=ask_dry_run()),
+        "5": lambda: remove_duplicates(library_dir, dry_run=ask_dry_run()),
+        "6": lambda: _menu_convert(library_dir),
+        "7": lambda: _menu_needs_gemini() and batch_rename_library(library_dir, dry_run=ask_dry_run()),
+        "8": lambda: _menu_ai_genres(library_dir),
+        "9": lambda: _menu_detect_fakes(library_dir),
+        "u": undo_last_operation,
+    }
+
     while True:
-        choice = input(f"  {C_CYAN}>{C_RESET} ").strip().lower()
+        try:
+            choice = input(f"  {C_CYAN}>{C_RESET} ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            choice = "q"
+            print()
 
         if choice in ("q", "quit", "exit"):
             print(f"\n  {C_DIM}See you next session ♪{C_RESET}\n")
             break
 
-        elif choice == "1":
-            folder = pick_folder("Select folder to import")
-            if not folder or not folder.is_dir():
-                print(f"  {C_RED}Not a valid directory.{C_RESET}\n")
-                continue
-            gemini = input(f"  {C_YELLOW}Use Gemini AI for filename parsing? (y/N): {C_RESET}").strip().lower() in ("y", "yes")
-            conv = input(f"  {C_YELLOW}Convert FLACs to 320kbps MP3? (y/N): {C_RESET}").strip().lower() in ("y", "yes")
-            dry = ask_dry_run()
-            print()
-            process_folder(folder, library_dir, dry_run=dry, use_gemini=gemini, convert_flac=conv)
+        elif choice in actions:
+            _run_action(actions[choice])
             _menu_separator()
+            show_header(library_dir, _count_library(library_dir))
+            print()
             show_menu()
 
-        elif choice == "2":
-            folder = pick_folder("Select source folder to clean up")
-            if not folder or not folder.is_dir():
-                print(f"  {C_RED}Not a valid directory.{C_RESET}\n")
-                continue
-            dry = ask_dry_run()
-            print()
-            clean_source_folder(folder, library_dir, dry_run=dry)
-            _menu_separator()
-            show_menu()
-
-        elif choice == "3":
-            dry = ask_dry_run()
-            print()
-            fix_covers(library_dir, dry_run=dry)
-            _menu_separator()
-            show_menu()
-
-        elif choice == "4":
-            dry = ask_dry_run()
-            print()
-            fix_tags(library_dir, dry_run=dry)
-            _menu_separator()
-            show_menu()
-
-        elif choice == "5":
-            dry = ask_dry_run()
-            print()
-            remove_duplicates(library_dir, dry_run=dry)
-            _menu_separator()
-            show_menu()
-
-        elif choice == "6":
-            if not check_ffmpeg():
-                print(f"  {C_RED}FFmpeg not found. Install with: brew install ffmpeg{C_RESET}\n")
-                continue
-            dry = ask_dry_run()
-            keep = input(f"  {C_YELLOW}Keep original FLAC files after conversion? (y/N): {C_RESET}").strip().lower() in ("y", "yes")
-            print()
-            batch_convert_flac(library_dir, dry_run=dry, keep_original=keep)
-            _menu_separator()
-            show_menu()
-
-        elif choice == "7":
-            dry = ask_dry_run()
-            print()
-            batch_rename_library(library_dir, dry_run=dry)
-            _menu_separator()
-            show_menu()
-
-        elif choice == "8":
-            dry = ask_dry_run()
-            org = input(f"  {C_YELLOW}Organize files into genre folders? (y/N): {C_RESET}").strip().lower() in ("y", "yes")
-            print()
-            ai_genre_tag(library_dir, dry_run=dry, organize=org)
-            _menu_separator()
-            show_menu()
-
-        elif choice == "9":
-            if not check_ffmpeg():
-                print(f"  {C_RED}FFmpeg not found. Install with: brew install ffmpeg{C_RESET}\n")
-                continue
-            if _check_numpy() is None:
-                print(f"  {C_RED}numpy is required. Install with: pip install numpy{C_RESET}\n")
-                continue
-            scope = input(f"  {C_YELLOW}Scan entire library or specific files/folder? (L)ibrary / (f)iles: {C_RESET}").strip().lower()
-            targets = None
-            if scope in ("f", "files"):
-                path_input = input(f"  {C_YELLOW}Enter file or folder path(s), comma-separated: {C_RESET}").strip()
-                if not path_input:
-                    print(f"  {C_DIM}No path entered.{C_RESET}\n")
-                    continue
-                targets = [Path(p.strip().strip("'\"")) for p in path_input.split(",") if p.strip()]
-                invalid = [p for p in targets if not p.exists()]
-                if invalid:
-                    for p in invalid:
-                        print(f"  {C_RED}Not found: {p}{C_RESET}")
-                    print()
-                    continue
-            lossless = input(f"  {C_YELLOW}Also scan lossless files (FLAC/WAV/AIFF) for transcode artifacts? (y/N): {C_RESET}").strip().lower() in ("y", "yes")
-            print()
-            analyze_bitrate_quality(library_dir, include_lossless=lossless, target_paths=targets)
-            _menu_separator()
-            show_menu()
-
-        elif choice == "u":
-            undo_last_operation()
-            _menu_separator()
-            show_menu()
+        elif choice == "o":
+            open_folder(library_dir)
 
         elif choice == "s":
-            library_dir = settings_menu(library_dir)
-
-        elif choice == "?" or choice == "help":
+            try:
+                new_dir = settings_menu(library_dir)
+            except KeyboardInterrupt:
+                new_dir = library_dir
+                print()
+            if new_dir != library_dir:
+                library_dir = new_dir
+            _menu_separator()
+            show_header(library_dir, _count_library(library_dir))
+            print()
             show_menu()
 
-        else:
-            print(f"  {C_DIM}? for menu{C_RESET}")
+        elif choice in ("?", "help", "h", "m", "menu"):
+            show_menu()
+
+        elif choice:
+            print(f"  {C_DIM}Unknown option '{choice}' — ? for menu{C_RESET}")
 
 
 def _check_api_keys() -> None:
-    """Print a warning if essential API keys are missing."""
+    """Explain which optional lookups are unavailable because keys are missing."""
     if not SPOTIFY_CLIENT_ID or not SPOTIFY_CLIENT_SECRET:
-        print(f"  {C_YELLOW}⚠  Spotify API keys not set — cover art and genre lookups will be skipped.{C_RESET}")
-        print(f"  {C_DIM}   Set them in Settings (s) or add to {CONFIG_DIR / '.env'}{C_RESET}")
+        print(f"  {C_DIM}Note: Spotify keys not set — iTunes still provides art and tags; "
+              f"Spotify's more specific genres will be skipped.{C_RESET}")
+        print(f"  {C_DIM}      Add them in Settings (s) or {CONFIG_DIR / '.env'}{C_RESET}")
         print()
 
 
 def _first_run_setup() -> None:
     """One-time setup wizard shown on first launch when no config exists."""
     print(f"\n  {C_BOLD}Welcome to CrateMate!{C_RESET} Let's get you set up.\n")
-    print(f"  {C_DIM}You can change any of these later in Settings (s).{C_RESET}\n")
+    print(f"  {C_DIM}You can change any of these later in Settings (s). "
+          f"Press Enter to skip any step.{C_RESET}\n")
 
     # 1. Library path
     print(f"  {C_BOLD}1. Library path{C_RESET} (where imported music goes)")
     print(f"     Default: {DEFAULT_LIBRARY_DIR}")
-    raw = input(f"     {C_CYAN}> (enter to accept): {C_RESET}").strip()
-    library_path = Path(os.path.expanduser(raw)).resolve() if raw else DEFAULT_LIBRARY_DIR
-    set_library_dir(library_path)
+    raw = _clean_path_input(_prompt(f"     {C_CYAN}> (enter to accept): {C_RESET}"))
+    library_path = set_library_dir(raw if raw else DEFAULT_LIBRARY_DIR)
     print(f"     {C_GREEN}✓ {library_path}{C_RESET}\n")
 
     # 2. Spotify
-    print(f"  {C_BOLD}2. Spotify API keys{C_RESET} (for cover art + genre)")
+    print(f"  {C_BOLD}2. Spotify API keys{C_RESET} (optional — more specific genres, fallback art)")
     print(f"     {C_DIM}Get yours at: https://developer.spotify.com/dashboard{C_RESET}")
-    sp_id = input(f"     {C_CYAN}Client ID (enter to skip): {C_RESET}").strip()
-    sp_secret = input(f"     {C_CYAN}Client Secret (enter to skip): {C_RESET}").strip()
+    sp_id = _prompt(f"     {C_CYAN}Client ID (enter to skip): {C_RESET}").strip()
+    sp_secret = ""
+    if sp_id:
+        sp_secret = _prompt(f"     {C_CYAN}Client Secret: {C_RESET}").strip()
 
     # 3. Discogs
     print(f"\n  {C_BOLD}3. Discogs token{C_RESET} (optional, fallback cover art)")
     print(f"     {C_DIM}Get yours at: https://www.discogs.com/settings/developers{C_RESET}")
-    discogs = input(f"     {C_CYAN}Token (enter to skip): {C_RESET}").strip()
+    discogs = _prompt(f"     {C_CYAN}Token (enter to skip): {C_RESET}").strip()
 
     # 4. Gemini
-    print(f"\n  {C_BOLD}4. Gemini API key{C_RESET} (optional, AI filename fixing)")
+    print(f"\n  {C_BOLD}4. Gemini API key{C_RESET} (optional, AI filename fixing + genre tagging)")
     print(f"     {C_DIM}Get yours at: https://aistudio.google.com/apikey{C_RESET}")
-    gemini = input(f"     {C_CYAN}Key (enter to skip): {C_RESET}").strip()
+    gemini = _prompt(f"     {C_CYAN}Key (enter to skip): {C_RESET}").strip()
 
-    # Persist to ~/.config/cratemate/.env and update runtime globals
-    global SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, DISCOGS_USER_TOKEN, GEMINI_API_KEY
-    env: dict[str, str] = {}
-    for env_key, val, runtime_name in [
-        ("SPOTIFY_CLIENT_ID", sp_id, None),
-        ("SPOTIFY_CLIENT_SECRET", sp_secret, None),
-        ("DISCOGS_USER_TOKEN", discogs, None),
-        ("GEMINI_API_KEY", gemini, None),
-    ]:
-        if val:
-            env[env_key] = val
-            os.environ[env_key] = val
-    if sp_id:
-        SPOTIFY_CLIENT_ID = sp_id
-    if sp_secret:
-        SPOTIFY_CLIENT_SECRET = sp_secret
-    if discogs:
-        DISCOGS_USER_TOKEN = discogs
-    if gemini:
-        GEMINI_API_KEY = gemini
-    if env:
-        _write_env_file(env)
+    updates = {k: v for k, v in (("SPOTIFY_CLIENT_ID", sp_id),
+                                 ("SPOTIFY_CLIENT_SECRET", sp_secret),
+                                 ("DISCOGS_USER_TOKEN", discogs),
+                                 ("GEMINI_API_KEY", gemini)) if v}
+    if updates:
+        _save_api_keys(updates)
 
     print(f"\n  {C_GREEN}✓ Config saved to {CONFIG_DIR}{C_RESET}")
     print(f"  {C_DIM}Update anytime in Settings (s).{C_RESET}\n")
 
 
-def main():
+def _disable_colors() -> None:
+    """Blank every ANSI color constant (non-terminal output, NO_COLOR)."""
+    g = globals()
+    for name in list(g):
+        if name.startswith("C_") and isinstance(g[name], str):
+            g[name] = ""
+    _WAVE_COLORS[:] = [""] * len(_WAVE_COLORS)
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="CrateMate — clean up music files and organize your library"
+        prog="cratemate",
+        description="CrateMate — clean up music files and organize your library. "
+                    "Run with no arguments for the interactive menu.",
     )
     parser.add_argument("folder", nargs="?", help="Folder of music to import")
+    parser.add_argument("--version", action="version", version=f"CrateMate {VERSION}")
     parser.add_argument("--dry-run", action="store_true",
-                        help="Preview what would happen without copying")
-    parser.add_argument("--library", default=str(get_library_dir()),
+                        help="Preview what would happen without changing any files")
+    parser.add_argument("--library", default=None,
                         help=f"Library directory (default: {get_library_dir()})")
+    parser.add_argument("-y", "--yes", action="store_true",
+                        help="Don't ask for confirmation before deleting/renaming (for scripts)")
     parser.add_argument("--gemini", action="store_true",
                         help="Use Gemini AI to fix messy filenames before processing")
     parser.add_argument("--fix-covers", action="store_true",
                         help="Re-scan library for files missing covers and try to fetch them")
     parser.add_argument("--fix-tags", action="store_true",
-                        help="Update album/year/genre tags from Spotify (never changes title/artist/duration)")
+                        help="Update album/year/genre/art from iTunes + Spotify; on a confident "
+                             "match also corrects artist/title (tags and filename)")
     parser.add_argument("--remove-dupes", action="store_true",
                         help="Find and remove duplicate tracks, keeping highest quality format")
     parser.add_argument("--clean-source", metavar="FOLDER",
                         help="Delete source files that already have a copy in the library")
     parser.add_argument("--convert-flac", action="store_true",
                         help="Batch-convert all FLAC files in the library to 320kbps MP3")
+    parser.add_argument("--keep-flac", action="store_true",
+                        help="Keep the original FLACs after --convert-flac")
     parser.add_argument("--mp3", action="store_true",
                         help="Convert FLAC files to MP3 during import (use with a folder argument)")
     parser.add_argument("--ai-genres", action="store_true",
@@ -4066,37 +4222,58 @@ def main():
     parser.add_argument("--batch-rename", action="store_true",
                         help="Re-parse library filenames using Gemini AI and rename files")
     parser.add_argument("--detect-fakes", nargs="*", metavar="PATH",
-                        help="Detect fake bitrates via spectral analysis. Pass file/folder paths, or omit to scan entire library")
+                        help="Detect fake bitrates via spectral analysis. Pass file/folder paths, "
+                             "or omit to scan entire library")
     parser.add_argument("--lossless", action="store_true",
                         help="Also scan lossless files for transcode artifacts (use with --detect-fakes)")
     parser.add_argument("--undo", action="store_true",
-                        help="Undo the last undoable operation (rename, genre organize)")
+                        help="Undo the last undoable operation (import, renames, genre organize)")
     parser.add_argument("--splash", action="store_true",
                         help="Play the splash animation and exit (for recording)")
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv: list[str] | None = None):
+    _setup_console()
+    if not _colors_supported():
+        _disable_colors()
+
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
     if args.splash:
         _splash_animation(hold=True)
         # Clear the splash before printing the menu
         sys.stdout.write("\033[2J\033[H")
         sys.stdout.flush()
-        library_dir = LIBRARY_DIR
-        lib_count = 0
-        if library_dir.exists():
-            lib_count = sum(1 for f in library_dir.rglob("*")
-                            if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS)
-        show_header(library_dir, lib_count)
+        library_dir = get_library_dir()
+        show_header(library_dir, _count_library(library_dir))
         print()
         show_menu()
         print(f"  {C_CYAN}>{C_RESET} ", end="", flush=True)
         time.sleep(5)
         return
 
-    is_interactive = (not args.folder and not args.fix_covers and not args.fix_tags
-                      and not args.remove_dupes and not args.clean_source
-                      and not args.convert_flac and not args.ai_genres
-                      and not args.batch_rename and not args.undo
-                      and args.detect_fakes is None)
+    actions = [name for name, on in (
+        ("folder", bool(args.folder)), ("--fix-covers", args.fix_covers),
+        ("--fix-tags", args.fix_tags), ("--remove-dupes", args.remove_dupes),
+        ("--clean-source", bool(args.clean_source)),
+        ("--convert-flac", args.convert_flac), ("--ai-genres", args.ai_genres),
+        ("--batch-rename", args.batch_rename), ("--undo", args.undo),
+        ("--detect-fakes", args.detect_fakes is not None)) if on]
+    if len(actions) > 1:
+        parser.error(f"choose one operation at a time (got {', '.join(actions)})")
+    is_interactive = not actions
+
+    # Options that only make sense alongside a specific operation
+    for flag, on, needs in (("--organize", args.organize, "--ai-genres"),
+                            ("--lossless", args.lossless, "--detect-fakes"),
+                            ("--keep-flac", args.keep_flac, "--convert-flac"),
+                            ("--mp3", args.mp3, "folder"),
+                            ("--gemini", args.gemini, "folder")):
+        if on and needs not in actions:
+            parser.error(f"{flag} only works together with "
+                         + ("a folder to import" if needs == "folder" else needs))
 
     # First-run: show setup wizard if no config exists at all (interactive mode only)
     if is_interactive:
@@ -4104,15 +4281,16 @@ def main():
                      and not _OLD_CONFIG_FILE.exists())
         if no_config:
             _first_run_setup()
-
-    _check_api_keys()
-
-    # If no arguments at all, launch interactive menu
-    if is_interactive:
+        _check_api_keys()
         interactive_menu()
         return
 
-    library_dir = Path(args.library)
+    if args.yes:
+        global _ASSUME_YES
+        _ASSUME_YES = True
+
+    library_dir = Path(os.path.expanduser(_clean_path_input(args.library))) \
+        if args.library else get_library_dir()
 
     if args.remove_dupes:
         remove_duplicates(library_dir, args.dry_run)
@@ -4127,7 +4305,7 @@ def main():
         return
 
     if args.clean_source:
-        source = Path(args.clean_source)
+        source = Path(os.path.expanduser(_clean_path_input(args.clean_source)))
         if not source.is_dir():
             print(f"Not a directory: {source}")
             sys.exit(1)
@@ -4136,9 +4314,9 @@ def main():
 
     if args.convert_flac:
         if not check_ffmpeg():
-            print("FFmpeg not found. Install with: brew install ffmpeg")
+            print(f"FFmpeg not found. {ffmpeg_install_hint()}")
             sys.exit(1)
-        batch_convert_flac(library_dir, args.dry_run)
+        batch_convert_flac(library_dir, args.dry_run, keep_original=args.keep_flac)
         return
 
     if args.ai_genres:
@@ -4154,12 +4332,13 @@ def main():
         return
 
     if args.detect_fakes is not None:
-        targets = [Path(p) for p in args.detect_fakes] if args.detect_fakes else None
+        targets = ([Path(os.path.expanduser(_clean_path_input(p))) for p in args.detect_fakes]
+                   if args.detect_fakes else None)
         analyze_bitrate_quality(library_dir, include_lossless=args.lossless,
                                 target_paths=targets)
         return
 
-    folder = Path(args.folder)
+    folder = Path(os.path.expanduser(_clean_path_input(args.folder)))
     if not folder.is_dir():
         print(f"Not a directory: {folder}")
         sys.exit(1)
@@ -4167,5 +4346,32 @@ def main():
     process_folder(folder, library_dir, args.dry_run, args.gemini, convert_flac=args.mp3)
 
 
+def run() -> None:
+    """Console entry point: friendly handling of Ctrl+C and crashes.
+
+    When the Windows .exe is double-clicked its console window closes the
+    moment the process exits — so on a crash, keep it open long enough for
+    the user to read (and report) the error.
+    """
+    try:
+        main()
+    except KeyboardInterrupt:
+        _abort_active_progress()
+        print("\n  Interrupted.")
+        sys.exit(130)
+    except Exception:
+        _abort_active_progress()
+        import traceback
+        print("\n  CrateMate hit an unexpected error:\n", file=sys.stderr)
+        traceback.print_exc()
+        print("\n  Please report this at the project's GitHub Issues page.", file=sys.stderr)
+        if IS_FROZEN and IS_WINDOWS:
+            try:
+                input("\n  Press Enter to close...")
+            except (EOFError, KeyboardInterrupt):
+                pass
+        sys.exit(1)
+
+
 if __name__ == "__main__":
-    main()
+    run()

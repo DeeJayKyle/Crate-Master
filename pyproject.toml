@@ -1,6 +1,6 @@
 [project]
 name = "cratemate"
-version = "1.4.5"
+version = "1.5.0"
 description = "Smart music file organizer for DJs"
 license = "MIT"
 readme = "README.md"
@@ -32,7 +32,7 @@ Repository = "https://github.com/zarrebarre/CrateMate"
 Issues = "https://github.com/zarrebarre/CrateMate/issues"
 
 [project.scripts]
-cratemate = "cratemate:main"
+cratemate = "cratemate:run"
 
 [build-system]
 requires = ["setuptools>=68.0"]

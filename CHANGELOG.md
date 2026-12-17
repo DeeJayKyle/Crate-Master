@@ -1,0 +1,57 @@
+# Changelog
+
+## v1.5.0 — Windows app
+
+First release with a standalone **Windows app**: download the zip, unzip, double-click `CrateMate.exe`. No Python needed. FFmpeg is optional: `winget install Gyan.FFmpeg`, or put `ffmpeg.exe` and `ffprobe.exe` next to `CrateMate.exe`.
+
+This release also fixes problems found in a full review of every feature. Several of them could delete or overwrite files.
+
+### Data-safety fixes
+- **Clean up source folder could delete your library.** If the library was inside the source folder (for example, source `~/Music` with library `~/Music/DJ_Library`), each library file matched itself and was offered for deletion. Library files are now never considered.
+- **Clean up source folder deleted remixes you hadn't imported.** A source file `Track (Bob Remix)` matched `Track (Original Mix)` in the library. Matching now includes the version.
+- **Remove duplicates deleted different tracks.**
+  - Named remixes, VIPs, dubs, acapellas and instrumentals were treated as duplicates of the original. They're now kept as separate tracks. Only generic labels (Original, Extended, Radio, Club, Remastered) are treated as the same track.
+  - The fuzzy pass matched "Part 1" with "Part 2". Titles that differ by a number are no longer fuzzy-matched.
+  - It deleted files with no confirmation. It now shows the whole plan and asks you to type `YES` first.
+- **AI genre tagging could overwrite every genre with "Other".** If a Gemini batch failed, every track in it was tagged "Other" and, with organize on, moved into an `Other/` folder. Tracks in a failed batch are now left as they were.
+- **Import removed good artwork.** Embedded cover art was always stripped, even when no replacement was found. Real artwork is now kept, and only tiny placeholder images are removed.
+- **Re-importing with `--mp3` copied FLACs again** each time, because the existing `.mp3` wasn't detected. Fixed.
+- Importing a folder that contains the library no longer imports the library into itself.
+- Undo no longer overwrites a file that has since appeared at the original location.
+- macOS `._` AppleDouble junk files (common on USB sticks) are no longer imported as tracks.
+
+### Windows support
+- Colors and the progress bar work in the classic Windows console. VT mode is turned on, and colors are turned off automatically when output isn't a terminal or `NO_COLOR` is set.
+- Fixed crashes from Unicode characters (♪ █ → ✓, accented filenames) on cp1252 consoles, in redirected output, and in the bitrate report.
+- Config is stored in `%APPDATA%\CrateMate`. An existing `~/.config/cratemate` is still used. `CRATEMATE_CONFIG_DIR` overrides the location.
+- Case-only renames (`dj x` → `DJ X`) now work. Windows treats paths as case-insensitive, so these renames were silently skipped before.
+- Filenames are safe on Windows:
+  - control characters are removed
+  - very long names are shortened
+  - reserved device names (CON, NUL, COM1…) are avoided for folders
+- Paths pasted with quotes (Explorer's "Copy as path") are accepted.
+- The folder picker opens in front of the console window.
+- FFmpeg install hints match your OS, and `ffmpeg.exe` placed next to the app is found.
+- A crash shows the error and waits for Enter, so the window doesn't close straight away. Ctrl+C cancels the current operation and returns to the menu.
+
+### Other fixes and improvements
+- **iTunes rate limiting:** large imports used to report "no match" silently after about 20 lookups. CrateMate now backs off and retries. It stops asking iTunes for the rest of the run if requests keep being refused, and caches repeated lookups.
+- **Gemini API key no longer leaks into error messages.** It's now sent in a header instead of the URL. Set `GEMINI_MODEL` to choose the model.
+- Spotify and Discogs were searched with the track title as the artist when the artist was unknown. Fixed.
+- One unreadable or locked file no longer stops a whole import.
+- If a rename fails in *Fix tags*, CrateMate now reports that the tags were still saved.
+- Imports and *Fix tags* renames can be undone.
+- New menu options:
+  - `o` opens the library folder
+  - Settings → 7 opens the config folder
+  - in Settings, enter `-` to clear an API key
+- The menu shows the updated library track count after each operation.
+- Gemini options are hidden or explained when no key is set.
+- The FLAC → MP3 question is only asked when FFmpeg is installed.
+- The broken "Preview waveform loader" was replaced with a preview of the progress bar.
+- New CLI options: `--version`, `--yes` (for scripts), and `--keep-flac`.
+- Clearer CLI errors:
+  - running two operations at once is now an error
+  - options used without the operation they need (`--organize` without `--ai-genres`, for example) now give an error instead of being ignored
+- The "Spotify keys missing" warning is accurate again: iTunes still provides artwork and tags without them.
+- New offline test suite, run on Windows and Linux in CI.
