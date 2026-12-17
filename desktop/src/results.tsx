@@ -413,5 +413,39 @@ export function RunResults({ run }: { run: Run }) {
       </Empty>
     );
   }
-  return <>{body}</>;
+  const stats = last(run, "source_stats");
+  return (
+    <>
+      {body}
+      {stats?.sources?.length > 0 && <SourceStats rows={stats.sources} />}
+    </>
+  );
+}
+
+function SourceStats({ rows }: { rows: any[] }) {
+  const sorted = [...rows].sort((a, b) => b.won - a.won);
+  const max = Math.max(1, ...rows.map((r) => r.won));
+  return (
+    <div className="card" style={{ marginTop: 16 }} data-testid="source-stats">
+      <div className="card-title">Tag sources</div>
+      <div className="card-sub">Which source tagged each file first, and how fast each one answered.</div>
+      <Table head={["Source", "Tagged first", "", "Found the track", "Average answer"]}>
+        {sorted.map((r) => (
+          <tr key={r.source}>
+            <td style={{ fontWeight: 600 }}>{r.source}</td>
+            <td>{r.won}</td>
+            <td style={{ width: "30%" }}>
+              <div className="meter">
+                <div style={{ width: `${(r.won / max) * 100}%` }} />
+              </div>
+            </td>
+            <td className="muted">
+              {r.matched} of {r.answered}
+            </td>
+            <td className="muted">{r.avg_seconds == null ? "—" : `${r.avg_seconds.toFixed(1)} s`}</td>
+          </tr>
+        ))}
+      </Table>
+    </div>
+  );
 }

@@ -73,7 +73,7 @@ For each music file in a source folder:
 1. **Parses the filename** to extract artist, title, and mix info (Extended Mix, Remix, etc.)
 2. **(Optional) Gemini AI fixing** - sends filenames to Gemini to handle names that regex can't parse
 3. **Falls back to existing ID3/FLAC tags** if the filename is missing info
-4. **Asks Deezer, Spotify, YouTube Music, Discogs and MusicBrainz at the same time.** The first source to answer tags the file with **genre and year** (and cover art); the others move on to the next file
+4. **Asks Deezer, Spotify, YouTube Music, Discogs and MusicBrainz at the same time.** The first source to answer with both **genre and year** tags the file (cover art too); the others move on to the next file
 5. **Replaces junk album art** (tiny promo/placeholder images); real artwork is kept if no better art is found
 6. **Copies** the file to `~/Music/DJ_Library/Artist - Title (Mix).ext`
 7. **Writes clean tags** (artist, title, genre, album, year) and embeds high-quality cover art
@@ -84,7 +84,7 @@ Imports are undoable (`u` in the menu / `--undo` removes the copies). Files alre
 ## Features
 
 ### Import pipeline
-The core import flow: parse filenames, fetch metadata, copy to library with clean names and full tags. Tag sources: **Deezer** (no key), **Spotify** (needs keys), **YouTube Music** (no key; official YouTube videos where song search is empty), **Discogs** (needs a free token) and **MusicBrainz** (no key; art from the Cover Art Archive). All are asked at once, and the first to answer with a match tags the file with its **genre and year** (plus cover art); if it lacks one of them, an answer that has already arrived fills it in. The others don't hold the file up: they move on to the next one. Each source can be switched off in Settings. Works with regex or Gemini AI for filename parsing.
+The core import flow: parse filenames, fetch metadata, copy to library with clean names and full tags. Tag sources: **Deezer** (no key), **Spotify** (needs keys), **YouTube Music** (no key; official YouTube videos where song search is empty), **Discogs** (needs a free token) and **MusicBrainz** (no key; art from the Cover Art Archive). All are asked at once, and the first to answer with both **genre and year** tags the file (plus cover art). The others don't hold the file up: they move on to the next one. If no source has both, the first answer with either one wins and the others fill the gap. Sources whose keys aren't set are skipped, and each source can be switched off in Settings. After each import, Fix tags or Find covers run, a **Tag sources** summary shows how often each source tagged a file first and how fast it answered on average. Works with regex or Gemini AI for filename parsing.
 
 Artist, title and mix (Extended Mix, Original Mix, a remixer's name, etc.) always come from the filename; the online sources only supply genre, year and cover art. A source's match counts only when both the artist and the title agree with the filename, so a same-titled track by someone else never tags your file.
 

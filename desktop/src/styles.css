@@ -1223,3 +1223,17 @@ td.num {
   font-size: 12.5px;
   opacity: 0.9;
 }
+
+/* tag source stats */
+.meter {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.meter > div {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.3s;
+}

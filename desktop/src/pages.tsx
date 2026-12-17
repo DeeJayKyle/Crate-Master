@@ -688,7 +688,7 @@ function TagSourcesCard() {
         <Tags size={16} /> Tag sources
       </div>
       <div className="card-sub">
-        Every switched-on source is asked at the same time. The first one to answer tags the file with its <strong>genre and year</strong> (and artwork); the others move on to the next file.
+        Every switched-on source is asked at the same time. The first one to answer with both <strong>genre and year</strong> tags the file (and its artwork); the others move on to the next file. Sources without their keys are skipped.
       </div>
       {TAG_SOURCES.map((s) => {
         const ready = sourceReady(app, s);

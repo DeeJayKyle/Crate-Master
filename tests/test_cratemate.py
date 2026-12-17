@@ -716,6 +716,8 @@ def _racers(cm, monkeypatch, answers, order):
         gates.setdefault(name, threading.Event())
         monkeypatch.setattr(cm, fn, make(name))
 
+    monkeypatch.setattr(cm, "tag_source_ready", lambda name: True)
+
     def release():
         import time
         for n in order:
@@ -739,15 +741,43 @@ def test_first_source_to_answer_tags_the_file(cm, monkeypatch):
     assert finished[0] == "MusicBrainz"
 
 
-def test_winner_without_a_year_takes_it_only_from_answers_already_in(cm, monkeypatch):
+def test_winner_is_the_first_with_both_genre_and_year(cm, monkeypatch):
+    finished = _racers(cm, monkeypatch, {
+        "MusicBrainz": _src("MusicBrainz", year="2023"),                 # first, year only
+        "Deezer": _src("Deezer", genre="Dance", year="2023", art_url="dz"),
+        "Discogs": _src("Discogs", genre="Techno", year="2023"),
+    }, order=["MusicBrainz", "Deezer", "Discogs"])
+    m = cm.lookup_tags("Anyma", "Eternity")
+    assert (m["from"]["names"], m["genre"], m["year"], m["art_url"]) == (
+        "Deezer", "Dance", "2023", "dz")
+    assert "Discogs" not in finished                     # not waited for
+
+
+def test_when_nobody_has_both_the_first_partial_answer_wins(cm, monkeypatch):
     _racers(cm, monkeypatch, {
-        "Spotify": _src("Spotify", year="2017"),           # first, but no genre
-        "Discogs": _src("Discogs", genre="Tribal"),        # second: has a genre
+        "Spotify": _src("Spotify", year="2017"),
+        "Discogs": _src("Discogs", genre="Tribal"),
     }, order=["Spotify", "Discogs"])
     m = cm.lookup_tags("Leod", "Vortex")
-    # Spotify answered first with a year, so it is the winner; the genre comes
-    # from Discogs only if Discogs had already answered — never by waiting.
-    assert m["from"]["names"] == "Spotify" and m["year"] == "2017"
+    assert m["from"] == {"names": "Spotify", "year": "Spotify", "genre": "Discogs"}
+    assert (m["genre"], m["year"]) == ("Tribal", "2017")
+
+
+def test_source_stats_count_wins_and_answer_times(cm, monkeypatch):
+    cm.reset_source_stats()
+    _racers(cm, monkeypatch, {"Deezer": _src("Deezer", genre="House", year="2020")},
+            order=["Deezer", "Spotify", "YouTube Music", "Discogs", "MusicBrainz"])
+    cm.lookup_tags("A", "B")
+    import time
+    time.sleep(0.6)                                     # let the others finish
+    rows = {r["source"]: r for r in cm.source_stats()}
+    assert rows["Deezer"]["won"] == 1 and rows["Deezer"]["matched"] == 1
+    assert rows["Deezer"]["avg_seconds"] is not None
+    assert all(rows[n]["won"] == 0 for n in rows if n != "Deezer")
+    reports = []
+    monkeypatch.setattr(cm.HOOKS, "report", lambda kind, data: reports.append((kind, data)))
+    cm.report_source_stats()
+    assert reports[0][0] == "source_stats" and len(reports[0][1]["sources"]) == len(rows)
 
 
 def test_sources_that_find_nothing_do_not_win(cm, monkeypatch):
@@ -785,3 +815,10 @@ def test_import_writes_only_genre_and_year_from_the_winner(cm, tmp_path, monkeyp
     assert (mf.genre, mf.year, mf.album) == ("Tech House", 2018, None)
     imp = [d for k, d in reports if k == "import_file"][-1]
     assert imp["sources"]["genre"] == "Spotify" and imp["sources"]["year"] == "Spotify"
+
+
+def test_sources_without_keys_are_left_out(cm, monkeypatch):
+    names = [n for n, _ in cm._active_tag_sources()]
+    assert names == ["Deezer", "YouTube Music", "MusicBrainz"]   # no Spotify/Discogs keys
+    monkeypatch.setattr(cm, "DISCOGS_USER_TOKEN", "tok")
+    assert "Discogs" in [n for n, _ in cm._active_tag_sources()]

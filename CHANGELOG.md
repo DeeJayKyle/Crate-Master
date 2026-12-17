@@ -19,7 +19,8 @@ CrateMate is now a real **Windows desktop app** with an installer. Download **`C
 - **Automatic updates**: the app checks for new versions in the background, shows what's new, and installs with one click (**Install & restart**). Updates are signature-checked before installing. Checks can be turned off in Settings → Updates.
 
 ### Tag sources
-- **Five tag sources, first answer wins:** Deezer, Spotify, YouTube Music, Discogs and MusicBrainz are asked **at the same time**. The first to answer tags the file with **genre and year** (plus cover art), and the others move on to the next file. Each source can be switched off in Settings, and import results show which source tagged each file.
+- **Five tag sources, first answer wins:** Deezer, Spotify, YouTube Music, Discogs and MusicBrainz are asked **at the same time**. The first to answer with both **genre and year** tags the file (plus cover art), and the others move on to the next file. Each source can be switched off in Settings.
+- Import results show the year and which source tagged each file, and every import, Fix tags and Find covers run ends with a **Tag sources** summary: how often each source tagged first and its average answer time.
 - Online sources now only supply genre, year and artwork: artist, title, album and filenames always come from your files.
 - Deezer, YouTube Music and MusicBrainz need no key; Spotify and Discogs are used when their keys are set. Where YouTube Music's song search is empty, official YouTube music videos are used (never user uploads).
 - iTunes is no longer used.

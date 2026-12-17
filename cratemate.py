@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 from io import BytesIO
@@ -1232,9 +1233,19 @@ def set_tag_source_settings(disabled=None) -> dict:
     return get_tag_source_settings()
 
 
+def tag_source_ready(name: str) -> bool:
+    """False for a source that needs keys the user hasn't set."""
+    if name == "Spotify":
+        return bool(SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET)
+    if name == "Discogs":
+        return bool(DISCOGS_USER_TOKEN)
+    return True
+
+
 def _active_tag_sources() -> list[tuple[str, str]]:
+    """Switched on, and with their keys set."""
     off = get_tag_source_settings()["disabled"]
-    return [(n, fn) for n, fn in TAG_SOURCES if n not in off]
+    return [(n, fn) for n, fn in TAG_SOURCES if n not in off and tag_source_ready(n)]
 
 
 # Fields the online sources supply. Genre and year are written as tags;
@@ -1255,29 +1266,84 @@ def _source_pool(name: str):
     return _source_pools[name]
 
 
+# How the sources did during the current operation (reset at its start).
+_source_stats: dict[str, dict] = {}
+_source_stats_lock = threading.Lock()
+
+
+def reset_source_stats() -> None:
+    with _source_stats_lock:
+        _source_stats.clear()
+
+
+def _stat(name: str, **inc) -> None:
+    with _source_stats_lock:
+        st = _source_stats.setdefault(name, {"asked": 0, "answered": 0, "matched": 0,
+                                             "won": 0, "seconds": 0.0})
+        for k, v in inc.items():
+            st[k] += v
+
+
+def source_stats() -> list[dict]:
+    """Per source: lookups asked, answered, matched, won and average answer time."""
+    with _source_stats_lock:
+        rows = []
+        for name, _ in TAG_SOURCES:
+            st = _source_stats.get(name)
+            if not st or not st["asked"]:
+                continue
+            avg = st["seconds"] / st["answered"] if st["answered"] else None
+            rows.append({"source": name, "asked": st["asked"], "answered": st["answered"],
+                         "matched": st["matched"], "won": st["won"],
+                         "avg_seconds": round(avg, 2) if avg is not None else None})
+        return rows
+
+
+def report_source_stats() -> None:
+    """Print and report the tag-source summary for the operation that just ran."""
+    rows = source_stats()
+    if not rows:
+        return
+    print(f"\n  {C_BOLD}Tag sources{C_RESET}  {C_DIM}(won = tagged the file first){C_RESET}")
+    for r in sorted(rows, key=lambda r: -r["won"]):
+        avg = f"{r['avg_seconds']:.1f}s" if r["avg_seconds"] is not None else "—"
+        print(f"  {r['source']:<14} won {r['won']:>4}  matched {r['matched']:>4}/"
+              f"{r['answered']:<4}  avg answer {avg}")
+    _report("source_stats", sources=rows)
+
+
 def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | None:
     """Ask every switched-on tag source at the same time; the first one to
-    answer tags the file.
+    answer with all the wanted tags tags the file.
 
-    The winner is the first source to return a match with any of the wanted
-    tags (genre or year; cover art when only art is wanted). A tag the
-    winner lacks is filled from answers that have already arrived — never by
-    waiting. The other sources are not waited for: they move on to the next
-    file (requests not yet started are dropped). The result's `from` maps
-    each tag to its source; None when no source matches.
+    The winner is the first source to return a match with every wanted tag
+    (genre and year; cover art when only art is wanted). Cover art is taken
+    from the winner, or from an answer that has already arrived. The other
+    sources are not waited for: they move on to the next file (requests not
+    yet started are dropped). When no source has every wanted tag, all
+    answers are awaited and the first with any of them wins, the rest filled
+    from the others. The result's `from` maps each tag to its source; None
+    when no source matches.
     """
     from concurrent.futures import FIRST_COMPLETED, wait
     primary = [f for f in want if f != "art_url"] or list(want)
     sources = _active_tag_sources()
 
-    def run(fn):
+    def run(name, fn):
+        t0 = time.monotonic()
         try:
-            return globals()[fn](artist, title)
+            found = globals()[fn](artist, title)
         except Exception as e:
             print(f"    lookup failed: {str(e)[:120]}")
-            return None
+            found = None
+        # Counted even when the file was already tagged by another source.
+        _stat(name, answered=1, matched=1 if found else 0, seconds=time.monotonic() - t0)
+        return found
 
-    futures = {_source_pool(n).submit(run, fn): n for n, fn in sources}
+    futures = {}
+    for n, fn in sources:
+        _stat(n, asked=1)
+        futures[_source_pool(n).submit(run, n, fn)] = n
     arrived: list[tuple[str, dict]] = []   # matches, in the order they came back
     winner = None
     pending = set(futures)
@@ -1285,23 +1351,28 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
         done, pending = wait(pending, timeout=30, return_when=FIRST_COMPLETED)
         if not done:  # a source hung: give up on what's left
             break
-        for fut in done:
+        for fut in sorted(done, key=lambda f: list(futures).index(f)):
             name, found = futures[fut], fut.result()
             if log:
                 log(name, found)
             if not found:
                 continue
             arrived.append((name, found))
-            if winner is None and any(found.get(f) for f in primary):
+            if winner is None and all(found.get(f) for f in primary):
                 winner = (name, found)
     for fut in pending:
-        fut.cancel()  # not started yet: dropped; running: finishes into the cache
+        if fut.cancel():  # not started yet: dropped
+            _stat(futures[fut], asked=-1)
+        # running: finishes in the background into the cache
 
     if winner is None:
-        if not arrived:
+        # Nobody had everything: the first with any wanted tag wins.
+        winner = next(((n, f) for n, f in arrived if any(f.get(x) for x in primary)),
+                      arrived[0] if arrived else None)
+        if winner is None:
             return None
-        winner = arrived[0]  # matched, but nobody had the wanted tags
     name, found = winner
+    _stat(name, won=1)
     merged = {k: v for k, v in found.items() if k not in TAG_FIELDS}
     merged["from"] = {"names": name}
     for f in want:
@@ -2040,6 +2111,7 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
         print(f"  Gemini fixed {len(gemini_names)}/{len(files)} filenames\n")
 
     stats = ImportStats(total_files=len(files), start_time=time.time())
+    reset_source_stats()
     progress = _start_progress(len(files), "Importing")
 
     undo_actions: list[dict] = []
@@ -2064,6 +2136,7 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
         if not dry_run:
             _save_undo("Import", undo_actions)
     print_import_summary(stats)
+    report_source_stats()
     _report("import_summary", total=stats.total_files, imported=stats.imported,
             existing=stats.skipped_existing, unparsed=stats.skipped_parse_fail,
             errors=stats.errors, bytes=stats.total_bytes_copied,
@@ -2078,6 +2151,7 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
 
 def fix_covers(library_dir: str | Path, dry_run: bool = False) -> None:
     """Re-scan library files that have no album cover and try to fetch one."""
+    reset_source_stats()
     library_dir = Path(library_dir)
     files = find_audio_files(library_dir)
 
@@ -2139,6 +2213,7 @@ def fix_covers(library_dir: str | Path, dry_run: bool = False) -> None:
             progress.update(i)
     finally:
         _end_progress(progress)
+    report_source_stats()
     print(f"\nDone! Library: {library_dir}")
 
 
@@ -2149,6 +2224,7 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
     file. Artist, title, album and the filename are never changed. Never
     touches: duration, BPM, key, track number.
     """
+    reset_source_stats()
     library_dir = Path(library_dir)
     files = find_audio_files(library_dir)
 
@@ -2312,6 +2388,7 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
     finally:
         _end_progress(progress)
         _save_undo("Fix tags", undo_actions)
+    report_source_stats()
     print(f"\nDone! Updated {updated} file(s), skipped {skipped}. Library: {library_dir}")
 
 
