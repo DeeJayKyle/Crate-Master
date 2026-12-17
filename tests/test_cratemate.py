@@ -639,3 +639,32 @@ def test_unreachable_source_is_skipped_for_the_rest_of_the_run(cm, monkeypatch):
     monkeypatch.setattr(cm.requests, "get", down)
     assert cm._deezer_query("A", "B") == [] and cm._deezer_query("C", "D") == []
     assert len(calls) == 1
+
+
+def test_a_different_artist_with_the_same_title_is_rejected(cm):
+    recs = [{"trackName": "Vortex", "artistName": "John Lead", "collectionName": "Vortex"}]
+    assert cm._catalog_lookup("Deezer", lambda a, t: recs, "Leod", "Vortex") is None
+    recs[0].update(artistName="Leon Seidel", trackName="Veiled Vortex")
+    assert cm._catalog_lookup("Deezer", lambda a, t: recs, "Leod", "Vortex") is None
+    recs[0].update(artistName="Tiësto", trackName="Vortex")      # spelling variant: fine
+    assert cm._catalog_lookup("Deezer", lambda a, t: recs, "Tiesto", "Vortex")
+    recs[0]["artistName"] = "LEOD"
+    assert cm._catalog_lookup("Deezer", lambda a, t: recs, "Leod", "Vortex")["confidence"] == 1
+
+
+def test_youtube_falls_back_to_official_videos(cm, monkeypatch):
+    class FakeYT:
+        def search(self, q, filter=None, limit=None):
+            if filter == "songs":
+                return []
+            return [
+                {"title": "Losing It", "artists": [{"name": "blanc"}],
+                 "videoType": "MUSIC_VIDEO_TYPE_UGC", "thumbnails": [{"url": "u1", "width": 1}]},
+                {"title": "Losing It", "artists": [{"name": "FISHER"}],
+                 "videoType": "MUSIC_VIDEO_TYPE_OMV", "thumbnails": [{"url": "u2", "width": 1}]},
+            ]
+
+    monkeypatch.setitem(cm._catalog_state, "ytmusic_client", FakeYT())
+    recs = cm._ytmusic_query("Fisher", "Losing It")
+    assert [r["artistName"] for r in recs] == ["FISHER"]   # user uploads are ignored
+    assert "artworkUrl" not in recs[0]                     # a video frame is not a cover

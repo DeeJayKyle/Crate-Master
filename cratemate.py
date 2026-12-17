@@ -729,6 +729,9 @@ def _ytmusic_client():
     return _catalog_state["ytmusic_client"]
 
 
+_YT_OFFICIAL = ("MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_ATV")
+
+
 def _yt_art(thumbnails) -> str:
     if not thumbnails:
         return ""
@@ -745,8 +748,14 @@ def _ytmusic_query(artist_q: str, title_q: str) -> list:
     yt = _ytmusic_client()
     if yt is None:
         return []
+    query = f"{artist_q} {title_q}".strip()
     try:
-        items = yt.search(f"{artist_q} {title_q}".strip(), filter="songs", limit=10)
+        items = yt.search(query, filter="songs", limit=10)
+        if not items:
+            # Song search is empty in some regions: use official YouTube
+            # music videos and art tracks instead (never user uploads).
+            items = [v for v in yt.search(query, filter="videos", limit=10) or []
+                     if isinstance(v, dict) and v.get("videoType") in _YT_OFFICIAL]
     except (requests.ConnectionError, requests.Timeout):
         _catalog_state["ytmusic_disabled"] = True
         print("    YouTube Music can't be reached — skipping it for the rest of this run")
@@ -767,7 +776,10 @@ def _ytmusic_query(artist_q: str, title_q: str) -> list:
             "collectionName": album.get("name") or "",
             "albumId": album.get("id"),
             "releaseDate": str(it.get("year") or ""),
-            "artworkUrl": _yt_art(it.get("thumbnails")),
+            # Video thumbnails are 16:9 frames, not covers: art comes only
+            # from songs and art tracks.
+            "artworkUrl": ("" if it.get("videoType") == "MUSIC_VIDEO_TYPE_OMV"
+                           else _yt_art(it.get("thumbnails"))),
         })
     _catalog_cache_put(cache_key, results)
     return _catalog_cache[cache_key]
@@ -846,11 +858,16 @@ def _catalog_lookup(source: str, query, artist: str, title: str,
                 cat_artist = (r.get("artistName") or "").lower()
                 contains = artist_lower in cat_artist or cat_artist in artist_lower
                 artist_sim = difflib.SequenceMatcher(None, artist_lower, cat_artist).ratio()
-                artist_match = 0.9 if contains else artist_sim
-                if artist_match < 0.3:
-                    title_score *= 0.4   # heavy penalty — almost certainly wrong artist
-                elif artist_match < 0.5:
-                    title_score *= 0.75  # moderate penalty
+                if contains or artist_sim >= 0.8:
+                    pass  # same artist (or a spelling variant like Tiesto/Tiësto)
+                elif artist_sim < 0.5:
+                    # Almost certainly a different artist (e.g. "Leod" vs
+                    # "John Lead"): never good enough to tag with.
+                    title_score *= 0.4
+                else:
+                    # Unsure about the artist: the title must be near-perfect
+                    # ("Leod - Vortex" is not "Leon Seidel - Veiled Vortex").
+                    title_score *= artist_sim
 
             if title_score > best_score:
                 best_score = title_score
