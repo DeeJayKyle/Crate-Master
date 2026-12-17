@@ -121,3 +121,17 @@ test("theme can follow the system or be forced", async ({ page }) => {
   await page.getByTestId("theme-system").click();
   await expect(html).toHaveAttribute("data-theme", "light");
 });
+
+test("an available update shows a banner with its notes", async ({ page }) => {
+  await open(page, "dashboard");
+  await expect(page.getByTestId("update-banner")).toHaveCount(0);
+  await page.evaluate(() =>
+    (window as any).__cratemateUpdate({ status: "available", version: "2.1.0", notes: "Faster scans." }),
+  );
+  const banner = page.getByTestId("update-banner");
+  await expect(banner).toContainText("CrateMate 2.1.0 is available.");
+  await banner.getByRole("button", { name: "What's new" }).click();
+  await expect(banner).toContainText("Faster scans.");
+  await banner.getByRole("button", { name: "Later" }).click();
+  await expect(banner).toHaveCount(0);
+});

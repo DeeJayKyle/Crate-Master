@@ -24,6 +24,7 @@ import { RunResults } from "./results";
 import { AppState, formatBytes, formatSeconds, KeyName, openPath, refresh, Run, runKey, runTask, setKey, setLibrary, useStore } from "./store";
 import { Need, ToolDef, TOOLS } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
+import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
 
 export type Nav = (page: string) => void;
@@ -643,6 +644,7 @@ export function SettingsPage() {
           <div className="small muted" style={{ marginBottom: 12 }}>
             CrateMate {app?.version ?? ""} · desktop edition
           </div>
+          {updatesSupported && <UpdatesPanel />}
           <div className="row wrap">
             <button className="btn" onClick={() => app && openPath(app.config_dir, true)}>
               <FolderOpen size={15} /> Open settings folder
@@ -681,6 +683,51 @@ function ThemePicker() {
           {icon} {label}
         </button>
       ))}
+    </div>
+  );
+}
+
+function UpdatesPanel() {
+  const u = useUpdate();
+  const [auto, setAuto] = useState(getAutoUpdate);
+  const busy = u.status === "checking" || u.status === "downloading" || u.status === "installing";
+  const status =
+    u.status === "checking"
+      ? "Checking…"
+      : u.status === "available"
+        ? `Version ${u.version} is available.`
+        : u.status === "downloading"
+          ? "Downloading the update…"
+          : u.status === "installing"
+            ? "Installing…"
+            : u.status === "uptodate"
+              ? "You have the latest version."
+              : u.status === "error"
+                ? "Couldn't check for updates."
+                : "";
+  return (
+    <div style={{ marginBottom: 14 }}>
+      <div className="row wrap" style={{ marginBottom: 8 }}>
+        {u.status === "available" ? (
+          <button className="btn primary" onClick={installUpdate}>
+            Install {u.version} & restart
+          </button>
+        ) : (
+          <button className="btn" disabled={busy} onClick={() => checkForUpdates(true)} data-testid="check-updates">
+            {u.status === "checking" ? <Loader2 size={15} className="spin" /> : <RotateCcw size={15} />} Check for updates
+          </button>
+        )}
+        <span className="small muted">{status}</span>
+      </div>
+      <Option
+        title="Check for updates automatically"
+        help="When a new version is out, CrateMate offers to install it. Nothing installs without your OK."
+        on={auto}
+        onChange={(v) => {
+          setAuto(v);
+          setAutoUpdate(v);
+        }}
+      />
     </div>
   );
 }

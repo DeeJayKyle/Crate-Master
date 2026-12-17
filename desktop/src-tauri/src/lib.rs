@@ -7,6 +7,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
@@ -95,6 +98,50 @@ fn engine_send(line: String, engine: State<'_, Engine>) -> Result<(), String> {
     child.write(&data).map_err(|e| e.to_string())
 }
 
+/// Stop the engine before an update replaces its files (a running
+/// cratemate-engine.exe would be locked by Windows). Its stdin closes first so
+/// it can save state; it is killed if it hasn't exited after a few seconds.
+#[tauri::command]
+async fn engine_stop(app: AppHandle) {
+    let child = app.state::<Engine>().child.lock().unwrap().take();
+    if let Some(child) = child {
+        let pid = child.pid();
+        drop(child); // closes stdin → the engine exits at a safe point
+        for _ in 0..50 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if !process_alive(pid) {
+                return;
+            }
+        }
+        kill_pid(pid);
+    }
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+        .creation_flags(0x08000000)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+        .unwrap_or(false)
+}
+#[cfg(windows)]
+fn kill_pid(pid: u32) {
+    let _ = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .creation_flags(0x08000000)
+        .status();
+}
+#[cfg(not(windows))]
+fn process_alive(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+#[cfg(not(windows))]
+fn kill_pid(pid: u32) {
+    let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
+}
+
 /// Close the app. Dropping the engine's stdin lets it stop at a safe point
 /// and save its undo log before it exits.
 #[tauri::command]
@@ -110,8 +157,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(Engine::default())
-        .invoke_handler(tauri::generate_handler![engine_start, engine_send, quit])
+        .invoke_handler(tauri::generate_handler![engine_start, engine_send, engine_stop, quit])
         .on_window_event(|window, event| {
             // Let the UI decide: it asks first if an operation is running.
             // A second click on × within 3 seconds always closes, so a

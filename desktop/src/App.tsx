@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
   FolderDown,
   FolderOpen,
   History,
@@ -22,6 +23,7 @@ import { CleanPlan, DedupPlan, RenamePlan } from "./results";
 import { answerConfirm, cancelTask, clearLogs, configureDrop, dismissToast, formatBytes, getState, openPath, runKey, setQuitAsk, stopAndQuit, useStore } from "./store";
 import { Dashboard, HistoryPage, SettingsPage, ToolPage } from "./pages";
 import { TOOLS, toolById } from "./tools";
+import { dismissUpdate, installUpdate, useUpdate } from "./updater";
 
 function usePage(): [string, (p: string) => void] {
   const read = () => window.location.hash.replace(/^#\/?/, "") || "dashboard";
@@ -372,6 +374,38 @@ function Toasts() {
   );
 }
 
+function UpdateBanner() {
+  const u = useUpdate();
+  const task = useStore((s) => s.task);
+  const [notes, setNotes] = useState(false);
+  if (u.dismissed || !["available", "downloading", "installing"].includes(u.status)) return null;
+  const busy = u.status !== "available";
+  const pct = u.total ? Math.round(((u.downloaded ?? 0) / u.total) * 100) : 0;
+  return (
+    <div className="callout info update-banner" style={{ margin: "16px 28px 0", flexWrap: "wrap" }} data-testid="update-banner">
+      <Download size={17} />
+      <div style={{ flex: 1, minWidth: 240 }}>
+        <strong>CrateMate {u.version} is available.</strong>{" "}
+        {u.status === "downloading" ? `Downloading… ${pct}%` : u.status === "installing" ? "Installing — CrateMate will restart." : "Your library and settings are kept."}
+        {notes && u.notes && <div className="update-notes selectable">{u.notes}</div>}
+      </div>
+      {!busy && u.notes && (
+        <button className="btn ghost sm" onClick={() => setNotes(!notes)}>
+          {notes ? "Hide" : "What's new"}
+        </button>
+      )}
+      {!busy && (
+        <button className="btn ghost sm" onClick={dismissUpdate}>
+          Later
+        </button>
+      )}
+      <button className="btn primary sm" disabled={busy || !!task} onClick={installUpdate} title={task ? "Available when the current operation finishes" : undefined}>
+        {busy ? <Loader2 size={13} className="spin" /> : <Download size={13} />} Install & restart
+      </button>
+    </div>
+  );
+}
+
 function EngineDown() {
   const err = useStore((s) => s.engineError);
   const connected = useStore((s) => s.connected);
@@ -411,6 +445,7 @@ export default function App() {
       <div className="main">
         <TopBar nav={nav} />
         <EngineDown />
+        <UpdateBanner />
         <main className="content">
           {tool ? (
             <ToolPage key={tool.id} tool={tool} nav={nav} />

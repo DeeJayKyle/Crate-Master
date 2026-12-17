@@ -31,6 +31,8 @@ CrateMate takes a messy downloads folder and turns it into a clean, tagged, cove
 
 Everything is included: FFmpeg for FLAC→MP3 and quality analysis, and the spectrum analyser. Every tool has a **Preview** button that shows exactly what would change, destructive steps show the exact files in a confirmation dialog, progress is live with a Cancel button, and **History & trash** undoes any operation. Drag a folder onto the window to import it. Light and dark themes follow Windows.
 
+**Automatic updates:** CrateMate checks for a new version shortly after it starts and every few hours. When one is ready, a banner shows what's new; click **Install & restart** and it updates in place, keeping your library and settings. Each update is verified with a signature built into the app before it's installed. You can turn off automatic checks, or check now, in **Settings → Updates**.
+
 ### Windows command-line version (no install)
 
 1. From the [latest release](https://github.com/deejaykyle/crate-master/releases/latest), download one of:
@@ -276,6 +278,8 @@ python packaging/build_windows.py      # → dist\CrateMate.exe and a release zi
 Add `--ffmpeg-dir <unzipped LGPL FFmpeg build>` to the `package` step to also produce the `-with-ffmpeg` zip.
 
 Releases are built automatically: pushing a tag like `v2.0.0` (matching `VERSION` in `cratemate.py`) runs the tests, builds the .exe on a Windows runner, bundles a verified LGPL FFmpeg build, runs end-to-end tests of the real .exe (import, duplicates, trash, undo, FLAC→MP3), builds the desktop installer (which is then installed silently and smoke-tested on the runner), and publishes a GitHub release. Creating a release on github.com for that tag does the same. Every branch push runs the same build and uploads the zips as a workflow artifact.
+
+**Automatic updates:** add the repository secret `TAURI_SIGNING_PRIVATE_KEY` (the private key whose public half is `plugins.updater.pubkey` in `desktop/src-tauri/tauri.conf.json`), plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has one. Each release then also publishes the installer's `.sig` and a `latest.json`, which installed apps read from `releases/latest/download/latest.json`. Without the secret the installers are still built, just without update files. Keep a backup of the private key: if it's lost, installed copies can't verify future updates and users must reinstall by hand. To use your own key, run `npx tauri signer generate -w cratemate-updater.key` in `desktop/`, then replace the pubkey in `tauri.conf.json` with the contents of the `.pub` file.
 
 **Code signing (optional):** add repository secrets `WINDOWS_CERT_PFX_BASE64` (your code-signing certificate's `.pfx`, base64-encoded) and `WINDOWS_CERT_PASSWORD`; the workflow then signs `CrateMate.exe` and the desktop installers, which removes the SmartScreen warning (immediately with an EV certificate, or once a standard certificate builds reputation).
 

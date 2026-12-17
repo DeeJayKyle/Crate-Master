@@ -6,6 +6,7 @@ import "./styles.css";
 import "./theme";
 import App from "./App";
 import { connect } from "./store";
+import "./updater";
 
 connect();
 

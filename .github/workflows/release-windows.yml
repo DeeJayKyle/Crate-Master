@@ -320,16 +320,31 @@ jobs:
           workspaces: desktop/src-tauri
       - name: Build installer
         working-directory: desktop
+        shell: pwsh
+        env:
+          # Signs the installer for automatic updates (repository secret).
+          # Without it the installers are still built, just without updates.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           npm ci
-          npx tauri build
+          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+            npx tauri build
+          } else {
+            Write-Host "::warning::TAURI_SIGNING_PRIVATE_KEY is not set — building without update signatures"
+            '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content -Encoding utf8NoBOM no-updater.json
+            npx tauri build --config no-updater.json
+          }
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
       - name: Collect installers
         shell: pwsh
         run: |
           $v = (Get-Content desktop\src-tauri\tauri.conf.json | ConvertFrom-Json).version
           New-Item -ItemType Directory -Force dist-desktop | Out-Null
           $b = "desktop\src-tauri\target\release\bundle"
-          Copy-Item (Get-ChildItem "$b\nsis\*-setup.exe")[0].FullName "dist-desktop\CrateMate-$v-Setup.exe"
+          $setup = (Get-ChildItem "$b\nsis\*-setup.exe")[0].FullName
+          Copy-Item $setup "dist-desktop\CrateMate-$v-Setup.exe"
+          if (Test-Path "$setup.sig") { Copy-Item "$setup.sig" "dist-desktop\CrateMate-$v-Setup.exe.sig" }
           Copy-Item (Get-ChildItem "$b\msi\*.msi")[0].FullName "dist-desktop\CrateMate-$v.msi"
           Get-ChildItem dist-desktop
       - name: Sign installers
@@ -338,17 +353,28 @@ jobs:
         env:
           CERT_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_B64))
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
                       Sort-Object FullName | Select-Object -Last 1
-          Get-ChildItem dist-desktop\* | ForEach-Object {
+          Get-ChildItem dist-desktop\* -Include *.exe, *.msi | ForEach-Object {
             & $signtool.FullName sign /f $pfx /p $env:CERT_PASSWORD /fd sha256 `
                 /tr http://timestamp.digicert.com /td sha256 $_.FullName
             if ($LASTEXITCODE -ne 0) { throw "signing failed" }
           }
           Remove-Item $pfx
+          # Code signing changed the installer's bytes: sign it for updates again.
+          $setup = (Get-ChildItem dist-desktop\*-Setup.exe)[0].FullName
+          if (Test-Path "$setup.sig") {
+            Remove-Item "$setup.sig"
+            Push-Location desktop
+            npx tauri signer sign $setup
+            Pop-Location
+            if (-not (Test-Path "$setup.sig")) { throw "update re-signing failed" }
+          }
       - name: Install and smoke test
         shell: pwsh
         env:
@@ -439,12 +465,39 @@ jobs:
             /^## / { if (found) exit; if (index($0, tag)) { found=1; next } }
             found { print }' CHANGELOG.md > notes.md
           test -s notes.md || echo "CrateMate $TAG" > notes.md
+      - name: Update manifest for the desktop app (latest.json)
+        if: steps.target.outputs.tag != ''
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          sig=$(ls dist/*-Setup.exe.sig 2>/dev/null | head -1)
+          if [ -z "$sig" ]; then
+            echo "::warning::No update signature (TAURI_SIGNING_PRIVATE_KEY not set) — this release won't be offered as an automatic update."
+            exit 0
+          fi
+          setup=$(basename "${sig%.sig}")
+          python3 - "$TAG" "$sig" "$setup" <<'PY'
+          import json, sys, datetime
+          tag, sig, setup = sys.argv[1:]
+          notes = open("notes.md", encoding="utf-8").read().strip()
+          repo = __import__("os").environ["GITHUB_REPOSITORY"]
+          json.dump({
+              "version": tag.lstrip("v"),
+              "notes": notes[:4000],
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": {"windows-x86_64": {
+                  "signature": open(sig, encoding="utf-8").read().strip(),
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{setup}"}},
+          }, open("dist/latest.json", "w", encoding="utf-8"), indent=2)
+          PY
+          cat dist/latest.json
       - name: Create or update the release
         if: steps.target.outputs.tag != ''
         env:
           TAG: ${{ steps.target.outputs.tag }}
         run: |
           files=(dist/*-Setup.exe dist/*.msi dist/*.zip dist/CrateMate.exe dist/SHA256SUMS.txt)
+          for extra in dist/latest.json dist/*-Setup.exe.sig; do [ -f "$extra" ] && files+=("$extra"); done
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             # Release already exists (e.g. created on github.com): attach the
             # builds, and add notes only if it has none. The title is kept.

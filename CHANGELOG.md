@@ -16,6 +16,7 @@ CrateMate is now a real **Windows desktop app** with an installer. Download **`C
 - Closing the window during an operation asks first and stops it safely.
 - **Drag and drop**: drop a folder (or any track in it) onto the window to use it. It opens Import from any page, or fills in the folder on the current tool.
 - **Light and dark themes**: follows Windows' setting by default, or choose one in Settings.
+- **Automatic updates**: the app checks for new versions in the background, shows what's new, and installs with one click (**Install & restart**). Updates are signature-checked before installing. Checks can be turned off in Settings → Updates.
 
 ### Under the hood
 - Built with **Tauri 2 (Rust) + React + TypeScript**. Small installer, native window, uses Windows' built-in WebView2.
