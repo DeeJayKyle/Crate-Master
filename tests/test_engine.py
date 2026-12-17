@@ -167,3 +167,11 @@ def test_replies_even_when_input_closes_immediately(tmp_path):
                          text=True, encoding="utf-8", env=env, timeout=60)
     replies = [json.loads(line) for line in out.stdout.splitlines()]
     assert any(m.get("id") == 7 and "result" in m for m in replies)
+
+
+def test_inspect_dropped_paths(engine, tmp_path):
+    f = make_mp3(tmp_path / "drop" / "A - B.mp3")
+    res = engine.call("inspect_paths", paths=[str(tmp_path / "drop"), str(f), str(tmp_path / "nope")])
+    assert [r["is_dir"] for r in res] == [True, False, False]
+    assert [r["exists"] for r in res] == [True, True, False]
+    assert res[1]["parent"] == str(tmp_path / "drop")

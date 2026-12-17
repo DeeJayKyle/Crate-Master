@@ -8,6 +8,9 @@ import {
   History as HistoryIcon,
   KeyRound,
   Loader2,
+  Monitor,
+  Moon,
+  Sun,
   Music2,
   Play,
   RotateCcw,
@@ -20,6 +23,7 @@ import {
 import { RunResults } from "./results";
 import { AppState, formatBytes, formatSeconds, KeyName, openPath, refresh, Run, runKey, runTask, setKey, setLibrary, useStore } from "./store";
 import { Need, ToolDef, TOOLS } from "./tools";
+import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
 
 export type Nav = (page: string) => void;
@@ -89,6 +93,12 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
   const runs = useStore((s) => s.runs);
   const [folder, setFolder] = usePersisted<string>(`cm.${tool.id}.folder`, "");
   const [opts, setOpts] = usePersisted<Record<string, boolean>>(`cm.${tool.id}.opts`, {});
+
+  const drop = useStore((s) => s.drop);
+  useEffect(() => {
+    if (drop && drop.page === tool.id) setFolder(drop.value);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drop?.seq]);
 
   const blockers = missing(tool.needs, app);
   const busy = !!task;
@@ -164,7 +174,7 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
                   dialogTitle={tool.folder.label}
                   testId={`${tool.id}-folder`}
                 />
-                <div className="field-help">{tool.folder.help}</div>
+                <div className="field-help">{tool.folder.help} You can also drag a folder onto the window.</div>
               </div>
             </div>
           )}
@@ -624,7 +634,12 @@ export function SettingsPage() {
           </div>
         </div>
         <div className="card" style={{ marginTop: 0 }}>
-          <div className="card-title">About</div>
+          <div className="card-title">Appearance</div>
+          <div className="card-sub">“System” follows your Windows light/dark setting.</div>
+          <ThemePicker />
+          <div className="card-title" style={{ marginTop: 22 }}>
+            About
+          </div>
           <div className="small muted" style={{ marginBottom: 12 }}>
             CrateMate {app?.version ?? ""} · desktop edition
           </div>
@@ -638,6 +653,34 @@ export function SettingsPage() {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function ThemePicker() {
+  const [theme, set] = useState<ThemeChoice>(getTheme);
+  const opts: [ThemeChoice, string, React.ReactNode][] = [
+    ["system", "System", <Monitor size={14} key="m" />],
+    ["dark", "Dark", <Moon size={14} key="d" />],
+    ["light", "Light", <Sun size={14} key="l" />],
+  ];
+  return (
+    <div className="segmented" role="radiogroup" aria-label="Theme">
+      {opts.map(([v, label, icon]) => (
+        <button
+          key={v}
+          role="radio"
+          aria-checked={theme === v}
+          className={theme === v ? "on" : ""}
+          data-testid={`theme-${v}`}
+          onClick={() => {
+            setTheme(v);
+            set(v);
+          }}
+        >
+          {icon} {label}
+        </button>
+      ))}
     </div>
   );
 }

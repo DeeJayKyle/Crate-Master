@@ -14,6 +14,8 @@ CrateMate is now a real **Windows desktop app** with an installer. Download **`C
 - **Settings**: choose the library with a folder picker, add API keys (masked, stored only on your PC), and check FFmpeg status.
 - **Built-in API keys**: release builds can include Gemini/Spotify/Discogs keys from repository secrets, so the app works right after installing. Your own keys always take priority.
 - Closing the window during an operation asks first and stops it safely.
+- **Drag and drop**: drop a folder (or any track in it) onto the window to use it. It opens Import from any page, or fills in the folder on the current tool.
+- **Light and dark themes**: follows Windows' setting by default, or choose one in Settings.
 
 ### Under the hood
 - Built with **Tauri 2 (Rust) + React + TypeScript**. Small installer, native window, uses Windows' built-in WebView2.

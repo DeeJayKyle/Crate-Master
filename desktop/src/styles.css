@@ -24,7 +24,53 @@
   --shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
   --font: "Inter Variable", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   --mono: "JetBrains Mono Variable", "Cascadia Code", Consolas, monospace;
+  --topbar-bg: rgba(13, 14, 17, 0.8);
+  --knob: #d8dbe3;
+  --row-hover: rgba(255, 255, 255, 0.02);
+  --log-bg: #0a0b0d;
+  --overlay: rgba(5, 6, 8, 0.66);
+  --callout-warn: #f6d59b;
+  --callout-info: #c4d2ff;
+  --callout-error: #ffc2c8;
+  --hero-a: rgba(79, 123, 255, 0.22);
+  --hero-b: rgba(155, 107, 255, 0.18);
   color-scheme: dark;
+}
+
+/* Light theme: follows Windows ("system") unless chosen in Settings. */
+:root[data-theme="light"] {
+  --bg: #f4f5f8;
+  --bg-2: #eceef3;
+  --surface: #ffffff;
+  --surface-2: #f3f4f8;
+  --surface-3: #e5e8ef;
+  --border: #e1e4eb;
+  --border-strong: #cdd2dc;
+  --text: #14161b;
+  --text-2: #3d4350;
+  --muted: #6a717f;
+  --accent: #3d6bf5;
+  --accent-hover: #2f5ae0;
+  --accent-soft: rgba(61, 107, 245, 0.1);
+  --violet: #8455f0;
+  --green: #12925c;
+  --green-soft: rgba(18, 146, 92, 0.1);
+  --amber: #b26b00;
+  --amber-soft: rgba(214, 140, 20, 0.12);
+  --red: #d93848;
+  --red-soft: rgba(217, 56, 72, 0.1);
+  --shadow: 0 10px 34px rgba(20, 24, 40, 0.14);
+  --topbar-bg: rgba(244, 245, 248, 0.85);
+  --knob: #ffffff;
+  --row-hover: rgba(20, 30, 60, 0.025);
+  --log-bg: #fbfbfd;
+  --overlay: rgba(20, 24, 34, 0.35);
+  --callout-warn: #7a4a00;
+  --callout-info: #23408f;
+  --callout-error: #8f1d29;
+  --hero-a: rgba(61, 107, 245, 0.14);
+  --hero-b: rgba(132, 85, 240, 0.1);
+  color-scheme: light;
 }
 
 * {
@@ -223,7 +269,7 @@ button {
   gap: 12px;
   padding: 14px 28px;
   border-bottom: 1px solid var(--border);
-  background: rgba(13, 14, 17, 0.8);
+  background: var(--topbar-bg);
   backdrop-filter: blur(8px);
 }
 .lib-chip {
@@ -581,7 +627,7 @@ button {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #d8dbe3;
+  background: var(--knob);
   transition: transform 0.15s;
 }
 .switch.on {
@@ -634,7 +680,7 @@ button {
   border-radius: var(--radius-sm);
   border: 1px solid rgba(243, 180, 67, 0.35);
   background: var(--amber-soft);
-  color: #f6d59b;
+  color: var(--callout-warn);
   font-size: 13px;
   margin-bottom: 16px;
 }
@@ -645,12 +691,12 @@ button {
 .callout.info {
   border-color: rgba(79, 123, 255, 0.35);
   background: var(--accent-soft);
-  color: #c4d2ff;
+  color: var(--callout-info);
 }
 .callout.error {
   border-color: rgba(255, 95, 109, 0.35);
   background: var(--red-soft);
-  color: #ffc2c8;
+  color: var(--callout-error);
 }
 .callout .btn {
   margin-left: auto;
@@ -720,7 +766,7 @@ tr:last-child td {
   border-bottom: 0;
 }
 tbody tr:hover td {
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--row-hover);
 }
 td.num {
   text-align: right;
@@ -774,8 +820,8 @@ td.num {
   border-radius: 16px;
   padding: 28px;
   border: 1px solid var(--border);
-  background: radial-gradient(1200px 300px at 0% 0%, rgba(79, 123, 255, 0.22), transparent 60%),
-    radial-gradient(800px 300px at 100% 100%, rgba(155, 107, 255, 0.18), transparent 60%), var(--surface);
+  background: radial-gradient(1200px 300px at 0% 0%, var(--hero-a), transparent 60%),
+    radial-gradient(800px 300px at 100% 100%, var(--hero-b), transparent 60%), var(--surface);
   margin-bottom: 16px;
 }
 .hero h1 {
@@ -928,7 +974,7 @@ td.num {
   color: var(--text-2);
   white-space: pre-wrap;
   word-break: break-word;
-  background: #0a0b0d;
+  background: var(--log-bg);
 }
 .log .err {
   color: var(--red);
@@ -941,7 +987,7 @@ td.num {
 .overlay {
   position: fixed;
   inset: 0;
-  background: rgba(5, 6, 8, 0.66);
+  background: var(--overlay);
   backdrop-filter: blur(3px);
   display: grid;
   place-items: center;
@@ -1107,4 +1153,61 @@ td.num {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* drag & drop */
+.drop-overlay {
+  position: fixed;
+  inset: 12px;
+  border: 2px dashed var(--accent);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  backdrop-filter: blur(2px);
+  display: grid;
+  place-items: center;
+  z-index: 70;
+  pointer-events: none;
+  animation: fadein 0.12s ease-out;
+}
+.drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 28px 36px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow);
+  text-align: center;
+}
+.drop-card svg {
+  color: var(--accent);
+}
+
+/* segmented control */
+.segmented {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+}
+.segmented button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  padding: 6px 14px;
+  border-radius: 7px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.segmented button.on {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
 }

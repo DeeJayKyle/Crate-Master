@@ -94,3 +94,30 @@ test("settings: API key unlocks AI tools", async ({ page }) => {
   await row.getByRole("button", { name: "Remove" }).click();
   await expect(row).toContainText("Not set");
 });
+
+test("dropping a track opens Import with its folder", async ({ page }) => {
+  await open(page, "dashboard");
+  const track = path.join(root, "Downloads", "New Artist - Fresh Track (Extended Mix).mp3");
+  await page.evaluate((p) => (window as any).__cratemateDrop([p]), track);
+  await expect(page.getByRole("heading", { name: "Import music" })).toBeVisible();
+  await expect(page.getByTestId("import-folder")).toHaveValue(path.join(root, "Downloads"));
+  await expect(page.getByTestId("run")).toBeEnabled();
+
+  // On the fake-bitrate page a single track is used as-is
+  await page.getByTestId("nav-fakes").click();
+  await page.evaluate((p) => (window as any).__cratemateDrop([p]), track);
+  await expect(page.getByTestId("fakes-folder")).toHaveValue(track);
+});
+
+test("theme can follow the system or be forced", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await open(page, "settings");
+  const html = page.locator("html");
+  await expect(html).toHaveAttribute("data-theme", "light"); // system = light
+  await page.getByTestId("theme-dark").click();
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await page.reload();
+  await expect(html).toHaveAttribute("data-theme", "dark"); // remembered
+  await page.getByTestId("theme-system").click();
+  await expect(html).toHaveAttribute("data-theme", "light");
+});

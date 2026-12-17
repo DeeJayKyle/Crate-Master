@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  FolderDown,
   FolderOpen,
   History,
   Info,
@@ -18,7 +19,7 @@ import {
 } from "lucide-react";
 import { engine } from "./engine";
 import { CleanPlan, DedupPlan, RenamePlan } from "./results";
-import { answerConfirm, cancelTask, clearLogs, dismissToast, formatBytes, getState, openPath, runKey, setQuitAsk, stopAndQuit, useStore } from "./store";
+import { answerConfirm, cancelTask, clearLogs, configureDrop, dismissToast, formatBytes, getState, openPath, runKey, setQuitAsk, stopAndQuit, useStore } from "./store";
 import { Dashboard, HistoryPage, SettingsPage, ToolPage } from "./pages";
 import { TOOLS, toolById } from "./tools";
 
@@ -326,6 +327,28 @@ function QuitDialog() {
   );
 }
 
+function dropTargetFor(page: string) {
+  const t = toolById(page);
+  if (t?.folder) return { page: t.id, accepts: t.folder.option === "paths" ? ("path" as const) : ("folder" as const), title: t.title };
+  const imp = toolById("import")!;
+  return { page: imp.id, accepts: "folder" as const, title: imp.title };
+}
+
+function DropOverlay({ page }: { page: string }) {
+  const dragging = useStore((s) => s.dragging);
+  if (!dragging) return null;
+  const t = dropTargetFor(page);
+  return (
+    <div className="drop-overlay" data-testid="drop-overlay">
+      <div className="drop-card">
+        <FolderDown size={34} />
+        <div style={{ fontWeight: 700, fontSize: 17 }}>Drop to use with {t.title}</div>
+        <div className="small muted">{t.accepts === "path" ? "A folder or a single track" : "A folder (or any track inside it)"}</div>
+      </div>
+    </div>
+  );
+}
+
 function Toasts() {
   const toasts = useStore((s) => s.toasts);
   return (
@@ -369,6 +392,9 @@ function EngineDown() {
 export default function App() {
   const [page, nav] = usePage();
   const tool = toolById(page);
+  const pageRef = useRef(page);
+  pageRef.current = page;
+  useEffect(() => configureDrop(() => dropTargetFor(pageRef.current), nav), [nav]);
 
   // Warn before closing the window mid-operation.
   useEffect(() => {
@@ -400,6 +426,7 @@ export default function App() {
       </div>
       <ConfirmDialog />
       <QuitDialog />
+      <DropOverlay page={page} />
       <Toasts />
     </div>
   );

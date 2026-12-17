@@ -29,7 +29,7 @@ CrateMate takes a messy downloads folder and turns it into a clean, tagged, cove
 1. From the [latest release](https://github.com/deejaykyle/crate-master/releases/latest), download **`CrateMate-<version>-Setup.exe`** (or the `.msi` for managed/IT installs).
 2. Run it. It installs for your user only — no admin rights needed — and adds CrateMate to the Start menu.
 
-Everything is included: FFmpeg for FLAC→MP3 and quality analysis, and the spectrum analyser. Every tool has a **Preview** button that shows exactly what would change, destructive steps show the exact files in a confirmation dialog, progress is live with a Cancel button, and **History & trash** undoes any operation.
+Everything is included: FFmpeg for FLAC→MP3 and quality analysis, and the spectrum analyser. Every tool has a **Preview** button that shows exactly what would change, destructive steps show the exact files in a confirmation dialog, progress is live with a Cancel button, and **History & trash** undoes any operation. Drag a folder onto the window to import it. Light and dark themes follow Windows.
 
 ### Windows command-line version (no install)
 

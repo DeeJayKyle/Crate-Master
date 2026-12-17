@@ -69,6 +69,8 @@ export interface Store {
   confirm: { cid: number; text: string; tid: number | null } | null;
   toasts: Toast[];
   quitAsk: boolean;
+  dragging: boolean;
+  drop: { page: string; value: string; seq: number } | null;
 }
 
 const MAX_LOG = 4000;
@@ -84,6 +86,8 @@ let state: Store = {
   confirm: null,
   toasts: [],
   quitAsk: false,
+  dragging: false,
+  drop: null,
 };
 
 const subscribers = new Set<() => void>();
@@ -326,4 +330,61 @@ if (isTauri) {
       else quitApp();
     }),
   );
+}
+
+// ── drag & drop of folders/files onto the window ──────────────────────────
+
+interface DropTarget {
+  page: string;
+  /** "folder": needs a directory (a dropped file means its folder); "path": file or folder */
+  accepts: "folder" | "path";
+}
+let dropTarget: () => DropTarget = () => ({ page: "import", accepts: "folder" });
+let navigate: (page: string) => void = () => undefined;
+let dropSeq = 0;
+
+/** App tells the store where a drop should go on the current page. */
+export function configureDrop(target: () => DropTarget, nav: (page: string) => void) {
+  dropTarget = target;
+  navigate = nav;
+}
+
+export function setDragging(v: boolean) {
+  if (state.dragging !== v) set({ dragging: v });
+}
+
+export async function handleDrop(paths: string[]) {
+  set({ dragging: false });
+  if (!paths.length || !state.connected) return;
+  const info = await engine.call<{ path: string; exists: boolean; is_dir: boolean; parent: string }[]>("inspect_paths", { paths });
+  const target = dropTarget();
+  const existing = info.filter((i) => i.exists);
+  if (!existing.length) return;
+  const value =
+    target.accepts === "path"
+      ? existing[0].path
+      : (existing.find((i) => i.is_dir)?.path ?? existing[0].parent);
+  try {
+    localStorage.setItem(`cm.${target.page}.folder`, JSON.stringify(value));
+  } catch {
+    /* ignore */
+  }
+  set({ drop: { page: target.page, value, seq: ++dropSeq } });
+  navigate(target.page);
+  toast({ tone: "info", title: "Folder added", body: value });
+}
+
+if (isTauri) {
+  import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
+    getCurrentWebview().onDragDropEvent((e) => {
+      const p = e.payload;
+      if (p.type === "enter" || p.type === "over") setDragging(true);
+      else if (p.type === "leave") setDragging(false);
+      else if (p.type === "drop") handleDrop(p.paths);
+    }),
+  );
+} else {
+  // Browser development / UI tests have no real file paths; tests can
+  // simulate a drop with window.__cratemateDrop(["C:/Music/New"]).
+  (window as unknown as { __cratemateDrop: (p: string[]) => Promise<void> }).__cratemateDrop = handleDrop;
 }

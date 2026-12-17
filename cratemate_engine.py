@@ -265,6 +265,15 @@ class Engine:
         cm.open_folder(target)
         return {"ok": target.exists()}
 
+    def m_inspect_paths(self, p):
+        """Dropped files/folders: which are folders, which exist."""
+        out = []
+        for raw in (p.get("paths") or [])[:50]:
+            path = Path(str(raw))
+            out.append({"path": str(path), "exists": path.exists(),
+                        "is_dir": path.is_dir(), "parent": str(path.parent)})
+        return out
+
     def m_cancel(self, p):
         if not self.task:
             return {"ok": False}
