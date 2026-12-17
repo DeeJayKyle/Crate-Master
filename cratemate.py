@@ -3,7 +3,7 @@
 CrateMate — Smart music file organizer.
 
 Parses artist/title/mix info from filenames, fetches album art and tags from
-Deezer, Spotify and YouTube Music (first match wins), writes clean tags, and copies
+Deezer, Spotify, YouTube Music, Discogs and MusicBrainz (first match wins), writes clean tags, and copies
 files to your library with normalized names.
 
 Your originals are never touched during import.
@@ -251,6 +251,7 @@ LIBRARY_DIR = get_library_dir()
 
 SPOTIFY_CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID", "")
 SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "")
+DISCOGS_USER_TOKEN = os.environ.get("DISCOGS_USER_TOKEN", "")
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
@@ -528,12 +529,13 @@ def fetch_art(url: str, max_size: int = ART_MAX_SIZE) -> bytes | None:
         return None
 
 
-# ── CATALOG SEARCH (DEEZER, YOUTUBE MUSIC) ─────────────────────────────────
+# ── CATALOG SEARCH (DEEZER, SPOTIFY, YOUTUBE MUSIC, DISCOGS, MUSICBRAINZ) ─────────────────────────────
 #
-# Tags come from three services only: Deezer (primary — no key needed),
-# Spotify (specific genres, artwork; needs keys) and YouTube Music (fallback
-# when Deezer has no match — no key needed). Deezer and YouTube Music results
-# are normalised into one record shape so the same matcher scores both.
+# Tags come from five services, asked in this order: Deezer (no key),
+# Spotify (needs keys), YouTube Music (no key), Discogs (needs a token) and
+# MusicBrainz (no key). Each tag is taken from the first source that has it.
+# Every source's results are normalised into one record shape so the same
+# matcher scores them all.
 
 USER_AGENT = "CrateMate/2.0 (+https://github.com/deejaykyle/crate-master)"
 DEEZER_MIN_DELAY = 0.12  # Deezer allows 50 requests / 5 s per client
@@ -547,7 +549,7 @@ CATALOG_CACHE_TTL = 60 * 86400          # matches: 60 days
 CATALOG_CACHE_EMPTY_TTL = 7 * 86400     # "no match": retry after a week
 CATALOG_CACHE_MAX = 5000                # entries kept (newest win)
 _CATALOG_KEEP_FIELDS = ("trackName", "artistName", "albumArtist", "collectionName", "albumId",
-                        "artistId",
+                        "artistId", "releaseOnly",
                         "albumType", "primaryGenreName", "releaseDate",
                         "artworkUrl")
 _catalog_disk = {"loaded": False, "dirty": False, "data": {}}
@@ -842,7 +844,9 @@ def _catalog_lookup(source: str, query, artist: str, title: str,
     def _best_match(results: list, title_q: str, artist_q: str = ""):
         # Standalone singles/EPs before compilations, so that when title
         # scores are equal the original release wins over a festival set or mix.
-        results = sorted(results, key=_is_compilation_record)
+        # Among equal scores, also prefer the earliest release (the original).
+        results = sorted(results, key=lambda r: (_is_compilation_record(r),
+                                                 (r.get("releaseDate") or "9999")[:10]))
         parsed_clean = _clean(title_q)
         artist_lower = artist_q.lower()
         best, best_score = None, 0.0
@@ -895,7 +899,8 @@ def _catalog_lookup(source: str, query, artist: str, title: str,
             "album_artist": rec.get("albumArtist") or rec.get("artistName", ""),
             "year": year if year.isdigit() and year != "0000" else "",
             "canonical_artist": best.get("artistName", ""),
-            "canonical_title": best.get("trackName", ""),
+            # Release-level sources (Discogs) name the release, not the track.
+            "canonical_title": "" if best.get("releaseOnly") else best.get("trackName", ""),
             "confidence": score,
             "is_compilation": compilation,
         }
@@ -1012,16 +1017,206 @@ def spotify_lookup(artist: str, title: str) -> dict | None:
         details=lambda r: {"primaryGenreName": _spotify_artist_genre(r.get("artistId"))})
 
 
+def _discogs_query(artist_q: str, title_q: str) -> list:
+    if not DISCOGS_USER_TOKEN or _catalog_state.get("discogs_disabled"):
+        return []  # no token: Discogs is skipped (and nothing is cached)
+    cache_key = f"discogs:{artist_q} {title_q}".strip().lower()
+    cached = _catalog_cache_get(cache_key)
+    if cached is not None:
+        return cached
+    # Releases that contain this track (Discogs searches releases, not tracks).
+    attempts = ([{"artist": artist_q, "track": title_q}, {"q": f"{artist_q} {title_q}"}]
+                if artist_q else [{"track": title_q}])
+    items, ok = [], False
+    for extra in attempts:
+        try:
+            resp = api_get("https://api.discogs.com/database/search",
+                           params={"type": "release", "per_page": 10, **extra},
+                           headers={"Authorization": f"Discogs token={DISCOGS_USER_TOKEN}",
+                                    "User-Agent": USER_AGENT},
+                           timeout=10)
+            resp.raise_for_status()
+            items = resp.json().get("results") or []
+            ok = True
+        except (requests.ConnectionError, requests.Timeout):
+            _catalog_state["discogs_disabled"] = True
+            print("    Discogs can't be reached — skipping it for the rest of this run")
+            return []
+        except Exception as e:
+            print(f"    Discogs search failed: {str(e)[:120]}")
+            continue
+        if items:
+            break
+    if not ok:
+        return []  # don't cache failures
+    results = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        # "Artist - Release Title"; strip Discogs' "(2)" disambiguators and "*".
+        name = it.get("title") or ""
+        rel_artist, _, rel_title = name.partition(" - ")
+        rel_artist = re.sub(r"\s*\(\d+\)|\*", "", rel_artist).strip()
+        styles = [s for s in it.get("style") or [] if s]
+        genres = [g for g in it.get("genre") or [] if g]
+        art = it.get("cover_image") or ""
+        formats = " ".join(it.get("format") or []).lower()
+        results.append({
+            "trackName": rel_title or name,
+            "artistName": rel_artist,
+            "collectionName": rel_title,
+            "albumType": "compile" if "compilation" in formats or rel_artist == "Various" else "",
+            "releaseDate": str(it.get("year") or ""),
+            # Styles ("Tech House") are more specific than genres ("Electronic").
+            "primaryGenreName": (styles or genres or [""])[0],
+            "artworkUrl": "" if "spacer.gif" in art else art,
+            "releaseOnly": True,
+        })
+    _catalog_cache_put(cache_key, results)
+    return _catalog_cache[cache_key]
+
+
+def discogs_lookup(artist: str, title: str) -> dict | None:
+    """Look a track up on Discogs (needs a personal token). Discogs lists
+    releases, so it supplies tags but never renames the track."""
+    return _catalog_lookup("Discogs", _discogs_query, artist, title)
+
+
+MUSICBRAINZ_MIN_DELAY = 1.05  # MusicBrainz allows one request per second
+_last_musicbrainz_call = 0.0
+
+
+def _musicbrainz_failed() -> None:
+    """Count a failed request; three in a row turn MusicBrainz off for the run."""
+    n = _catalog_state["musicbrainz_failures"] = _catalog_state.get("musicbrainz_failures", 0) + 1
+    if n >= 3:
+        _catalog_state["musicbrainz_disabled"] = True
+        print("    MusicBrainz isn't answering — skipping it for the rest of this run")
+
+
+def _musicbrainz_get(path: str, params: dict) -> dict | None:
+    global _last_musicbrainz_call
+    if _catalog_state.get("musicbrainz_disabled"):
+        return None
+    for wait in (0, 2, 5):
+        if wait:
+            time.sleep(wait)
+        elapsed = time.time() - _last_musicbrainz_call
+        if elapsed < MUSICBRAINZ_MIN_DELAY:
+            time.sleep(MUSICBRAINZ_MIN_DELAY - elapsed)
+        _last_musicbrainz_call = time.time()
+        try:
+            resp = requests.get(f"https://musicbrainz.org/ws/2/{path}",
+                                params={**params, "fmt": "json"},
+                                headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+                                timeout=10)
+            if resp.status_code in (429, 503):  # MusicBrainz's "slow down"
+                continue
+            resp.raise_for_status()
+            body = resp.json()
+        except requests.Timeout:
+            break
+        except requests.ConnectionError:
+            _catalog_state["musicbrainz_disabled"] = True
+            print("    MusicBrainz can't be reached — skipping it for the rest of this run")
+            return None
+        except Exception as e:
+            print(f"    MusicBrainz lookup failed: {str(e)[:120]}")
+            return None
+        _catalog_state["musicbrainz_failures"] = 0
+        return body
+    _musicbrainz_failed()
+    return None
+
+
+_MB_NOT_ORIGINAL = {"Compilation", "Soundtrack", "DJ-mix", "Mixtape/Street", "Live", "Remix"}
+
+
+def _mb_not_original(release: dict) -> bool:
+    """A compilation, soundtrack, DJ mix… or a release by "Various Artists"."""
+    rg = release.get("release-group") or {}
+    return (bool(_MB_NOT_ORIGINAL & set(rg.get("secondary-types") or []))
+            or _mb_credit(release.get("artist-credit")).lower() == "various artists")
+
+
+def _mb_credit(credits) -> str:
+    return "".join(f"{c.get('name') or (c.get('artist') or {}).get('name', '')}"
+                   f"{c.get('joinphrase', '')}"
+                   for c in credits or [] if isinstance(c, dict)).strip()
+
+
+def _musicbrainz_query(artist_q: str, title_q: str) -> list:
+    cache_key = f"musicbrainz:{artist_q} {title_q}".strip().lower()
+    cached = _catalog_cache_get(cache_key)
+    if cached is not None:
+        return cached
+
+    def esc(s: str) -> str:
+        return re.sub(r'([+\-&|!(){}\[\]^"~*?:\\/])', r"\\\1", s)
+
+    queries = ([f'recording:"{esc(title_q)}" AND artist:"{esc(artist_q)}"',
+                f"{esc(artist_q)} {esc(title_q)}"]
+               if artist_q else [f'recording:"{esc(title_q)}"'])
+    body = None
+    for q in queries:
+        body = _musicbrainz_get("recording", {"query": q, "limit": 10})
+        if body is None:
+            if _catalog_state.get("musicbrainz_disabled"):
+                return []
+            continue
+        if body.get("recordings"):
+            break
+    if body is None:
+        return []
+    results = []
+    for rec in body.get("recordings") or []:
+        if not isinstance(rec, dict):
+            continue
+
+        def release_rank(r):
+            # The original release: no compilations, soundtracks or DJ mixes,
+            # official before bootlegs, earliest first.
+            return (_mb_not_original(r), r.get("status") != "Official", r.get("date") or "9999")
+
+        releases = sorted((r for r in rec.get("releases") or [] if isinstance(r, dict)),
+                          key=release_rank)
+        rel = releases[0] if releases else {}
+        tags = sorted((t for t in rec.get("tags") or [] if isinstance(t, dict) and t.get("name")),
+                      key=lambda t: -(t.get("count") or 0))
+        artist = _mb_credit(rec.get("artist-credit"))
+        results.append({
+            "trackName": rec.get("title") or "",
+            "artistName": artist,
+            "albumArtist": _mb_credit(rel.get("artist-credit")) or artist,
+            "collectionName": rel.get("title") or "",
+            "albumId": rel.get("id"),
+            "albumType": "compile" if rel and _mb_not_original(rel) else "",
+            "releaseDate": rel.get("date") or rec.get("first-release-date") or "",
+            "primaryGenreName": tags[0]["name"].title() if tags else "",
+            "artworkUrl": (f"https://coverartarchive.org/release/{rel['id']}/front-500"
+                           if rel.get("id") else ""),
+        })
+    _catalog_cache_put(cache_key, results)
+    return _catalog_cache[cache_key]
+
+
+def musicbrainz_lookup(artist: str, title: str) -> dict | None:
+    """Look a track up on MusicBrainz (no key needed; art from the Cover Art Archive)."""
+    return _catalog_lookup("MusicBrainz", _musicbrainz_query, artist, title)
+
+
 # The tag sources, in the order they are asked. Each tag comes from the first
 # source that has it; later sources are only asked while tags are missing.
 TAG_SOURCES = (("Deezer", "deezer_search"),
                ("Spotify", "spotify_lookup"),
-               ("YouTube Music", "ytmusic_search"))
+               ("YouTube Music", "ytmusic_search"),
+               ("Discogs", "discogs_lookup"),
+               ("MusicBrainz", "musicbrainz_lookup"))
 TAG_FIELDS = ("art_url", "genre", "album_name", "album_artist", "year")
 
 
 def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | None:
-    """Match a track against Deezer → Spotify → YouTube Music.
+    """Match a track against Deezer → Spotify → YouTube Music → Discogs → MusicBrainz.
 
     Returns the first matching source's result (its canonical artist/title
     and confidence are used for renaming), with each tag in `want` filled in
@@ -1597,7 +1792,7 @@ def parse_library_filename(filepath: str | Path) -> tuple[str, str, str]:
 
 
 def search_cover_art(artist: str, title: str) -> tuple[bytes | None, str | None]:
-    """Search Deezer → Spotify → YouTube Music for cover art.
+    """Search the tag sources, in order, for cover art.
 
     Returns (art_bytes, source_name) or (None, None).
     """
@@ -1623,6 +1818,8 @@ class ImportStats:
     cover_deezer: int = 0
     cover_spotify: int = 0
     cover_youtube: int = 0
+    cover_discogs: int = 0
+    cover_musicbrainz: int = 0
     cover_none: int = 0
     genres: dict = dataclasses.field(default_factory=dict)
     errors: int = 0
@@ -1650,7 +1847,9 @@ def print_import_summary(stats: ImportStats) -> None:
     print()
     print(f"  Cover art:  Deezer {stats.cover_deezer}  |  "
           f"Spotify {stats.cover_spotify}  |  "
-          f"YouTube Music {stats.cover_youtube}  |  None {stats.cover_none}")
+          f"YouTube Music {stats.cover_youtube}  |  "
+          f"Discogs {stats.cover_discogs}  |  "
+          f"MusicBrainz {stats.cover_musicbrainz}  |  None {stats.cover_none}")
 
     if stats.genres:
         top = sorted(stats.genres.items(), key=lambda x: -x[1])[:5]
@@ -1752,12 +1951,10 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
             if art_data:
                 print(f"    Cover art: {got['art_url']}")
                 if stats:
-                    if got["art_url"] == "Deezer":
-                        stats.cover_deezer += 1
-                    elif got["art_url"] == "Spotify":
-                        stats.cover_spotify += 1
-                    else:
-                        stats.cover_youtube += 1
+                    field = {"Deezer": "cover_deezer", "Spotify": "cover_spotify",
+                             "YouTube Music": "cover_youtube", "Discogs": "cover_discogs",
+                             "MusicBrainz": "cover_musicbrainz"}[got["art_url"]]
+                    setattr(stats, field, getattr(stats, field) + 1)
         album_name = match.get("album_name") or ""
         album_artist = match.get("album_artist") or ""
         year = match.get("year") or None
@@ -1938,7 +2135,8 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
             errors=stats.errors, bytes=stats.total_bytes_copied,
             genres=dict(stats.genres), dry_run=dry_run,
             covers={"deezer": stats.cover_deezer, "spotify": stats.cover_spotify,
-                    "youtube": stats.cover_youtube, "none": stats.cover_none})
+                    "youtube": stats.cover_youtube, "discogs": stats.cover_discogs,
+                    "musicbrainz": stats.cover_musicbrainz, "none": stats.cover_none})
     if undo_actions:
         print(f"  {C_DIM}Undo with 'u' in the menu or --undo (removes the imported copies){C_RESET}")
     print(f"Library: {library_dir}")
@@ -2011,7 +2209,7 @@ def fix_covers(library_dir: str | Path, dry_run: bool = False) -> None:
 
 
 def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
-    """Update supplementary tags from Deezer → Spotify → YouTube Music (first source wins).
+    """Update supplementary tags from the tag sources (first source wins).
 
     Updates: album, album artist, year, genre, cover art. Also corrects the
     artist and title (tags + filename) from the catalog's canonical values when the
@@ -2664,12 +2862,12 @@ GEMINI_GENRE_PROMPT = f"""You are a music genre classifier for an electronic/dan
 Classify each track into exactly ONE genre from this list:
 {", ".join(ELECTRONIC_GENRES)}
 
-Each track has: artist, title, mix, and a "hints" field containing genre data from Spotify and Deezer.
+Each track has: artist, title, mix, and a "hints" field containing genre data from Spotify, Discogs and Deezer.
 
 IMPORTANT — classification priority:
 1. When hints are provided, use them as your PRIMARY signal. Map the hint genres/styles to the closest match in the list above.
 2. Use your own music knowledge only to break ties or when hints are empty.
-3. Spotify hints are artist-level and specific — trust them. Deezer hints are broad (e.g. "Dance") — use them to narrow the family.
+3. Spotify and Discogs hints are specific — trust them. Deezer hints are broad (e.g. "Dance") — use them to narrow the family.
 
 Rules:
 - Pick exactly ONE genre from the list for each track
@@ -2678,7 +2876,7 @@ Rules:
 - Return ONLY a JSON array in input order
 
 Example:
-Input: [{{"artist": "Fisher", "title": "Losing It", "mix": "", "hints": "spotify: Tech House"}}, {{"artist": "Leod", "title": "Vortex", "mix": "", "hints": "deezer: Techno"}}]
+Input: [{{"artist": "Fisher", "title": "Losing It", "mix": "", "hints": "spotify: Tech House"}}, {{"artist": "Leod", "title": "Vortex", "mix": "", "hints": "discogs: Tribal"}}]
 Output: [{{"genre": "Tech House"}}, {{"genre": "Techno"}}]
 
 Classify these tracks:
@@ -2690,7 +2888,7 @@ def gemini_classify_genres(tracks: list[tuple[str, str, str]],
     """Classify tracks into electronic music genres using Gemini AI.
 
     Takes a list of (artist, title, mix) tuples and optional genre hints
-    from Spotify and Deezer. Returns a list of genre strings (same length
+    from Spotify, Discogs and Deezer. Returns a list of genre strings (same length
     as input). Tracks whose batch failed get None, so callers can leave
     their existing genre alone instead of overwriting it with "Other".
     """
@@ -2782,9 +2980,9 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
         tracks.append((artist, title, mix))
 
     total = len(files)
-    print(f"\n  AI Genre Tagging (Gemini + Spotify/Deezer)")
+    print(f"\n  AI Genre Tagging (Gemini + Spotify/Discogs/Deezer)")
 
-    # Enrich tracks with genre hints from Spotify and Deezer
+    # Enrich tracks with genre hints from Spotify, Discogs and Deezer
     print(f"  Collecting genre data from APIs for {total} tracks...\n")
     hints: list[str] = []
     spotify_genre_cache: dict[str, str | None] = {}  # artist name → genre
@@ -2809,8 +3007,13 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
         if sp_genre:
             hint_parts.append(f"spotify: {sp_genre}")
 
-        # Deezer — album genre, a broader signal; asked only when Spotify has none
-        if not sp_genre:
+        # Discogs — release styles ("Tech House"), when Spotify has none
+        dc = discogs_lookup(artist, title) if not sp_genre else None
+        if dc and dc.get("genre"):
+            hint_parts.append(f"discogs: {dc['genre']}")
+
+        # Deezer — album genre, a broader signal; asked only as a last resort
+        if not hint_parts:
             dz = deezer_search(artist, title)
             if dz and dz.get("genre"):
                 hint_parts.append(f"deezer: {dz['genre']}")
@@ -4499,12 +4702,13 @@ def _write_env_file(env: dict[str, str]) -> None:
             pass
 
 
-_API_KEY_NAMES = ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "GEMINI_API_KEY")
+_API_KEY_NAMES = ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET",
+                  "DISCOGS_USER_TOKEN", "GEMINI_API_KEY")
 
 
 def _set_runtime_key(env_key: str, value: str) -> None:
     """Update the in-memory copy of an API key (and os.environ)."""
-    global SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, GEMINI_API_KEY
+    global SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, DISCOGS_USER_TOKEN, GEMINI_API_KEY
     global _spotify_token
     if value:
         os.environ[env_key] = value
@@ -4514,6 +4718,8 @@ def _set_runtime_key(env_key: str, value: str) -> None:
         SPOTIFY_CLIENT_ID = value
     elif env_key == "SPOTIFY_CLIENT_SECRET":
         SPOTIFY_CLIENT_SECRET = value
+    elif env_key == "DISCOGS_USER_TOKEN":
+        DISCOGS_USER_TOKEN = value
     elif env_key == "GEMINI_API_KEY":
         GEMINI_API_KEY = value
     if env_key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET"):
@@ -4556,10 +4762,11 @@ def settings_menu(library_dir: Path) -> Path:
         print(f"  {C_GREEN}1{C_RESET}  Library path     {C_DIM}{library_dir}{C_RESET}")
         print(f"  {C_GREEN}2{C_RESET}  Spotify ID       {C_DIM}{_mask_key(SPOTIFY_CLIENT_ID)}{C_RESET}")
         print(f"  {C_GREEN}3{C_RESET}  Spotify Secret   {C_DIM}{_mask_key(SPOTIFY_CLIENT_SECRET)}{C_RESET}")
-        print(f"  {C_GREEN}4{C_RESET}  Gemini API Key   {C_DIM}{_mask_key(GEMINI_API_KEY)}{C_RESET}")
+        print(f"  {C_GREEN}4{C_RESET}  Discogs Token    {C_DIM}{_mask_key(DISCOGS_USER_TOKEN)}{C_RESET}")
+        print(f"  {C_GREEN}5{C_RESET}  Gemini API Key   {C_DIM}{_mask_key(GEMINI_API_KEY)}{C_RESET}")
         print(f"  {C_DIM}{'─' * 40}{C_RESET}")
-        print(f"  {C_GREEN}5{C_RESET}  Preview progress bar")
-        print(f"  {C_GREEN}6{C_RESET}  Open config folder  {C_DIM}{CONFIG_DIR}{C_RESET}")
+        print(f"  {C_GREEN}6{C_RESET}  Preview progress bar")
+        print(f"  {C_GREEN}7{C_RESET}  Open config folder  {C_DIM}{CONFIG_DIR}{C_RESET}")
         print(f"  {C_DIM}b{C_RESET}  Back")
         print()
 
@@ -4583,15 +4790,17 @@ def settings_menu(library_dir: Path) -> Path:
         elif choice == "3":
             _update_api_key("SPOTIFY_CLIENT_SECRET", "Client Secret")
         elif choice == "4":
-            _update_api_key("GEMINI_API_KEY", "Gemini Key")
+            _update_api_key("DISCOGS_USER_TOKEN", "Discogs Token")
         elif choice == "5":
+            _update_api_key("GEMINI_API_KEY", "Gemini Key")
+        elif choice == "6":
             print()
             _preview_progress()
-        elif choice == "6":
+        elif choice == "7":
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
             open_folder(CONFIG_DIR)
         else:
-            print(f"  {C_DIM}Choose 1-6 or b{C_RESET}")
+            print(f"  {C_DIM}Choose 1-7 or b{C_RESET}")
 
     return library_dir
 
@@ -4604,7 +4813,7 @@ def show_menu():
     print()
     print(f"  {C_DIM}Library{C_RESET}")
     print(f"  {C_GREEN}3{C_RESET}  Fix missing covers")
-    print(f"  {C_GREEN}4{C_RESET}  Fix tags (Deezer, Spotify, YouTube Music)")
+    print(f"  {C_GREEN}4{C_RESET}  Fix tags (Deezer, Spotify, YouTube, Discogs, MusicBrainz)")
     print(f"  {C_GREEN}5{C_RESET}  Remove duplicates")
     print(f"  {C_GREEN}6{C_RESET}  Convert FLACs to MP3")
     print(f"  {C_GREEN}7{C_RESET}  Batch rename files {C_MAGENTA}(Gemini){C_RESET}")
@@ -4796,8 +5005,8 @@ def interactive_menu():
 def _check_api_keys() -> None:
     """Explain which optional lookups are unavailable because keys are missing."""
     if not SPOTIFY_CLIENT_ID or not SPOTIFY_CLIENT_SECRET:
-        print(f"  {C_DIM}Note: Spotify keys not set — Deezer and YouTube Music still provide "
-              f"art and tags; Spotify will be skipped.{C_RESET}")
+        print(f"  {C_DIM}Note: Spotify keys not set — Deezer, YouTube Music and MusicBrainz "
+              f"still provide art and tags; Spotify will be skipped.{C_RESET}")
         print(f"  {C_DIM}      Add them in Settings (s) or {CONFIG_DIR / '.env'}{C_RESET}")
         print()
 
@@ -4823,13 +5032,19 @@ def _first_run_setup() -> None:
     if sp_id:
         sp_secret = _prompt(f"     {C_CYAN}Client Secret: {C_RESET}").strip()
 
-    # 3. Gemini
-    print(f"\n  {C_BOLD}3. Gemini API key{C_RESET} (optional, AI filename fixing + genre tagging)")
+    # 3. Discogs
+    print(f"\n  {C_BOLD}3. Discogs token{C_RESET} (optional — tags for underground releases)")
+    print(f"     {C_DIM}Get yours at: https://www.discogs.com/settings/developers{C_RESET}")
+    discogs = _prompt(f"     {C_CYAN}Token (enter to skip): {C_RESET}").strip()
+
+    # 4. Gemini
+    print(f"\n  {C_BOLD}4. Gemini API key{C_RESET} (optional, AI filename fixing + genre tagging)")
     print(f"     {C_DIM}Get yours at: https://aistudio.google.com/apikey{C_RESET}")
     gemini = _prompt(f"     {C_CYAN}Key (enter to skip): {C_RESET}").strip()
 
     updates = {k: v for k, v in (("SPOTIFY_CLIENT_ID", sp_id),
                                  ("SPOTIFY_CLIENT_SECRET", sp_secret),
+                                 ("DISCOGS_USER_TOKEN", discogs),
                                  ("GEMINI_API_KEY", gemini)) if v}
     if updates:
         _save_api_keys(updates)
@@ -4866,7 +5081,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fix-covers", action="store_true",
                         help="Re-scan library for files missing covers and try to fetch them")
     parser.add_argument("--fix-tags", action="store_true",
-                        help="Update album/year/genre/art from Deezer → Spotify → YouTube Music; on a confident "
+                        help="Update album/year/genre/art from Deezer → Spotify → YouTube Music → Discogs → "
+                             "MusicBrainz (first source wins); on a confident "
                              "match also corrects artist/title (tags and filename)")
     parser.add_argument("--remove-dupes", action="store_true",
                         help="Find and remove duplicate tracks, keeping highest quality format")

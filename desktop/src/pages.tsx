@@ -297,9 +297,11 @@ export function Dashboard({ nav }: { nav: Nav }) {
     .sort((a, b) => b.startedAt - a.startedAt)
     .slice(0, 5);
   const keys = app?.keys;
-  // Deezer and YouTube Music need no key; Spotify needs both of its keys.
+  // Deezer, YouTube Music and MusicBrainz need no key; Spotify and Discogs do.
   const spotifyOn = !!keys && keys.SPOTIFY_CLIENT_ID.set && keys.SPOTIFY_CLIENT_SECRET.set;
-  const sources = 2 + (spotifyOn ? 1 : 0);
+  const discogsOn = !!keys && keys.DISCOGS_USER_TOKEN.set;
+  const sources = 3 + (spotifyOn ? 1 : 0) + (discogsOn ? 1 : 0);
+  const missing = [!spotifyOn && "Spotify", !discogsOn && "Discogs"].filter(Boolean).join(" & ");
 
   const checklist: { ok: boolean; title: string; help: string; go: string; action: string }[] = [
     { ok: !!app?.library_exists, title: "Library folder", help: app?.library_dir ?? "", go: "settings", action: "Choose" },
@@ -334,7 +336,7 @@ export function Dashboard({ nav }: { nav: Nav }) {
         <Stat label="Tracks in library" value={app ? app.track_count.toLocaleString() : "…"} tone="accent" testId="stat-tracks" icon={<Music2 size={14} />} />
         <Stat label="In the trash" value={app ? formatBytes(app.trash.bytes) : "…"} foot={app ? `${app.trash.files} file(s) — restorable` : ""} icon={<Trash2 size={14} />} />
         <Stat label="Undo steps" value={app ? app.history.length : "…"} foot={app?.history[0] ? `Last: ${app.history[0].operation}` : "Nothing to undo"} icon={<Undo2 size={14} />} />
-        <Stat label="Tag sources" value={`${sources}/3`} foot={spotifyOn ? "Deezer · Spotify · YouTube Music" : "Deezer · YouTube Music (add Spotify keys)"} icon={<KeyRound size={14} />} />
+        <Stat label="Tag sources" value={`${sources}/5`} foot={missing ? `Add keys for ${missing} in Settings` : "Deezer · Spotify · YouTube · Discogs · MusicBrainz"} icon={<KeyRound size={14} />} />
       </div>
 
       <div className="cols">
@@ -505,6 +507,7 @@ const KEYS: { name: KeyName; label: string; help: string; url: string }[] = [
   { name: "GEMINI_API_KEY", label: "Gemini API key", help: "Free. Powers AI name fixing, batch rename and genre tagging.", url: "https://aistudio.google.com/apikey" },
   { name: "SPOTIFY_CLIENT_ID", label: "Spotify client ID", help: "Free developer app. Spotify is the second tag source, after Deezer.", url: "https://developer.spotify.com/dashboard" },
   { name: "SPOTIFY_CLIENT_SECRET", label: "Spotify client secret", help: "From the same Spotify app.", url: "https://developer.spotify.com/dashboard" },
+  { name: "DISCOGS_USER_TOKEN", label: "Discogs token", help: "Free personal token. Tags and styles for underground and vinyl releases.", url: "https://www.discogs.com/settings/developers" },
 ];
 
 async function openUrl(url: string) {
@@ -611,7 +614,7 @@ export function SettingsPage() {
         <div className="card-title">
           <KeyRound size={16} /> Online services
         </div>
-        <div className="card-sub">Tags come from Deezer, then Spotify, then YouTube Music — each tag from the first that has it. Deezer and YouTube Music need no key. Keys are stored only on this PC, in {app?.config_dir ?? "your profile"}.</div>
+        <div className="card-sub">Tags come from Deezer → Spotify → YouTube Music → Discogs → MusicBrainz — each tag from the first that has it. Deezer, YouTube Music and MusicBrainz need no key. Keys are stored only on this PC, in {app?.config_dir ?? "your profile"}.</div>
         {KEYS.map((k) => (
           <KeyRow key={k.name} k={k} state={app?.keys[k.name]} />
         ))}

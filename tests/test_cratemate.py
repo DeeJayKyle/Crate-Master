@@ -30,13 +30,14 @@ def cm(tmp_path, monkeypatch):
     """Import cratemate with an isolated config dir and no network."""
     monkeypatch.setenv("CRATEMATE_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("NO_COLOR", "1")
-    for key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "GEMINI_API_KEY"):
+    for key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "DISCOGS_USER_TOKEN", "GEMINI_API_KEY"):
         monkeypatch.delenv(key, raising=False)
     import cratemate
     mod = importlib.reload(cratemate)
-    for name in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "GEMINI_API_KEY"):
+    for name in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "DISCOGS_USER_TOKEN", "GEMINI_API_KEY"):
         monkeypatch.setattr(mod, name, "")
-    for name in ("deezer_search", "spotify_lookup", "ytmusic_search", "spotify_search"):
+    for name in ("deezer_search", "spotify_lookup", "ytmusic_search", "discogs_lookup",
+                 "musicbrainz_lookup", "spotify_search"):
         monkeypatch.setattr(mod, name, lambda *a, **k: None)
     monkeypatch.setattr(mod, "fetch_art", lambda *a, **k: None)
     mod._disable_colors()
@@ -437,7 +438,7 @@ def test_builtin_keys_are_defaults_never_saved(tmp_path, monkeypatch):
         encoding="utf-8")
     monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
     monkeypatch.setenv("CRATEMATE_CONFIG_DIR", str(tmp_path / "config"))
-    for key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "GEMINI_API_KEY"):
+    for key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "DISCOGS_USER_TOKEN", "GEMINI_API_KEY"):
         monkeypatch.delenv(key, raising=False)
     import cratemate
     try:
@@ -458,7 +459,7 @@ def test_builtin_keys_are_defaults_never_saved(tmp_path, monkeypatch):
         assert mod.GEMINI_API_KEY == "builtin-gemini-0123456789"
         assert "GEMINI" not in (tmp_path / "config" / ".env").read_text(encoding="utf-8")
     finally:
-        for key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "GEMINI_API_KEY"):
+        for key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "DISCOGS_USER_TOKEN", "GEMINI_API_KEY"):
             os.environ.pop(key, None)
         monkeypatch.undo()
         importlib.reload(cratemate)
@@ -668,3 +669,94 @@ def test_youtube_falls_back_to_official_videos(cm, monkeypatch):
     recs = cm._ytmusic_query("Fisher", "Losing It")
     assert [r["artistName"] for r in recs] == ["FISHER"]   # user uploads are ignored
     assert "artworkUrl" not in recs[0]                     # a video frame is not a cover
+
+
+def test_discogs_names_the_release_and_never_renames(cm, monkeypatch):
+    monkeypatch.setattr(cm, "DISCOGS_USER_TOKEN", "tok")
+    seen = {}
+
+    def api_get(url, params=None, headers=None, **kw):
+        seen.update(params=params, auth=headers["Authorization"])
+        return _Resp({"results": [
+            {"title": "Various - Techno Bangers", "year": "2021", "genre": ["Electronic"],
+             "style": ["Techno"], "format": ["Vinyl", "Compilation"], "cover_image": "c1"},
+            {"title": "Leod (2) - Vortex", "year": "2022", "genre": ["Electronic"],
+             "style": ["Tribal", "Techno"], "format": ["File", "MP3"], "cover_image": "c2"},
+        ]})
+
+    monkeypatch.setattr(cm, "api_get", api_get)
+    m = cm._catalog_lookup("Discogs", cm._discogs_query, "Leod", "Vortex")
+    assert seen["auth"] == "Discogs token=tok"
+    assert seen["params"]["track"] == "Vortex" and seen["params"]["artist"] == "Leod"
+    assert (m["canonical_artist"], m["genre"], m["year"], m["art_url"]) == (
+        "Leod", "Tribal", "2022", "c2")             # "(2)" stripped, style beats genre
+    assert m["canonical_title"] == ""                 # a release title never renames a track
+    assert cm.canonical_base_title("Vortex", m) == "Vortex"
+
+
+def test_discogs_is_skipped_without_a_token(cm, monkeypatch):
+    monkeypatch.setattr(cm, "api_get", lambda *a, **k: pytest.fail("called Discogs"))
+    assert cm._discogs_query("Leod", "Vortex") == []
+
+
+def test_musicbrainz_lookup(cm, monkeypatch):
+    monkeypatch.setattr(cm, "MUSICBRAINZ_MIN_DELAY", 0)
+    seen = {}
+
+    def get(url, params=None, headers=None, **kw):
+        seen.update(url=url, params=params, ua=headers["User-Agent"])
+        return _Resp({"recordings": [{
+            "title": "Vortex",
+            "artist-credit": [{"name": "Leod", "joinphrase": " & "}, {"name": "Someone"}],
+            "tags": [{"count": 1, "name": "techno"}, {"count": 3, "name": "tribal house"}],
+            "releases": [
+                {"id": "comp", "title": "Best Of 2022", "date": "2022-12-01", "status": "Official",
+                 "release-group": {"primary-type": "Album", "secondary-types": ["Compilation"]}},
+                {"id": "single", "title": "Vortex", "date": "2022-03-04", "status": "Official",
+                 "release-group": {"primary-type": "Single"}},
+            ]}]})
+
+    monkeypatch.setattr(cm.requests, "get", get)
+    m = cm._catalog_lookup("MusicBrainz", cm._musicbrainz_query, "Leod", "Vortex")
+    assert seen["url"].endswith("/ws/2/recording") and seen["params"]["fmt"] == "json"
+    assert "CrateMate" in seen["ua"]                   # MusicBrainz requires a real User-Agent
+    assert 'recording:"Vortex"' in seen["params"]["query"]
+    assert (m["canonical_artist"], m["album_name"], m["year"], m["genre"]) == (
+        "Leod & Someone", "Vortex", "2022", "Tribal House")   # the single, not the compilation
+    assert m["art_url"] == "https://coverartarchive.org/release/single/front-500"
+
+
+def test_discogs_and_musicbrainz_fill_what_the_others_lack(cm, monkeypatch):
+    monkeypatch.setattr(cm, "discogs_lookup", lambda a, t: _src("Discogs", genre="Tribal",
+                                                                canonical_title=""))
+    monkeypatch.setattr(cm, "musicbrainz_lookup", lambda a, t: _src(
+        "MusicBrainz", genre="Techno", year="2022", album_name="Vortex",
+        album_artist="Leod", art_url="caa"))
+    m = cm.lookup_tags("Leod", "Vortex")
+    assert m["source"] == "Discogs"
+    assert m["from"] == {"genre": "Discogs", "year": "MusicBrainz", "album_name": "MusicBrainz",
+                         "album_artist": "MusicBrainz", "art_url": "MusicBrainz"}
+
+
+def test_musicbrainz_busy_skips_lookups_then_stops_asking(cm, monkeypatch):
+    monkeypatch.setattr(cm, "MUSICBRAINZ_MIN_DELAY", 0)
+    monkeypatch.setattr(cm.time, "sleep", lambda s: None)
+    calls = []
+    monkeypatch.setattr(cm.requests, "get", lambda *a, **k: calls.append(1) or _Resp({}, 503))
+    assert cm._musicbrainz_get("recording", {"query": "x"}) is None
+    assert not cm._catalog_state.get("musicbrainz_disabled")   # one busy lookup: keep going
+    cm._musicbrainz_get("recording", {"query": "y"})
+    cm._musicbrainz_get("recording", {"query": "z"})
+    assert cm._catalog_state.get("musicbrainz_disabled")       # three in a row: stop
+    n = len(calls)
+    cm._musicbrainz_get("recording", {"query": "w"})
+    assert len(calls) == n
+
+
+def test_musicbrainz_prefers_the_original_over_various_artists_releases(cm):
+    various = {"id": "v", "title": "NRJ Music Awards 2018", "date": "2018-01-01",
+               "status": "Official", "artist-credit": [{"name": "Various Artists"}],
+               "release-group": {"primary-type": "Album"}}
+    single = {"id": "s", "title": "Losing It", "date": "2018-07-13", "status": "Official",
+              "release-group": {"primary-type": "Single"}}
+    assert cm._mb_not_original(various) and not cm._mb_not_original(single)

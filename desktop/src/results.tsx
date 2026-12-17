@@ -3,6 +3,14 @@ import { ArrowRight, CheckCircle2, ImageOff, ListChecks } from "lucide-react";
 import { formatBytes, Report, Run } from "./store";
 import { Bars, Empty, Stat } from "./ui";
 
+const COVER_SOURCES: [string, string][] = [
+  ["deezer", "Deezer"],
+  ["spotify", "Spotify"],
+  ["youtube", "YouTube"],
+  ["discogs", "Discogs"],
+  ["musicbrainz", "MusicBrainz"],
+];
+
 const LIMIT = 500; // rows rendered per table; the log has everything
 
 function of(run: Run, kind: string) {
@@ -81,8 +89,8 @@ function ImportResults({ run }: { run: Run }) {
           <Stat label="Couldn't read" value={sum.unparsed + sum.errors} tone={sum.unparsed + sum.errors ? "amber" : undefined} />
           <Stat
             label="Cover art found"
-            value={sum.covers.deezer + sum.covers.spotify + sum.covers.youtube}
-            foot={`Deezer ${sum.covers.deezer} · Spotify ${sum.covers.spotify} · YouTube Music ${sum.covers.youtube}`}
+            value={COVER_SOURCES.reduce((n, [k]) => n + (sum.covers[k] ?? 0), 0)}
+            foot={COVER_SOURCES.filter(([k]) => sum.covers[k]).map(([k, label]) => `${label} ${sum.covers[k]}`).join(" · ") || "None found"}
           />
         </div>
       )}

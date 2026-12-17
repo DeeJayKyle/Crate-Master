@@ -12,15 +12,17 @@ CrateMate is now a real **Windows desktop app** with an installer. Download **`C
 - **Live progress** with time remaining and a **Cancel** button that stops safely after the current file. Anything already done is recorded and can be undone.
 - **History & trash**: every operation can be undone, newest first. See how much space the trash uses and empty it when you're sure.
 - **Settings**: choose the library with a folder picker, add API keys (masked, stored only on your PC), and check FFmpeg status.
-- **Built-in API keys**: release builds can include Gemini/Spotify keys from repository secrets, so the app works right after installing. Your own keys always take priority.
+- **Built-in API keys**: release builds can include Gemini/Spotify/Discogs keys from repository secrets, so the app works right after installing. Your own keys always take priority.
 - Closing the window during an operation asks first and stops it safely.
 - **Drag and drop**: drop a folder (or any track in it) onto the window to use it. It opens Import from any page, or fills in the folder on the current tool.
 - **Light and dark themes**: follows Windows' setting by default, or choose one in Settings.
 - **Automatic updates**: the app checks for new versions in the background, shows what's new, and installs with one click (**Install & restart**). Updates are signature-checked before installing. Checks can be turned off in Settings → Updates.
 
 ### Tag sources
-- **Tags now come only from Deezer, Spotify and YouTube Music.** Each track is matched against them in that order, and each tag (cover art, album, album artist, year, genre) is taken from the first source that has it. Deezer and YouTube Music need no key; Spotify is used when its keys are set.
-- iTunes and Discogs are no longer used, and the Discogs key setting is gone. AI genre tagging now takes its hints from Spotify and Deezer.
+- **Five tag sources, first match wins:** each track is matched against **Deezer → Spotify → YouTube Music → Discogs → MusicBrainz**, and each tag (cover art, album, album artist, year, genre) is taken from the first source that has it. Later sources are only asked while something is still missing.
+- Deezer, YouTube Music and MusicBrainz need no key; Spotify and Discogs are used when their keys are set. Where YouTube Music's song search is empty, official YouTube music videos are used (never user uploads).
+- iTunes is no longer used.
+- Stricter matching: a track with a different artist but a similar title (e.g. "Leod – Vortex" vs "Leon Seidel – Veiled Vortex") is no longer accepted.
 
 ### Under the hood
 - Built with **Tauri 2 (Rust) + React + TypeScript**. Small installer, native window, uses Windows' built-in WebView2.
