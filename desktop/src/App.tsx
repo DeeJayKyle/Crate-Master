@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { engine } from "./engine";
 import { CleanPlan, DedupPlan, RenamePlan } from "./results";
-import { answerConfirm, cancelTask, clearLogs, dismissToast, formatBytes, getState, openPath, runKey, useStore } from "./store";
+import { answerConfirm, cancelTask, clearLogs, dismissToast, formatBytes, getState, openPath, runKey, setQuitAsk, stopAndQuit, useStore } from "./store";
 import { Dashboard, HistoryPage, SettingsPage, ToolPage } from "./pages";
 import { TOOLS, toolById } from "./tools";
 
@@ -297,6 +297,35 @@ function ConfirmDialog() {
   );
 }
 
+function QuitDialog() {
+  const ask = useStore((s) => s.quitAsk);
+  const task = useStore((s) => s.task);
+  if (!ask) return null;
+  return (
+    <div className="overlay" role="dialog" aria-modal>
+      <div className="modal">
+        <div className="modal-head">
+          <div className="modal-icon">
+            <AlertTriangle size={20} />
+          </div>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 17 }}>{task ? `“${task.title}” is still running` : "Quit CrateMate?"}</div>
+            <div className="small muted">Quitting stops it after the current file. Everything done so far stays recorded in History and can be undone.</div>
+          </div>
+        </div>
+        <div className="modal-foot">
+          <button className="btn" onClick={() => setQuitAsk(false)}>
+            Keep working
+          </button>
+          <button className="btn danger" onClick={stopAndQuit}>
+            Stop and quit
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Toasts() {
   const toasts = useStore((s) => s.toasts);
   return (
@@ -370,6 +399,7 @@ export default function App() {
         <Dock />
       </div>
       <ConfirmDialog />
+      <QuitDialog />
       <Toasts />
     </div>
   );

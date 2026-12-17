@@ -1,0 +1,96 @@
+import { expect, Page, test } from "@playwright/test";
+import fs from "node:fs";
+import path from "node:path";
+
+const root = process.env.CRATEMATE_TEST_ROOT!;
+const lib = path.join(root, "Library");
+const countMp3 = (dir: string): number =>
+  fs.readdirSync(dir, { withFileTypes: true }).reduce((n, e) => {
+    if (e.name.startsWith(".")) return n;
+    const p = path.join(dir, e.name);
+    return n + (e.isDirectory() ? countMp3(p) : e.name.endsWith(".mp3") ? 1 : 0);
+  }, 0);
+
+test.describe.configure({ mode: "serial" });
+
+async function open(page: Page, hash = "dashboard") {
+  await page.goto(`/#/${hash}`);
+  await expect(page.getByText("Engine ready")).toBeVisible();
+}
+
+test("dashboard shows the library", async ({ page }) => {
+  await open(page);
+  await expect(page.getByTestId("library-count")).toHaveText("4 tracks");
+  await expect(page.getByTestId("stat-tracks")).toContainText("4");
+  await page.getByTestId("tile-duplicates").click();
+  await expect(page.getByRole("heading", { name: "Remove duplicates" })).toBeVisible();
+});
+
+test("remove duplicates: preview, confirm, undo", async ({ page }) => {
+  await open(page, "duplicates");
+  await page.getByTestId("preview").click();
+  const results = page.getByTestId("results");
+  await expect(results.locator(".group")).toHaveCount(1); // the remix is a different track
+  await expect(results).toContainText("Artist — Song");
+  expect(countMp3(lib)).toBe(4);
+
+  // Declining changes nothing
+  await page.getByTestId("run").click();
+  await expect(page.getByTestId("confirm")).toBeVisible();
+  await page.getByTestId("confirm-no").click();
+  await expect(page.getByTestId("confirm")).toBeHidden();
+  await expect(page.getByTestId("toast").filter({ hasText: "Nothing was changed" })).toBeVisible();
+  await expect(page.getByTestId("run")).toBeEnabled();
+  expect(countMp3(lib)).toBe(4);
+
+  await page.getByTestId("run").click();
+  await expect(page.getByTestId("confirm")).toContainText("Move 1 duplicate(s) to the CrateMate trash?");
+  await page.getByTestId("confirm-yes").click();
+  await expect(page.getByTestId("toast").filter({ hasText: "Remove duplicates finished" })).toBeVisible();
+  await expect(page.getByTestId("library-count")).toHaveText("3 tracks");
+  expect(countMp3(lib)).toBe(3);
+  expect(fs.existsSync(path.join(lib, "House", "Artist - Song.mp3"))).toBe(true);
+
+  await page.getByTestId("nav-history").click();
+  await expect(page.getByTestId("history-rows")).toContainText("Remove duplicates");
+  await page.getByTestId("undo").click();
+  await expect(page.getByTestId("confirm")).toContainText("restore Artist - Song.mp3 from trash");
+  await page.getByTestId("confirm-yes").click();
+  await expect(page.getByTestId("library-count")).toHaveText("4 tracks");
+  expect(countMp3(lib)).toBe(4);
+});
+
+test("import preview changes nothing", async ({ page }) => {
+  await open(page, "import");
+  await expect(page.getByTestId("run")).toBeDisabled(); // no folder yet
+  await page.getByTestId("import-folder").fill(path.join(root, "Downloads"));
+  await page.getByTestId("preview").click();
+  await expect(page.getByTestId("stat-imported")).toContainText("1", { timeout: 45_000 });
+  await expect(page.getByTestId("results")).toContainText("Fresh Track");
+  expect(countMp3(lib)).toBe(4);
+  await page.getByTestId("toggle-log").click();
+  await expect(page.getByTestId("log")).toContainText("Import Summary");
+});
+
+test("settings: API key unlocks AI tools", async ({ page }) => {
+  await open(page, "rename");
+  await expect(page.locator(".callout")).toContainText("Gemini API key");
+  await expect(page.getByTestId("run")).toBeDisabled();
+
+  await page.getByTestId("nav-settings").click();
+  const row = page.getByTestId("key-GEMINI_API_KEY");
+  await row.getByRole("textbox").fill("AIzaTEST-not-a-real-key-123");
+  await row.getByRole("button", { name: "Save" }).click();
+  await expect(row).toContainText("Saved");
+  await expect(row).not.toContainText("not-a-real");
+  expect(fs.readFileSync(path.join(root, "config", ".env"), "utf8")).toContain("GEMINI_API_KEY=AIzaTEST");
+
+  await page.getByTestId("nav-rename").click();
+  await expect(page.locator(".callout")).toHaveCount(0);
+  await expect(page.getByTestId("run")).toBeEnabled();
+
+  // Remove it again
+  await page.getByTestId("nav-settings").click();
+  await row.getByRole("button", { name: "Remove" }).click();
+  await expect(row).toContainText("Not set");
+});

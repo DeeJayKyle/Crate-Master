@@ -158,3 +158,12 @@ def test_cancel_while_waiting_for_confirmation(engine, tmp_path):
     assert done["status"] in ("done", "cancelled")
     assert dupe.exists() or (lib / "A - B.mp3").exists()
     assert len(list(lib.rglob("*.mp3"))) == 2
+
+
+def test_replies_even_when_input_closes_immediately(tmp_path):
+    env = dict(os.environ, CRATEMATE_CONFIG_DIR=str(tmp_path / "config"), PYTHONIOENCODING="utf-8")
+    out = subprocess.run([sys.executable, str(ROOT / "cratemate_engine.py"), "--serve"],
+                         input='{"id": 7, "method": "get_state"}\n', capture_output=True,
+                         text=True, encoding="utf-8", env=env, timeout=60)
+    replies = [json.loads(line) for line in out.stdout.splitlines()]
+    assert any(m.get("id") == 7 and "result" in m for m in replies)

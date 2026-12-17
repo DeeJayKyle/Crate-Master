@@ -11,6 +11,12 @@ Usage (on Windows, from the repo root):
     python packaging/build_windows.py                 # build + package
     python packaging/build_windows.py build           # just the .exe (e.g. to sign it next)
     python packaging/build_windows.py package [--ffmpeg-dir DIR]
+    python packaging/build_windows.py engine          # dist/cratemate-engine.exe for
+                                                      # the desktop app (desktop/)
+
+API keys built into a release: if packaging/cratemate_defaults.env exists
+(CI writes it from GitHub secrets; it is git-ignored), it is sealed inside
+both executables and used whenever the user hasn't saved keys of their own.
 
 DIR must contain bin/ffmpeg.exe and bin/ffprobe.exe from an LGPL FFmpeg build
 (plus its LICENSE.txt), e.g. an unzipped BtbN "win64-lgpl" release.
@@ -64,6 +70,18 @@ def write_version_file(version: str) -> Path:
     return path
 
 
+DEFAULTS_ENV = PACKAGING / "cratemate_defaults.env"
+
+
+def _bundle_keys_args() -> list[str]:
+    if not DEFAULTS_ENV.is_file():
+        return []
+    names = [line.split("=", 1)[0] for line in
+             DEFAULTS_ENV.read_text(encoding="utf-8").splitlines() if "=" in line]
+    print(f"Including built-in API keys: {', '.join(names) or '(none)'}")
+    return ["--add-data", f"{DEFAULTS_ENV}{';' if sys.platform == 'win32' else ':'}."]
+
+
 def exe_path() -> Path:
     return DIST / ("CrateMate.exe" if sys.platform == "win32" else "CrateMate")
 
@@ -91,7 +109,7 @@ def build() -> None:
         "--hidden-import", "tkinter.filedialog",
         "--exclude-module", "matplotlib",
         "--exclude-module", "pytest",
-    ]
+    ] + _bundle_keys_args()
     if is_windows:
         cmd += ["--version-file", str(write_version_file(version))]
     cmd.append(str(ROOT / "cratemate.py"))
@@ -108,6 +126,43 @@ def build() -> None:
     if out.returncode != 0 or version not in out.stdout:
         sys.exit("smoke test failed: --version did not report the expected version")
     shutil.rmtree(BUILD / "pyinstaller", ignore_errors=True)
+
+
+def build_engine() -> Path:
+    """The desktop app's background engine (no window of its own: the app
+    starts it hidden and talks to it over stdin/stdout)."""
+    version = app_version()
+    name = "cratemate-engine"
+    cmd = [
+        sys.executable, "-m", "PyInstaller",
+        "--noconfirm", "--clean", "--onefile", "--console",
+        "--name", name,
+        "--icon", str(PACKAGING / "cratemate.ico"),
+        "--distpath", str(DIST),
+        "--workpath", str(BUILD / "pyinstaller-engine"),
+        "--specpath", str(BUILD),
+        "--collect-submodules", "mutagen",
+        "--hidden-import", "numpy",
+        "--exclude-module", "tkinter",
+        "--exclude-module", "matplotlib",
+        "--exclude-module", "pytest",
+    ] + _bundle_keys_args()
+    if sys.platform == "win32":
+        cmd += ["--version-file", str(write_version_file(version))]
+    cmd.append(str(ROOT / "cratemate_engine.py"))
+    subprocess.check_call(cmd, cwd=ROOT)
+    exe = DIST / (name + (".exe" if sys.platform == "win32" else ""))
+    out = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=120)
+    print(out.stdout.strip(), out.stderr.strip())
+    if out.returncode != 0 or version not in out.stdout:
+        sys.exit("engine smoke test failed")
+    # Real protocol round-trip: the app depends on exactly this.
+    reply = subprocess.run([str(exe), "--serve"], input='{"id":1,"method":"ping"}\n',
+                           capture_output=True, text=True, timeout=120)
+    if '"pong": true' not in reply.stdout:
+        sys.exit(f"engine ping failed:\n{reply.stdout}\n{reply.stderr}")
+    shutil.rmtree(BUILD / "pyinstaller-engine", ignore_errors=True)
+    return exe
 
 
 def _write_common(z: zipfile.ZipFile, exe: Path) -> None:
@@ -153,7 +208,7 @@ def package(ffmpeg_dir: Path | None = None) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", nargs="?", choices=["all", "build", "package"], default="all")
+    parser.add_argument("step", nargs="?", choices=["all", "build", "package", "engine"], default="all")
     parser.add_argument("--ffmpeg-dir", type=Path,
                         help="unzipped LGPL FFmpeg build to bundle into a second zip")
     args = parser.parse_args()
@@ -161,6 +216,8 @@ def main() -> None:
         build()
     if args.step in ("all", "package"):
         package(args.ffmpeg_dir)
+    if args.step == "engine":
+        build_engine()
 
 
 if __name__ == "__main__":

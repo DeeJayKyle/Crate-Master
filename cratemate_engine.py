@@ -161,6 +161,8 @@ class Engine:
         self._confirm_lock = threading.Lock()
         self._last_progress = 0.0
         self._task_seq = 0
+        self.inflight = 0
+        self._inflight_lock = threading.Lock()
 
         cm.HOOKS.confirm = self._ask_confirm
         cm.HOOKS.progress = self._progress
@@ -196,7 +198,10 @@ class Engine:
                 break
         with self._confirm_lock:
             self._confirms.pop(cid, None)
-        return bool(slot["ok"]) and not self._cancel.is_set()
+        ok = bool(slot["ok"]) and not self._cancel.is_set()
+        if not ok and self.task:
+            self.task["declined"] = True
+        return ok
 
     # methods ------------------------------------------------------------------
 
@@ -316,11 +321,12 @@ class Engine:
                 cm._end_progress(cm._active_progress)
             sys.stdout.flush()
             elapsed = round(time.time() - self.task["started"], 1)
+            self.ch.send({"event": "progress", "done": True})
+            declined = bool(self.task and self.task.get("declined"))
             with self._task_lock:
                 self.task = None
-            self.ch.send({"event": "progress", "done": True})
             self.ch.send({"event": "task_finished", **info, "status": status,
-                          "error": error, "seconds": elapsed})
+                          "declined": declined, "error": error, "seconds": elapsed})
 
     # dispatch -----------------------------------------------------------------
 
@@ -341,6 +347,12 @@ class Engine:
                 self.ch.send({"id": rid, "result": fn(req.get("params") or {})})
             except Exception as e:  # noqa: BLE001
                 self.ch.send({"id": rid, "error": str(e) or e.__class__.__name__})
+            finally:
+                with self._inflight_lock:
+                    self.inflight -= 1
+
+        with self._inflight_lock:
+            self.inflight += 1
 
         # Quick replies (confirm, cancel) must never wait behind a slow
         # get_state scan of a big library, so each request gets a thread.
@@ -366,7 +378,7 @@ def serve() -> None:
     # undo log before the process exits.
     engine._cancel.set()
     deadline = time.time() + 30
-    while engine.task and time.time() < deadline:
+    while (engine.task or engine.inflight) and time.time() < deadline:
         time.sleep(0.05)
 
 

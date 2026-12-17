@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { engine, EngineMessage } from "./engine";
+import { engine, EngineMessage, isTauri } from "./engine";
 
 export type KeyName = "GEMINI_API_KEY" | "SPOTIFY_CLIENT_ID" | "SPOTIFY_CLIENT_SECRET" | "DISCOGS_USER_TOKEN";
 
@@ -68,6 +68,7 @@ export interface Store {
   runs: Record<string, Run>;
   confirm: { cid: number; text: string; tid: number | null } | null;
   toasts: Toast[];
+  quitAsk: boolean;
 }
 
 const MAX_LOG = 4000;
@@ -82,6 +83,7 @@ let state: Store = {
   runs: {},
   confirm: null,
   toasts: [],
+  quitAsk: false,
 };
 
 const subscribers = new Set<() => void>();
@@ -186,7 +188,8 @@ function onMessage(msg: EngineMessage) {
       });
       const title = String(msg.title);
       const preview = !!(msg.options as Record<string, unknown> | undefined)?.dry_run;
-      if (status === "done")
+      if (status === "done" && msg.declined) toast({ tone: "info", title: "Nothing was changed", body: `${title} was cancelled before any files were touched.` });
+      else if (status === "done")
         toast(
           preview
             ? { tone: "info", title: `${title}: preview ready`, body: "Nothing was changed. Review the results, then apply." }
@@ -291,4 +294,36 @@ export async function connect() {
   } catch {
     /* waits for "ready" */
   }
+}
+
+// ── closing the window ─────────────────────────────────────────────────────
+
+async function quitApp() {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("quit");
+}
+
+export function setQuitAsk(v: boolean) {
+  set({ quitAsk: v });
+}
+
+/** Stop the running operation at a safe point (its undo log is saved), then quit. */
+export async function stopAndQuit() {
+  set({ quitAsk: false });
+  if (state.task) {
+    await engine.call("cancel").catch(() => undefined);
+    if (state.confirm) await answerConfirm(false);
+    const until = Date.now() + 30000;
+    while (state.task && Date.now() < until) await new Promise((r) => setTimeout(r, 150));
+  }
+  await quitApp();
+}
+
+if (isTauri) {
+  import("@tauri-apps/api/event").then(({ listen }) =>
+    listen("close-requested", () => {
+      if (state.task) set({ quitAsk: true });
+      else quitApp();
+    }),
+  );
 }

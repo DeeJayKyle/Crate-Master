@@ -1,6 +1,6 @@
 [project]
 name = "cratemate"
-version = "1.5.0"
+version = "2.0.0"
 description = "Smart music file organizer for DJs"
 license = "MIT"
 readme = "README.md"
