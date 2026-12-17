@@ -135,3 +135,17 @@ test("an available update shows a banner with its notes", async ({ page }) => {
   await banner.getByRole("button", { name: "Later" }).click();
   await expect(banner).toHaveCount(0);
 });
+
+test("tag sources can be switched off and back on", async ({ page }) => {
+  await open(page, "settings");
+  const card = page.getByTestId("tag-sources");
+  const deezer = card.getByRole("switch", { name: "Deezer" });
+  await expect(deezer).toHaveAttribute("aria-checked", "true");
+  await expect(card.getByRole("switch", { name: "Spotify" })).toBeDisabled(); // no keys here
+  await deezer.click();
+  await expect(deezer).toHaveAttribute("aria-checked", "false");
+  await page.reload();
+  await expect(page.getByTestId("tag-sources").getByRole("switch", { name: "Deezer" })).toHaveAttribute("aria-checked", "false");
+  await page.getByTestId("tag-sources").getByRole("switch", { name: "Deezer" }).click();
+  await expect(page.getByTestId("tag-sources").getByRole("switch", { name: "Deezer" })).toHaveAttribute("aria-checked", "true");
+});

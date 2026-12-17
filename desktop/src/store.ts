@@ -10,6 +10,7 @@ export interface AppState {
   track_count: number;
   config_dir: string;
   keys: Record<KeyName, { set: boolean; masked: string; builtin?: boolean }>;
+  tag_sources: { disabled: string[] };
   ffmpeg: boolean;
   ffmpeg_hint: string;
   numpy: boolean;
@@ -276,6 +277,15 @@ export async function setLibrary(path: string) {
 export async function setKey(name: KeyName, value: string) {
   await engine.call("set_api_key", { name, value });
   await refresh();
+}
+
+export async function setTagSourcesDisabled(disabled: string[]) {
+  try {
+    await engine.call("set_tag_sources", { disabled });
+    await refresh();
+  } catch (e) {
+    toast({ tone: "error", title: "Couldn't save that", body: (e as Error).message });
+  }
 }
 
 export async function openPath(path?: string, create = false) {

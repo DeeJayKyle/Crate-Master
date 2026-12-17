@@ -26,11 +26,11 @@ NOTHING IS DELETED OUTRIGHT
   or t to empty the trash and free the space for good.
 
 OPTIONAL: API KEYS
-  Tags and artwork come from Deezer, Spotify, YouTube Music, Discogs and
-  MusicBrainz, asked in that order: each tag is taken from the first of them
-  that has it. Deezer, YouTube Music and MusicBrainz need no key. Spotify,
-  Discogs and Gemini (AI filename parsing, genre tagging) are optional — add
-  their keys in Settings (s) inside the app.
+  Genre, year and artwork come from Deezer, Spotify, YouTube Music, Discogs
+  and MusicBrainz, all asked at once: the first to answer tags the file.
+  Deezer, YouTube Music and MusicBrainz need no key. Spotify, Discogs and
+  Gemini (AI filename parsing, genre tagging) are optional — add their keys
+  in Settings (s) inside the app.
 
   Keys and settings are stored in %APPDATA%\CrateMate\. For a portable setup
   you can instead put a .env file (see .env.example) next to CrateMate.exe.

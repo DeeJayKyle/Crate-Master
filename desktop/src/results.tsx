@@ -102,7 +102,7 @@ function ImportResults({ run }: { run: Run }) {
         </div>
       )}
       {files.length > 0 && (
-        <Table head={["Status", "File", "Result", "Genre", "Art"]} count={files.length}>
+        <Table head={["Status", "File", "Result", "Genre", "Year", "Tagged by", "Art"]} count={files.length}>
           {files.slice(0, LIMIT).map((d, i) => (
             <tr key={i}>
               <td>
@@ -113,6 +113,8 @@ function ImportResults({ run }: { run: Run }) {
               </td>
               <td>{d.status === "error" ? <span className="muted">{d.error}</span> : trackName(d)}</td>
               <td className="muted">{d.genre ?? ""}</td>
+              <td className="muted">{d.year ?? ""}</td>
+              <td>{d.sources?.names ? <span className="badge accent" title={sourceTitle(d.sources)}>{d.sources.names}</span> : ""}</td>
               <td>{d.art === undefined ? "" : d.art ? <CheckCircle2 size={15} color="var(--green)" /> : <ImageOff size={15} color="var(--muted)" />}</td>
             </tr>
           ))}
@@ -149,6 +151,18 @@ function CoverResults({ run }: { run: Run }) {
 }
 STATUS.preview_cover = ["Cover found", "accent"];
 
+function sourceTitle(src: Record<string, string>) {
+  const parts = [src.genre && `genre: ${src.genre}`, src.year && `year: ${src.year}`, src.art_url && `art: ${src.art_url}`];
+  return parts.filter(Boolean).join(" · ");
+}
+
+function topSource(rows: any[]) {
+  const counts: Record<string, number> = {};
+  for (const r of rows) for (const c of r.changes) if (c.source) counts[c.source] = (counts[c.source] ?? 0) + 1;
+  const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  return top ? top[0] : "—";
+}
+
 function TagResults({ run }: { run: Run }) {
   const rows = of(run, "tag_change");
   if (!rows.length) return null;
@@ -157,7 +171,7 @@ function TagResults({ run }: { run: Run }) {
       <div className="grid grid-3" style={{ marginBottom: 16 }}>
         <Stat label={rows[0].dry_run ? "Tracks to update" : "Tracks updated"} value={rows.length} tone="green" />
         <Stat label="Fields changed" value={rows.reduce((a, r) => a + r.changes.length, 0)} />
-        <Stat label="Names corrected" value={rows.filter((r) => r.changes.some((c: any) => c.field === "artist" || c.field === "title")).length} />
+        <Stat label="Tagged by" value={topSource(rows)} foot="Source that answered first most often" />
       </div>
       <Table head={["Track", "Changes"]} count={rows.length}>
         {rows.slice(0, LIMIT).map((d, i) => (
@@ -172,6 +186,7 @@ function TagResults({ run }: { run: Run }) {
                   <span className="muted">{c.old || "(empty)"}</span>
                   <ArrowRight size={12} className="arrow" />
                   {c.new}
+                  {c.source && <span className="muted"> · {c.source}</span>}
                 </div>
               ))}
             </td>

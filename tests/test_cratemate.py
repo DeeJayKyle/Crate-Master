@@ -350,25 +350,22 @@ def test_legacy_single_entry_undo_file_still_works(cm, tmp_path):
     assert not copy.exists()
 
 
-def test_fix_tags_undo_restores_tags_and_filename(cm, tmp_path, monkeypatch):
+def test_fix_tags_writes_only_genre_and_year_and_undoes(cm, tmp_path, monkeypatch):
     lib = tmp_path / "lib"
     f = make_mp3(lib / "mall grab - you thought (Extended Mix).mp3")
     mf = mediafile.MediaFile(str(f))
-    mf.artist, mf.title, mf.genre = "mall grab", "you thought (Extended Mix)", "Old"
+    mf.artist, mf.title, mf.genre, mf.album = "mall grab", "you thought (Extended Mix)", "Old", "Mine"
     mf.save()
-    monkeypatch.setattr(cm, "deezer_search", lambda a, t: {
-        "source": "Deezer", "art_url": None, "genre": "House", "album_name": "Single",
-        "album_artist": "Mall Grab", "year": "2019", "canonical_artist": "Mall Grab",
-        "canonical_title": "You Thought", "confidence": 1.0, "is_compilation": False})
+    monkeypatch.setattr(cm, "deezer_search", lambda a, t: _src(
+        "Deezer", genre="House", year="2019", album_name="Single", album_artist="Mall Grab",
+        canonical_artist="Mall Grab", canonical_title="You Thought"))
     cm.fix_tags(lib)
-    new = lib / "Mall Grab - You Thought (Extended Mix).mp3"
-    assert new.exists()
-    assert mediafile.MediaFile(str(new)).genre == "House"
-    _undo(cm)
-    assert [p.name for p in cm.find_audio_files(lib)] == [f.name]
+    assert [p.name for p in cm.find_audio_files(lib)] == [f.name]   # never renamed
     mf = mediafile.MediaFile(str(f))
-    assert (mf.artist, mf.title, mf.genre, mf.album) == (
-        "mall grab", "you thought (Extended Mix)", "Old", None)
+    assert (mf.artist, mf.genre, mf.year, mf.album) == ("mall grab", "House", 2019, "Mine")
+    _undo(cm)
+    mf = mediafile.MediaFile(str(f))
+    assert (mf.genre, mf.year) == ("Old", 0) or (mf.genre, mf.year) == ("Old", None)
 
 
 @pytest.mark.skipif(__import__("shutil").which("ffmpeg") is None, reason="needs ffmpeg")
@@ -487,45 +484,6 @@ def _src(source, **kw):
     return base
 
 
-def test_each_tag_comes_from_the_first_source_that_has_it(cm, monkeypatch):
-    asked = []
-
-    def source(name, **kw):
-        def search(a, t):
-            asked.append(name)
-            return _src(name, **kw)
-        return search
-
-    monkeypatch.setattr(cm, "deezer_search", source("Deezer", genre="Dance",
-                                                    album_name="Losing It"))
-    monkeypatch.setattr(cm, "spotify_lookup", source("Spotify", genre="Tech House",
-                                                     year="2018", album_artist="FISHER"))
-    monkeypatch.setattr(cm, "ytmusic_search", source("YouTube Music", art_url="http://yt/art",
-                                                     year="2019"))
-    m = cm.lookup_tags("Fisher", "Losing It")
-    assert m["source"] == "Deezer"                      # names come from the first match
-    assert (m["genre"], m["album_name"]) == ("Dance", "Losing It")   # Deezer had them
-    assert (m["year"], m["album_artist"]) == ("2018", "FISHER")      # first to have: Spotify
-    assert m["art_url"] == "http://yt/art"                           # only YouTube had art
-    assert m["from"] == {"genre": "Deezer", "album_name": "Deezer", "year": "Spotify",
-                         "album_artist": "Spotify", "art_url": "YouTube Music"}
-    assert asked == ["Deezer", "Spotify", "YouTube Music"]
-
-
-def test_later_sources_are_not_asked_once_every_tag_is_found(cm, monkeypatch):
-    full = _src("Deezer", art_url="u", genre="House", album_name="A", album_artist="B", year="2020")
-    monkeypatch.setattr(cm, "deezer_search", lambda a, t: full)
-    monkeypatch.setattr(cm, "spotify_lookup", lambda a, t: pytest.fail("Spotify asked"))
-    assert cm.lookup_tags("Fisher", "Losing It")["genre"] == "House"
-    # Deezer misses: Spotify becomes the first source
-    monkeypatch.setattr(cm, "deezer_search", lambda a, t: None)
-    monkeypatch.setattr(cm, "spotify_lookup", lambda a, t: _src("Spotify", genre="Tech House"))
-    m = cm.lookup_tags("Fisher", "Losing It")
-    assert (m["source"], m["genre"]) == ("Spotify", "Tech House")
-    monkeypatch.setattr(cm, "spotify_lookup", lambda a, t: None)
-    assert cm.lookup_tags("Fisher", "Losing It") is None
-
-
 def test_deezer_lookup_reads_track_and_album(cm, monkeypatch):
     monkeypatch.setattr(cm, "DEEZER_MIN_DELAY", 0)
     urls = []
@@ -614,21 +572,6 @@ def test_youtube_music_lookup(cm, monkeypatch):
     assert m["genre"] == ""                             # YouTube Music has no genres
 
 
-def test_import_takes_tags_from_first_source(cm, tmp_path, monkeypatch):
-    lib, src = tmp_path / "lib", tmp_path / "in"
-    make_mp3(src / "fisher - losing it (Extended Mix).mp3")
-    monkeypatch.setattr(cm, "deezer_search", lambda a, t: None)
-    monkeypatch.setattr(cm, "spotify_lookup", lambda a, t: _src(
-        "Spotify", canonical_artist="FISHER", genre="Tech House", year="2018",
-        album_name="Losing It", album_artist="FISHER", art_url="http://sp/art"))
-    monkeypatch.setattr(cm, "ytmusic_search", lambda a, t: pytest.fail("YouTube asked"))
-    cm.process_folder(src, lib)
-    files = cm.find_audio_files(lib)
-    assert [f.name for f in files] == ["FISHER - Losing It (Extended Mix).mp3"]
-    mf = mediafile.MediaFile(str(files[0]))
-    assert (mf.genre, mf.year, mf.album) == ("Tech House", 2018, "Losing It")
-
-
 def test_unreachable_source_is_skipped_for_the_rest_of_the_run(cm, monkeypatch):
     monkeypatch.setattr(cm, "DEEZER_MIN_DELAY", 0)
     calls = []
@@ -691,7 +634,6 @@ def test_discogs_names_the_release_and_never_renames(cm, monkeypatch):
     assert (m["canonical_artist"], m["genre"], m["year"], m["art_url"]) == (
         "Leod", "Tribal", "2022", "c2")             # "(2)" stripped, style beats genre
     assert m["canonical_title"] == ""                 # a release title never renames a track
-    assert cm.canonical_base_title("Vortex", m) == "Vortex"
 
 
 def test_discogs_is_skipped_without_a_token(cm, monkeypatch):
@@ -726,18 +668,6 @@ def test_musicbrainz_lookup(cm, monkeypatch):
     assert m["art_url"] == "https://coverartarchive.org/release/single/front-500"
 
 
-def test_discogs_and_musicbrainz_fill_what_the_others_lack(cm, monkeypatch):
-    monkeypatch.setattr(cm, "discogs_lookup", lambda a, t: _src("Discogs", genre="Tribal",
-                                                                canonical_title=""))
-    monkeypatch.setattr(cm, "musicbrainz_lookup", lambda a, t: _src(
-        "MusicBrainz", genre="Techno", year="2022", album_name="Vortex",
-        album_artist="Leod", art_url="caa"))
-    m = cm.lookup_tags("Leod", "Vortex")
-    assert m["source"] == "Discogs"
-    assert m["from"] == {"genre": "Discogs", "year": "MusicBrainz", "album_name": "MusicBrainz",
-                         "album_artist": "MusicBrainz", "art_url": "MusicBrainz"}
-
-
 def test_musicbrainz_busy_skips_lookups_then_stops_asking(cm, monkeypatch):
     monkeypatch.setattr(cm, "MUSICBRAINZ_MIN_DELAY", 0)
     monkeypatch.setattr(cm.time, "sleep", lambda s: None)
@@ -760,3 +690,98 @@ def test_musicbrainz_prefers_the_original_over_various_artists_releases(cm):
     single = {"id": "s", "title": "Losing It", "date": "2018-07-13", "status": "Official",
               "release-group": {"primary-type": "Single"}}
     assert cm._mb_not_original(various) and not cm._mb_not_original(single)
+
+
+
+
+# ── The race: the first source to answer tags the file ──────────────────────
+
+def _racers(cm, monkeypatch, answers, order):
+    """Stub every source. `order` is the order they finish in."""
+    import threading
+    gates = {n: threading.Event() for n in answers}
+    finished = []
+
+    def make(name):
+        def search(a, t):
+            gates[name].wait(5)
+            finished.append(name)
+            return answers[name]
+        return search
+
+    for fn, name in (("deezer_search", "Deezer"), ("spotify_lookup", "Spotify"),
+                     ("ytmusic_search", "YouTube Music"), ("discogs_lookup", "Discogs"),
+                     ("musicbrainz_lookup", "MusicBrainz")):
+        answers.setdefault(name, None)
+        gates.setdefault(name, threading.Event())
+        monkeypatch.setattr(cm, fn, make(name))
+
+    def release():
+        import time
+        for n in order:
+            gates[n].set()
+            time.sleep(0.05)
+        for g in gates.values():
+            g.set()
+    threading.Thread(target=release, daemon=True).start()
+    return finished
+
+
+def test_first_source_to_answer_tags_the_file(cm, monkeypatch):
+    finished = _racers(cm, monkeypatch, {
+        "Deezer": _src("Deezer", genre="Dance", year="2018"),
+        "MusicBrainz": _src("MusicBrainz", genre="Tech House", year="2018", art_url="caa"),
+    }, order=["MusicBrainz", "Deezer"])
+    m = cm.lookup_tags("Fisher", "Losing It")
+    assert (m["genre"], m["from"]["genre"], m["from"]["names"]) == (
+        "Tech House", "MusicBrainz", "MusicBrainz")
+    assert m["art_url"] == "caa"
+    assert finished[0] == "MusicBrainz"
+
+
+def test_winner_without_a_year_takes_it_only_from_answers_already_in(cm, monkeypatch):
+    _racers(cm, monkeypatch, {
+        "Spotify": _src("Spotify", year="2017"),           # first, but no genre
+        "Discogs": _src("Discogs", genre="Tribal"),        # second: has a genre
+    }, order=["Spotify", "Discogs"])
+    m = cm.lookup_tags("Leod", "Vortex")
+    # Spotify answered first with a year, so it is the winner; the genre comes
+    # from Discogs only if Discogs had already answered — never by waiting.
+    assert m["from"]["names"] == "Spotify" and m["year"] == "2017"
+
+
+def test_sources_that_find_nothing_do_not_win(cm, monkeypatch):
+    _racers(cm, monkeypatch, {"Discogs": _src("Discogs", genre="Techno")},
+            order=["Deezer", "Spotify", "YouTube Music", "Discogs"])
+    m = cm.lookup_tags("A", "B")
+    assert (m["genre"], m["from"]["names"]) == ("Techno", "Discogs")
+    _racers(cm, monkeypatch, {}, order=[])
+    assert cm.lookup_tags("A", "B") is None
+
+
+def test_switched_off_sources_are_not_asked(cm, monkeypatch):
+    finished = _racers(cm, monkeypatch, {"Deezer": _src("Deezer", genre="House")},
+                       order=["Deezer"])
+    st = cm.set_tag_source_settings(disabled=["MusicBrainz", "Spotify", "Bogus"])
+    assert st == {"disabled": ["MusicBrainz", "Spotify"]}
+    cm.lookup_tags("A", "B")
+    import time
+    time.sleep(0.5)
+    assert "MusicBrainz" not in finished and "Spotify" not in finished
+
+
+def test_import_writes_only_genre_and_year_from_the_winner(cm, tmp_path, monkeypatch):
+    reports = []
+    monkeypatch.setattr(cm.HOOKS, "report", lambda kind, data: reports.append((kind, data)))
+    _racers(cm, monkeypatch, {"Spotify": _src(
+        "Spotify", canonical_artist="FISHER", genre="Tech House", year="2018",
+        album_name="Losing It", album_artist="FISHER")}, order=["Spotify"])
+    lib, src = tmp_path / "lib", tmp_path / "in"
+    make_mp3(src / "fisher - losing it (Extended Mix).mp3")
+    cm.process_folder(src, lib)
+    files = cm.find_audio_files(lib)
+    assert [f.name for f in files] == ["Fisher - Losing It (Extended Mix).mp3"]  # not renamed
+    mf = mediafile.MediaFile(str(files[0]))
+    assert (mf.genre, mf.year, mf.album) == ("Tech House", 2018, None)
+    imp = [d for k, d in reports if k == "import_file"][-1]
+    assert imp["sources"]["genre"] == "Spotify" and imp["sources"]["year"] == "Spotify"

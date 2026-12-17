@@ -531,9 +531,9 @@ def fetch_art(url: str, max_size: int = ART_MAX_SIZE) -> bytes | None:
 
 # ── CATALOG SEARCH (DEEZER, SPOTIFY, YOUTUBE MUSIC, DISCOGS, MUSICBRAINZ) ─────────────────────────────
 #
-# Tags come from five services, asked in this order: Deezer (no key),
+# Genre and year (and cover art) come from five services: Deezer (no key),
 # Spotify (needs keys), YouTube Music (no key), Discogs (needs a token) and
-# MusicBrainz (no key). Each tag is taken from the first source that has it.
+# MusicBrainz (no key). All are asked at once; the first to answer wins.
 # Every source's results are normalised into one record shape so the same
 # matcher scores them all.
 
@@ -1212,154 +1212,105 @@ TAG_SOURCES = (("Deezer", "deezer_search"),
                ("YouTube Music", "ytmusic_search"),
                ("Discogs", "discogs_lookup"),
                ("MusicBrainz", "musicbrainz_lookup"))
-TAG_FIELDS = ("art_url", "genre", "album_name", "album_artist", "year")
+TAG_SOURCE_NAMES = tuple(n for n, _ in TAG_SOURCES)
+
+
+def get_tag_source_settings() -> dict:
+    """Which tag sources are switched off: {"disabled": [names...]}."""
+    cfg = load_config()
+    return {"disabled": [n for n in cfg.get("tag_sources_disabled") or []
+                         if n in TAG_SOURCE_NAMES]}
+
+
+def set_tag_source_settings(disabled=None) -> dict:
+    """Switch tag sources off (or back on); returns the settings now in force."""
+    cfg = load_config()
+    if disabled is not None:
+        cfg["tag_sources_disabled"] = list(dict.fromkeys(
+            n for n in disabled if n in TAG_SOURCE_NAMES))
+    save_config(cfg)
+    return get_tag_source_settings()
+
+
+def _active_tag_sources() -> list[tuple[str, str]]:
+    off = get_tag_source_settings()["disabled"]
+    return [(n, fn) for n, fn in TAG_SOURCES if n not in off]
+
+
+# Fields the online sources supply. Genre and year are written as tags;
+# cover art is embedded; nothing else (album, names) is taken from them.
+TAG_FIELDS = ("genre", "year", "art_url")
+
+# One single-thread worker per source: all sources are asked at the same
+# time, but each source handles one request at a time (rate limits), and a
+# slow source never builds up a backlog (unstarted requests are cancelled).
+_source_pools: dict = {}
+
+
+def _source_pool(name: str):
+    if name not in _source_pools:
+        from concurrent.futures import ThreadPoolExecutor
+        _source_pools[name] = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix=f"cm-{name.replace(' ', '')}")
+    return _source_pools[name]
 
 
 def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | None:
-    """Match a track against Deezer → Spotify → YouTube Music → Discogs → MusicBrainz.
+    """Ask every switched-on tag source at the same time; the first one to
+    answer tags the file.
 
-    Returns the first matching source's result (its canonical artist/title
-    and confidence are used for renaming), with each tag in `want` filled in
-    from the first source that has it. `from` maps each tag to its source.
-    Returns None when no source matches.
+    The winner is the first source to return a match with any of the wanted
+    tags (genre or year; cover art when only art is wanted). A tag the
+    winner lacks is filled from answers that have already arrived — never by
+    waiting. The other sources are not waited for: they move on to the next
+    file (requests not yet started are dropped). The result's `from` maps
+    each tag to its source; None when no source matches.
     """
-    merged: dict | None = None
-    for name, fn in TAG_SOURCES:
-        if merged and all(merged.get(f) for f in want):
-            break
+    from concurrent.futures import FIRST_COMPLETED, wait
+    primary = [f for f in want if f != "art_url"] or list(want)
+    sources = _active_tag_sources()
+
+    def run(fn):
         try:
-            found = globals()[fn](artist, title)
+            return globals()[fn](artist, title)
         except Exception as e:
-            print(f"    {name} lookup failed: {e}")
-            found = None
-        if log:
-            log(name, found)
-        if not found:
-            continue
-        if merged is None:
-            merged = dict(found)
-            merged["from"] = {f: name for f in TAG_FIELDS if found.get(f)}
-            continue
-        for f in want:
-            if not merged.get(f) and found.get(f):
-                merged[f] = found[f]
-                merged["from"][f] = name
+            print(f"    lookup failed: {str(e)[:120]}")
+            return None
+
+    futures = {_source_pool(n).submit(run, fn): n for n, fn in sources}
+    arrived: list[tuple[str, dict]] = []   # matches, in the order they came back
+    winner = None
+    pending = set(futures)
+    while pending and winner is None:
+        done, pending = wait(pending, timeout=30, return_when=FIRST_COMPLETED)
+        if not done:  # a source hung: give up on what's left
+            break
+        for fut in done:
+            name, found = futures[fut], fut.result()
+            if log:
+                log(name, found)
+            if not found:
+                continue
+            arrived.append((name, found))
+            if winner is None and any(found.get(f) for f in primary):
+                winner = (name, found)
+    for fut in pending:
+        fut.cancel()  # not started yet: dropped; running: finishes into the cache
+
+    if winner is None:
+        if not arrived:
+            return None
+        winner = arrived[0]  # matched, but nobody had the wanted tags
+    name, found = winner
+    merged = {k: v for k, v in found.items() if k not in TAG_FIELDS}
+    merged["from"] = {"names": name}
+    for f in want:
+        for src, res in [winner] + arrived:
+            if res.get(f):
+                merged[f] = res[f]
+                merged["from"][f] = src
+                break
     return merged
-
-
-# Broad catalog genre labels that aren't useful for a DJ library — if we get
-# one of these, try Spotify afterwards for a more specific override.
-_BROAD_GENRES = {"dance", "electronic", "electro", "music", "pop", "alternative",
-                 "rock", "r&b", "r&b/soul", "rap/hip hop", "hip-hop/rap",
-                 "singer/songwriter", "films/games", "world", "various"}
-
-# Confidence threshold for trusting the catalog's canonical artist/title over the
-# filename-parsed values. At/above this, the catalog title fixes casing,
-# punctuation, and garbled scene titles from messy downloads.
-CATALOG_CANONICAL_CONF = 0.8
-
-# Minimum similarity between the catalog title and the filename-parsed title for
-# the catalog title to be adopted. High enough to allow casing/punctuation/typo
-# fixes, low enough to reject structural changes (dropped subtitles, wrong
-# matches like 'Calling (Lose My Mind)' → 'Calling').
-CATALOG_TITLE_SIM_MIN = 0.7
-
-# Mix/version descriptors stripped from an API title so the filename-parsed mix
-# can be re-appended without duplication — this is what preserves Extended /
-# Remix / Radio info even when the catalog lists only the original cut.
-_VERSION_KEYWORDS = (r"mix|mixed|remix|edit|dub|version|extended|original|radio|"
-                     r"club|vip|instrumental|vocal|acapella|rework|bootleg|"
-                     r"remaster(?:ed)?")
-_VERSION_PARENS = re.compile(
-    rf"\s*[\(\[][^\)\]]*\b(?:{_VERSION_KEYWORDS})\b[^\)\]]*[\)\]]", re.IGNORECASE)
-_VERSION_DASH = re.compile(
-    rf"\s*[-–]\s*[^-–]*\b(?:{_VERSION_KEYWORDS})\b.*$", re.IGNORECASE)
-# Collaboration credits the catalog bakes into titles (e.g. '(feat. X)',
-# '(Avicii vs. Nicky Romero)') — stripped so filenames stay clean.
-_COLLAB_PARENS = re.compile(
-    r"\s*[\(\[][^\)\]]*\b(?:feat\.?|ft\.?|featuring|with|vs\.?|versus)\b[^\)\]]*[\)\]]",
-    re.IGNORECASE)
-# Artist-credit separators, for detecting when the catalog would drop a collaborator.
-_ARTIST_SEP = re.compile(
-    r"\s*(?:&|,|;|/|\+|\bx\b|\bvs\.?\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|"
-    r"\bwith\b|\band\b)\s*", re.IGNORECASE)
-
-
-def strip_version_info(title: str) -> str:
-    """Remove mix/version and collaboration descriptors from an API title
-    (e.g. '(Extended Mix)', ' - Radio Edit', '(feat. X)', '(A vs. B)') so a
-    clean base title remains and the filename-parsed mix can be re-appended."""
-    title = _VERSION_PARENS.sub("", title)
-    title = _COLLAB_PARENS.sub("", title)
-    title = _VERSION_DASH.sub("", title)
-    return re.sub(r"\s+", " ", title).strip()
-
-
-def _title_similarity(a: str, b: str) -> float:
-    """Punctuation-insensitive similarity ratio between two titles."""
-    import difflib
-    na = re.sub(r"\s+", " ", _DEDUP_NORM.sub("", a.lower())).strip()
-    nb = re.sub(r"\s+", " ", _DEDUP_NORM.sub("", b.lower())).strip()
-    if not na or not nb:
-        return 0.0
-    return difflib.SequenceMatcher(None, na, nb).ratio()
-
-
-def _artist_tokens(s: str) -> list[str]:
-    """Split a credit string into normalized individual artist names."""
-    return [re.sub(r"\s+", " ", p).strip().lower()
-            for p in _ARTIST_SEP.split(s or "") if p.strip()]
-
-
-def _drops_artist(parsed: str, canonical: str) -> bool:
-    """True if adopting ``canonical`` would drop an artist present in ``parsed``
-    (e.g. 'Duty Paid & Groove Decapitation' → 'Duty Paid', or losing a '(NZ)'
-    disambiguator). Expansions and pure casing changes are allowed."""
-    cset = _artist_tokens(canonical)
-    for p in _artist_tokens(parsed):
-        if not any(p == c or p in c for c in cset):
-            return True
-    return False
-
-
-def canonical_base_title(parsed_title: str, match: dict | None) -> str:
-    """Choose the base (mix-less) title to use for a track.
-
-    Adopts the catalog's canonical title only when confident, the match is not a
-    compilation, and — after stripping version/collab descriptors — it's a
-    close variant of the filename-parsed title (so casing/punctuation/typos are
-    fixed, but dropped subtitles and wrong matches are rejected). Otherwise
-    keeps the filename-parsed title. Never returns an empty string.
-    """
-    if not (match and match.get("confidence", 0) >= CATALOG_CANONICAL_CONF):
-        return parsed_title
-    if match.get("is_compilation"):
-        return parsed_title
-    ct = strip_version_info(match.get("canonical_title", ""))
-    if not ct:
-        return parsed_title
-    if _title_similarity(ct, parsed_title) < CATALOG_TITLE_SIM_MIN:
-        return parsed_title
-    return ct
-
-
-def canonical_artist_name(parsed_artist: str, match: dict | None) -> str:
-    """Choose the artist name to use for a track.
-
-    Adopts the catalog's canonical artist only when confident, not a compilation, and
-    it doesn't drop a collaborator from the parsed credit. This fixes casing and
-    expands credits (e.g. 'Baron Von Trax' → 'Baron Von Trax & Centre Court')
-    without losing co-artists or disambiguators. Otherwise keeps the parsed
-    artist.
-    """
-    if not (match and match.get("confidence", 0) >= CATALOG_CANONICAL_CONF):
-        return parsed_artist
-    if match.get("is_compilation"):
-        return parsed_artist
-    ca = (match.get("canonical_artist") or "").strip()
-    if not ca or _drops_artist(parsed_artist, ca):
-        return parsed_artist
-    return ca
 
 
 # ── GEMINI AI NAME FIXING ──────────────────────────────────────────────────
@@ -1792,16 +1743,15 @@ def parse_library_filename(filepath: str | Path) -> tuple[str, str, str]:
 
 
 def search_cover_art(artist: str, title: str) -> tuple[bytes | None, str | None]:
-    """Search the tag sources, in order, for cover art.
+    """Ask the tag sources at the same time; the first cover found is used.
 
     Returns (art_bytes, source_name) or (None, None).
     """
-    for name, fn in TAG_SOURCES:
-        found = globals()[fn](artist, title)
-        if found and found.get("art_url"):
-            art_data = fetch_art(found["art_url"])
-            if art_data:
-                return art_data, name
+    found = lookup_tags(artist, title, want=("art_url",))
+    if found and found.get("art_url"):
+        art_data = fetch_art(found["art_url"])
+        if art_data:
+            return art_data, found["from"]["art_url"]
     return None, None
 
 
@@ -1928,7 +1878,8 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
                 artist=artist, title=title, mix=mix)
         return None
 
-    # ── 2. Tags: Deezer → Spotify → YouTube Music, first source wins ────────
+    # ── 2. Tags: every source asked at once; the first to answer wins ──────
+    # Only genre and year are taken from the sources (plus cover art).
     art_data = None
     genre = UNSORTED_GENRE
     album_name = ""
@@ -1943,9 +1894,10 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
             print(f"    {name}:  no match")
 
     match = lookup_tags(artist, title, log=_log_source)
+    sources = dict(match["from"]) if match else {}
     if match:
-        src = match["source"]
         got = match["from"]
+        print(f"    Tagged by {got['names']}")
         if match.get("art_url"):
             art_data = fetch_art(match["art_url"])
             if art_data:
@@ -1955,28 +1907,12 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
                              "YouTube Music": "cover_youtube", "Discogs": "cover_discogs",
                              "MusicBrainz": "cover_musicbrainz"}[got["art_url"]]
                     setattr(stats, field, getattr(stats, field) + 1)
-        album_name = match.get("album_name") or ""
-        album_artist = match.get("album_artist") or ""
         year = match.get("year") or None
+        if year:
+            print(f"    Year:    {year}  {C_DIM}({got['year']}){C_RESET}")
         if match.get("genre"):
             genre = match["genre"]
             print(f"    Genre:   {genre}  {C_DIM}({got['genre']}){C_RESET}")
-
-        # Canonical artist — trust the first matching source at high
-        # confidence (fixes casing, expands collaboration credits).
-        new_artist = canonical_artist_name(artist, match)
-        if new_artist != artist:
-            artist = new_artist
-            print(f"    Artist → {artist}  {C_DIM}({src} canonical){C_RESET}")
-
-        # Canonical title — trust the clean catalog title at high confidence
-        # for the base name (fixes casing/punctuation/garbled scene titles). The
-        # mix is parsed from the filename and re-appended below, so Extended /
-        # Remix / Radio info is always preserved.
-        new_title = canonical_base_title(title, match)
-        if new_title != title:
-            print(f"    Title → {new_title}  {C_DIM}({src} canonical){C_RESET}")
-            title = new_title
 
     if not art_data:
         print("    Cover art: none found")
@@ -2010,7 +1946,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
             stats.genres[genre] = stats.genres.get(genre, 0) + 1
         _report("import_file", file=filepath.name, status="preview",
                 artist=artist, title=title, mix=mix, genre=genre,
-                art=bool(art_data), dest=str(final_path))
+                art=bool(art_data), dest=str(final_path), sources=sources, year=year or "")
         return None
 
     # ── 6. Copy file (never touch original) ─────────────────────────────────
@@ -2042,9 +1978,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
             print(f"  {C_RED}failed — keeping FLAC{C_RESET}")
 
     # ── 7. Write all tags to the copy ───────────────────────────────────────
-    # The mix is always parsed from the filename and re-appended, so
-    # extended/radio/remix info is preserved even when the base title comes
-    # from the catalog's canonical entry.
+    # Artist, title and mix come from the filename (never the online sources).
     try:
         mf = mediafile.MediaFile(str(dest_path))
         if artist:
@@ -2071,7 +2005,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
             stats.errors += 1
     _report("import_file", file=filepath.name, status="imported",
             artist=artist, title=title, mix=mix, genre=genre,
-            art=bool(art_data), dest=str(dest_path))
+            art=bool(art_data), dest=str(dest_path), sources=sources, year=year or "")
     return dest_path
 
 
@@ -2209,12 +2143,11 @@ def fix_covers(library_dir: str | Path, dry_run: bool = False) -> None:
 
 
 def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
-    """Update supplementary tags from the tag sources (first source wins).
+    """Update genre and year (and missing cover art) from the tag sources.
 
-    Updates: album, album artist, year, genre, cover art. Also corrects the
-    artist and title (tags + filename) from the catalog's canonical values when the
-    match is confident (>= CATALOG_CANONICAL_CONF), preserving the filename's
-    mix/version. Never touches: duration, BPM, key, track number.
+    Every switched-on source is asked at once; the first to answer tags the
+    file. Artist, title, album and the filename are never changed. Never
+    touches: duration, BPM, key, track number.
     """
     library_dir = Path(library_dir)
     files = find_audio_files(library_dir)
@@ -2254,26 +2187,20 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
             # Accumulate candidate values from each source
             new_album = new_albumartist = new_genre = new_art_url = new_year = None
 
-            # ── Deezer → Spotify → YouTube Music: each tag from the first
-            # source that has it ─────────────────────────────────────────────
+            # ── All sources asked at once: the first to answer tags the file ──
             match = lookup_tags(artist, title_clean)
             if match:
-                new_album = match.get("album_name") or None
-                new_albumartist = match.get("album_artist") or None
+                # Only genre and year (and missing cover art) come from the sources.
                 new_year = match.get("year") or None
                 new_genre = match.get("genre") or None
                 new_art_url = match.get("art_url") or None
-                print(f"    Matched on {match['source']}  "
+                print(f"    Tagged by {match['from']['names']}  "
                       f"{C_DIM}(conf {match['confidence']:.0%}){C_RESET}")
 
-            # Canonical artist + title — adopt the matching source's clean
-            # catalog values at high confidence. The mix is parsed from the
-            # filename and re-appended, so Extended/Remix info is preserved.
-            new_base_title = canonical_base_title(title_clean, match)
-            new_artist = canonical_artist_name(artist, match)
-            title_changed = new_base_title != title_clean
-            artist_changed = bool(new_artist) and new_artist != artist
-            final_artist = new_artist if artist_changed else artist
+            # Artist and title are never changed by the online sources.
+            new_base_title, new_artist = title_clean, artist
+            title_changed = artist_changed = False
+            final_artist = artist
 
             if not any([new_album, new_albumartist, new_genre, new_art_url, new_year,
                         title_changed, artist_changed]):
@@ -2323,9 +2250,14 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
 
             for field, old, new in changes:
                 print(f"    {field}: {old or '(empty)'} → {new}")
+            got = match["from"] if match else {}
+            field_key = {"artist": "names", "title": "names", "album": "album_name",
+                         "album artist": "album_artist", "year": "year",
+                         "genre": "genre", "art": "art_url"}
             _report("tag_change", file=filepath.name, dry_run=dry_run,
                     changes=[{"field": f_, "old": "" if o is None else str(o),
-                              "new": str(n)} for f_, o, n in changes])
+                              "new": str(n), "source": got.get(field_key.get(f_, ""), "")}
+                             for f_, o, n in changes])
 
             if dry_run:
                 print(f"    (dry run — not writing)")
@@ -5081,9 +5013,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fix-covers", action="store_true",
                         help="Re-scan library for files missing covers and try to fetch them")
     parser.add_argument("--fix-tags", action="store_true",
-                        help="Update album/year/genre/art from Deezer → Spotify → YouTube Music → Discogs → "
-                             "MusicBrainz (first source wins); on a confident "
-                             "match also corrects artist/title (tags and filename)")
+                        help="Update genre and year (and missing cover art) from Deezer, Spotify, "
+                             "YouTube Music, Discogs and MusicBrainz — all asked at once, the "
+                             "first to answer tags the file")
     parser.add_argument("--remove-dupes", action="store_true",
                         help="Find and remove duplicate tracks, keeping highest quality format")
     parser.add_argument("--clean-source", metavar="FOLDER",

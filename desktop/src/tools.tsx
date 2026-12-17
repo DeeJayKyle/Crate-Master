@@ -57,7 +57,7 @@ export const TOOLS: ToolDef[] = [
     action: "Import to library",
     steps: [
       "Reads the artist, title and mix from each filename (and existing tags).",
-      "Matches the track on Deezer, Spotify, YouTube Music, Discogs and MusicBrainz, in that order; each tag and the artwork come from the first source that has them.",
+      "Asks Deezer, Spotify, YouTube Music, Discogs and MusicBrainz at once; the first to answer tags the file with genre, year and artwork.",
       "Copies it into the library with a clean name — files already there are skipped.",
     ],
     safety: "Originals stay untouched. The whole import can be undone from History.",
@@ -82,15 +82,15 @@ export const TOOLS: ToolDef[] = [
     id: "fix-tags",
     task: "fix_tags",
     title: "Fix tags",
-    short: "Fill in album, year, genre and artwork; correct artist and title spelling.",
+    short: "Fill in genre, year and missing artwork.",
     description:
-      "Updates album, album artist, year, genre and artwork from Deezer, Spotify, YouTube Music, Discogs and MusicBrainz, taking each tag from the first source that has it. When the match is confident it also corrects the artist and title spelling and renames the file — your mix name is always kept. BPM, key and cue data are never touched.",
+      "Updates genre and year, and adds missing artwork, from Deezer, Spotify, YouTube Music, Discogs and MusicBrainz — all asked at once, the first to answer tags the track. Artist, title, album, filenames, BPM, key and cue data are never touched.",
     icon: Tags,
     group: "Library",
     needs: ["library"],
     preview: true,
     action: "Fix tags",
-    steps: ["Matches every library track on Deezer → Spotify → YouTube Music → Discogs → MusicBrainz.", "Writes only fields that actually change.", "Renames the file if the artist or title was corrected."],
+    steps: ["Asks all sources at once for every library track.", "The first to answer supplies genre and year.", "Writes only fields that actually change."],
     safety: "Every change is recorded — undo restores the old tags and names.",
   },
   {
@@ -104,7 +104,7 @@ export const TOOLS: ToolDef[] = [
     needs: ["library"],
     preview: true,
     action: "Find covers",
-    steps: ["Finds tracks with no embedded artwork.", "Searches Deezer, Spotify, YouTube Music, Discogs, then MusicBrainz.", "Embeds the best cover found."],
+    steps: ["Finds tracks with no embedded artwork.", "Asks all five sources at once.", "Embeds the first cover found."],
   },
   {
     id: "duplicates",

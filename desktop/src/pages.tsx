@@ -12,6 +12,7 @@ import {
   Moon,
   Sun,
   Music2,
+  Tags,
   Play,
   RotateCcw,
   Settings as SettingsIcon,
@@ -21,7 +22,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { RunResults } from "./results";
-import { AppState, formatBytes, formatSeconds, KeyName, openPath, refresh, Run, runKey, runTask, setKey, setLibrary, useStore } from "./store";
+import { AppState, formatBytes, formatSeconds, KeyName, openPath, refresh, Run, runKey, runTask, setKey, setLibrary, setTagSourcesDisabled, useStore } from "./store";
 import { Need, ToolDef, TOOLS } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
@@ -297,11 +298,9 @@ export function Dashboard({ nav }: { nav: Nav }) {
     .sort((a, b) => b.startedAt - a.startedAt)
     .slice(0, 5);
   const keys = app?.keys;
-  // Deezer, YouTube Music and MusicBrainz need no key; Spotify and Discogs do.
-  const spotifyOn = !!keys && keys.SPOTIFY_CLIENT_ID.set && keys.SPOTIFY_CLIENT_SECRET.set;
-  const discogsOn = !!keys && keys.DISCOGS_USER_TOKEN.set;
-  const sources = 3 + (spotifyOn ? 1 : 0) + (discogsOn ? 1 : 0);
-  const missing = [!spotifyOn && "Spotify", !discogsOn && "Discogs"].filter(Boolean).join(" & ");
+  const active = app ? TAG_SOURCES.filter((s) => sourceReady(app, s) && !app.tag_sources.disabled.includes(s.name)) : [];
+  const sources = active.length;
+  const missing = app ? TAG_SOURCES.filter((s) => !sourceReady(app, s)).map((s) => s.name).join(" & ") : "";
 
   const checklist: { ok: boolean; title: string; help: string; go: string; action: string }[] = [
     { ok: !!app?.library_exists, title: "Library folder", help: app?.library_dir ?? "", go: "settings", action: "Choose" },
@@ -336,7 +335,7 @@ export function Dashboard({ nav }: { nav: Nav }) {
         <Stat label="Tracks in library" value={app ? app.track_count.toLocaleString() : "…"} tone="accent" testId="stat-tracks" icon={<Music2 size={14} />} />
         <Stat label="In the trash" value={app ? formatBytes(app.trash.bytes) : "…"} foot={app ? `${app.trash.files} file(s) — restorable` : ""} icon={<Trash2 size={14} />} />
         <Stat label="Undo steps" value={app ? app.history.length : "…"} foot={app?.history[0] ? `Last: ${app.history[0].operation}` : "Nothing to undo"} icon={<Undo2 size={14} />} />
-        <Stat label="Tag sources" value={`${sources}/5`} foot={missing ? `Add keys for ${missing} in Settings` : "Deezer · Spotify · YouTube · Discogs · MusicBrainz"} icon={<KeyRound size={14} />} />
+        <Stat label="Tag sources" value={`${sources}/5`} foot={missing ? `Add keys for ${missing} in Settings` : active.map((s) => s.short).join(" · ")} icon={<KeyRound size={14} />} />
       </div>
 
       <div className="cols">
@@ -614,11 +613,13 @@ export function SettingsPage() {
         <div className="card-title">
           <KeyRound size={16} /> Online services
         </div>
-        <div className="card-sub">Tags come from Deezer → Spotify → YouTube Music → Discogs → MusicBrainz — each tag from the first that has it. Deezer, YouTube Music and MusicBrainz need no key. Keys are stored only on this PC, in {app?.config_dir ?? "your profile"}.</div>
+        <div className="card-sub">Keys for Gemini, Spotify and Discogs. Deezer, YouTube Music and MusicBrainz need no key. Keys are stored only on this PC, in {app?.config_dir ?? "your profile"}.</div>
         {KEYS.map((k) => (
           <KeyRow key={k.name} k={k} state={app?.keys[k.name]} />
         ))}
       </div>
+
+      <TagSourcesCard />
 
       <div className="grid grid-2" style={{ marginTop: 16 }}>
         <div className="card" style={{ marginTop: 0 }}>
@@ -659,6 +660,51 @@ export function SettingsPage() {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+export const TAG_SOURCES: { name: string; short: string; help: string; needs?: KeyName[] }[] = [
+  { name: "Deezer", short: "Deezer", help: "No key needed. Large catalog with release years and genres." },
+  { name: "Spotify", short: "Spotify", help: "Artist-level genres, often the most specific.", needs: ["SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET"] },
+  { name: "YouTube Music", short: "YouTube", help: "No key needed. Uses official YouTube music videos where song search is empty." },
+  { name: "Discogs", short: "Discogs", help: "Release styles such as Tech House or Tribal — strong for underground and vinyl releases.", needs: ["DISCOGS_USER_TOKEN"] },
+  { name: "MusicBrainz", short: "MusicBrainz", help: "No key needed. Open music database; artwork from the Cover Art Archive." },
+];
+
+function sourceReady(app: AppState, s: (typeof TAG_SOURCES)[number]) {
+  return !s.needs || s.needs.every((k) => app.keys[k]?.set);
+}
+
+function TagSourcesCard() {
+  const app = useStore((s) => s.app);
+  if (!app) return null;
+  const disabled = app.tag_sources?.disabled ?? [];
+  const toggle = (name: string, on: boolean) =>
+    setTagSourcesDisabled(on ? disabled.filter((n) => n !== name) : [...disabled, name]);
+  return (
+    <div className="card" data-testid="tag-sources">
+      <div className="card-title">
+        <Tags size={16} /> Tag sources
+      </div>
+      <div className="card-sub">
+        Every switched-on source is asked at the same time. The first one to answer tags the file with its <strong>genre and year</strong> (and artwork); the others move on to the next file.
+      </div>
+      {TAG_SOURCES.map((s) => {
+        const ready = sourceReady(app, s);
+        const on = ready && !disabled.includes(s.name);
+        return (
+            <Option
+              key={s.name}
+              title={s.name}
+              help={s.help}
+              on={on}
+              disabled={!ready}
+              onChange={(v) => toggle(s.name, v)}
+              badge={!ready ? <span className="badge amber">Needs a key</span> : on ? <span className="badge green">On</span> : <span className="badge">Off</span>}
+            />
+        );
+      })}
     </div>
   );
 }

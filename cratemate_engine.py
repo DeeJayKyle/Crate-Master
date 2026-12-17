@@ -232,6 +232,7 @@ class Engine:
             "track_count": count,
             "config_dir": str(cm.CONFIG_DIR),
             "keys": keys,
+            "tag_sources": cm.get_tag_source_settings(),
             "ffmpeg": cm.check_ffmpeg(),
             "ffmpeg_hint": cm.ffmpeg_install_hint(),
             "numpy": cm._check_numpy() is not None,
@@ -257,6 +258,13 @@ class Engine:
             raise ValueError(f"Unknown key: {name}")
         cm._save_api_keys({name: (p.get("value") or "").strip()})
         return {"ok": True}
+
+    def m_set_tag_sources(self, p):
+        """Switch tag sources on or off: {"disabled": [names...]}."""
+        disabled = p.get("disabled")
+        if not (isinstance(disabled, list) and all(isinstance(x, str) for x in disabled)):
+            raise ValueError("disabled must be a list of source names")
+        return cm.set_tag_source_settings(disabled=disabled)
 
     def m_open_path(self, p):
         target = Path(p.get("path") or cm.get_library_dir())

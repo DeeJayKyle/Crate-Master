@@ -91,6 +91,13 @@ def test_ping_and_state(engine, tmp_path):
     assert state["task"] is None and state["history"] == []
 
 
+def test_tag_source_settings(engine):
+    assert engine.call("get_state")["tag_sources"] == {"disabled": []}
+    st = engine.call("set_tag_sources", disabled=["YouTube Music"])
+    assert st == {"disabled": ["YouTube Music"]}
+    assert engine.call("get_state")["tag_sources"]["disabled"] == ["YouTube Music"]
+
+
 def test_api_key_is_saved_masked(engine, tmp_path):
     engine.call("set_api_key", name="GEMINI_API_KEY", value="AIzaSyTESTKEY1234567890")
     key = engine.call("get_state")["keys"]["GEMINI_API_KEY"]

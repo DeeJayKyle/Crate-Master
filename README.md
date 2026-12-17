@@ -73,7 +73,7 @@ For each music file in a source folder:
 1. **Parses the filename** to extract artist, title, and mix info (Extended Mix, Remix, etc.)
 2. **(Optional) Gemini AI fixing** - sends filenames to Gemini to handle names that regex can't parse
 3. **Falls back to existing ID3/FLAC tags** if the filename is missing info
-4. **Matches the track on Deezer → Spotify → YouTube Music → Discogs → MusicBrainz**, in that order. Each tag (cover art, album, album artist, year, genre) comes from the first source that has it, and the first source that matches supplies the canonical artist/title. Later sources are only asked while something is still missing
+4. **Asks Deezer, Spotify, YouTube Music, Discogs and MusicBrainz at the same time.** The first source to answer tags the file with **genre and year** (and cover art); the others move on to the next file
 5. **Replaces junk album art** (tiny promo/placeholder images); real artwork is kept if no better art is found
 6. **Copies** the file to `~/Music/DJ_Library/Artist - Title (Mix).ext`
 7. **Writes clean tags** (artist, title, genre, album, year) and embeds high-quality cover art
@@ -84,15 +84,15 @@ Imports are undoable (`u` in the menu / `--undo` removes the copies). Files alre
 ## Features
 
 ### Import pipeline
-The core import flow: parse filenames, fetch metadata, copy to library with clean names and full tags. Lookup order: **Deezer** (no key) → **Spotify** (needs keys) → **YouTube Music** (no key; official YouTube videos where song search is empty) → **Discogs** (needs a free token) → **MusicBrainz** (no key; art from the Cover Art Archive). Each tag comes from the first source that has it. Discogs describes releases rather than tracks, so it fills tags but never renames a file. Works with regex or Gemini AI for filename parsing.
+The core import flow: parse filenames, fetch metadata, copy to library with clean names and full tags. Tag sources: **Deezer** (no key), **Spotify** (needs keys), **YouTube Music** (no key; official YouTube videos where song search is empty), **Discogs** (needs a free token) and **MusicBrainz** (no key; art from the Cover Art Archive). All are asked at once, and the first to answer with a match tags the file with its **genre and year** (plus cover art); if it lacks one of them, an answer that has already arrived fills it in. The others don't hold the file up: they move on to the next one. Each source can be switched off in Settings. Works with regex or Gemini AI for filename parsing.
 
-On a confident match (≥80% confidence), the canonical **artist and title** from the first matching source are used for both the filename and tags — fixing casing, punctuation, and garbled scene-release names that come from messy downloads. The **mix/version** (Extended Mix, Original Mix, a remixer's name, etc.) is always parsed from the filename and re-appended, so it is never lost even though catalogs often list only the original cut. Album, year, and album artist are written from the best available source. When there's no confident match (e.g. underground tracks), the filename parser's title is kept as-is.
+Artist, title and mix (Extended Mix, Original Mix, a remixer's name, etc.) always come from the filename; the online sources only supply genre, year and cover art. A source's match counts only when both the artist and the title agree with the filename, so a same-titled track by someone else never tags your file.
 
 ### Fix missing covers
-Re-scans the library and fetches album art for any files missing cover images. Uses the same Deezer → Spotify → YouTube Music → Discogs → MusicBrainz lookup.
+Re-scans the library and fetches album art for any files missing cover images. Uses the same lookup: all sources at once, the first cover found wins.
 
 ### Fix tags
-Updates album, year, genre, and cover art for existing library files from Deezer → Spotify → YouTube Music → Discogs → MusicBrainz, each tag from the first source that has it. On a confident match it also corrects the **artist and title** (tags *and* filename) — fixing casing, punctuation, and garbled names, and expanding collaboration credits — while preserving the filename's mix/version. Never changes duration. File renames are undoable.
+Updates **genre and year** (and adds cover art where it's missing) for existing library files, using the same race between all sources. Artist, title, album and filenames are never changed, nor are duration, BPM or key. Changes are undoable.
 
 ### Remove duplicates
 Finds duplicate tracks using a two-pass matcher: an exact canonical-key pass (strips generic version labels like Original/Extended/Radio/Club and feat. credits, normalizes collaboration separators) followed by a fuzzy pass (≥92% similarity) to catch typos and subtle variations. **Named remixes, VIPs, dubs, acapellas and instrumentals are treated as different tracks**, and titles that differ only by a number ("Part 1" / "Part 2") are never fuzzy-matched. Shows every group first, then asks you to type `YES`. Removed duplicates go to the [CrateMate trash](#trash), so they can be restored with undo. Keeps the highest-quality version (FLAC > AIFF/WAV > M4A > MP3 > OGG, then largest file). Empty folders left behind after deletion are automatically removed.
