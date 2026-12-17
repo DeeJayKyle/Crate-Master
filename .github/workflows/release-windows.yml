@@ -4,6 +4,8 @@ on:
   push:
     branches: ["**"]
     tags: ["v*"]
+  release:
+    types: [published]   # a release created on github.com also gets the builds
   pull_request:
   workflow_dispatch:
 
@@ -191,28 +193,70 @@ jobs:
 
   release:
     name: Publish GitHub release
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Tag pushes and releases published on github.com publish/attach the
+    # builds. A push to main attaches them to an existing release for the
+    # current VERSION, but only if the app code is identical to that tag.
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Work out which release to publish to
+        id: target
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag=$(python3 -c "import re;print(re.search(r'^VERSION = \"(v[^\"]+)\"', open('cratemate.py',encoding='utf-8').read(), re.M).group(1))")
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "No release for $tag yet — nothing to attach (push the tag to publish)."
+            exit 0
+          fi
+          if ! git diff --quiet "$tag" HEAD -- . ':(exclude).github'; then
+            echo "::warning::main differs from $tag outside .github — not attaching these builds to the $tag release."
+            git diff --stat "$tag" HEAD -- . ':(exclude).github'
+            exit 0
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
+        if: steps.target.outputs.tag != ''
         with:
           name: CrateMate-windows
           path: dist
       - name: Extract release notes from CHANGELOG.md
+        if: steps.target.outputs.tag != ''
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
         run: |
-          awk -v tag="${GITHUB_REF_NAME}" '
+          awk -v tag="$TAG" '
             /^## / { if (found) exit; if (index($0, tag)) { found=1; next } }
             found { print }' CHANGELOG.md > notes.md
-          test -s notes.md || echo "CrateMate ${GITHUB_REF_NAME}" > notes.md
-      - name: Create release
+          test -s notes.md || echo "CrateMate $TAG" > notes.md
+      - name: Create or update the release
+        if: steps.target.outputs.tag != ''
         env:
-          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.target.outputs.tag }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/*.zip dist/CrateMate.exe dist/SHA256SUMS.txt \
-            --repo "${GITHUB_REPOSITORY}" \
-            --title "CrateMate ${GITHUB_REF_NAME} — Windows app" \
-            --notes-file notes.md
+          files=(dist/*.zip dist/CrateMate.exe dist/SHA256SUMS.txt)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Release already exists (e.g. created on github.com): attach the
+            # builds, and add notes only if it has none. The title is kept.
+            gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+            body=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
+            if [ -z "$body" ]; then
+              gh release edit "$TAG" --notes-file notes.md --repo "$GITHUB_REPOSITORY"
+            fi
+          else
+            gh release create "$TAG" "${files[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "CrateMate $TAG — Windows app" \
+              --notes-file notes.md
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
