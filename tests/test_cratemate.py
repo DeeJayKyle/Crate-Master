@@ -401,7 +401,9 @@ def test_import_skips_existing_before_online_lookup(cm, tmp_path, monkeypatch):
 
 def test_long_names_fit_windows_path_limit(cm, tmp_path, monkeypatch):
     monkeypatch.setattr(cm, "IS_WINDOWS", True)
-    deep = tmp_path / ("d" * 60) / ("e" * 60)
+    # a folder path of ~150 chars, whatever the temp dir's own length is
+    deep = tmp_path / ("d" * max(1, 150 - len(str(tmp_path.resolve())) - 1))
+    assert len(str(deep.resolve())) <= 151
     name = cm._library_filename("Artist", "T" * 150, "Some Remix", ".mp3", deep)
     assert len(str(deep.resolve() / name)) <= cm.WINDOWS_PATH_BUDGET
     assert name.startswith("Artist - TTTT") and name.endswith(".mp3")
