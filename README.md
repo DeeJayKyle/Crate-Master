@@ -260,7 +260,7 @@ LICENSE                      # MIT license
 
 The desktop app is a thin, fast native shell around the same tested core the command line uses:
 
-- **Tauri 2 (Rust)** for the window and installer. It uses the WebView2 runtime built into Windows, so the app is a few MB instead of the ~150 MB an Electron app would be.
+- **Tauri 2 (Rust)** for the window and installer. It uses the WebView2 runtime built into Windows instead of shipping its own browser like Electron, so the app shell itself is only a few MB. Most of the ~120 MB installer is the bundled FFmpeg and the audio engine.
 - **React + TypeScript** (Vite) for the interface.
 - **The Python core** (`cratemate.py`) runs as a hidden background engine (`cratemate-engine.exe`, built with PyInstaller). It talks to the UI with one JSON message per line: progress, results, confirmation requests and cancel. So every feature works exactly as tested, with no rewrite risk.
 
