@@ -81,8 +81,8 @@ function ImportResults({ run }: { run: Run }) {
           <Stat label="Couldn't read" value={sum.unparsed + sum.errors} tone={sum.unparsed + sum.errors ? "amber" : undefined} />
           <Stat
             label="Cover art found"
-            value={sum.covers.itunes + sum.covers.spotify + sum.covers.discogs}
-            foot={`iTunes ${sum.covers.itunes} · Spotify ${sum.covers.spotify} · Discogs ${sum.covers.discogs}`}
+            value={sum.covers.deezer + sum.covers.spotify + sum.covers.youtube}
+            foot={`Deezer ${sum.covers.deezer} · Spotify ${sum.covers.spotify} · YouTube Music ${sum.covers.youtube}`}
           />
         </div>
       )}

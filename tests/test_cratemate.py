@@ -30,17 +30,14 @@ def cm(tmp_path, monkeypatch):
     """Import cratemate with an isolated config dir and no network."""
     monkeypatch.setenv("CRATEMATE_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("NO_COLOR", "1")
-    for key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET",
-                "DISCOGS_USER_TOKEN", "GEMINI_API_KEY"):
+    for key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "GEMINI_API_KEY"):
         monkeypatch.delenv(key, raising=False)
     import cratemate
     mod = importlib.reload(cratemate)
-    for name in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET",
-                 "DISCOGS_USER_TOKEN", "GEMINI_API_KEY"):
+    for name in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "GEMINI_API_KEY"):
         monkeypatch.setattr(mod, name, "")
-    monkeypatch.setattr(mod, "itunes_search", lambda *a, **k: None)
-    monkeypatch.setattr(mod, "spotify_search", lambda *a, **k: None)
-    monkeypatch.setattr(mod, "discogs_search_art", lambda *a, **k: None)
+    for name in ("deezer_search", "spotify_lookup", "ytmusic_search", "spotify_search"):
+        monkeypatch.setattr(mod, name, lambda *a, **k: None)
     monkeypatch.setattr(mod, "fetch_art", lambda *a, **k: None)
     mod._disable_colors()
     return mod
@@ -228,7 +225,6 @@ def test_ai_genres_failed_batches_change_nothing(cm, tmp_path, monkeypatch):
     mf.genre = "Techno"
     mf.save()
     monkeypatch.setattr(cm, "GEMINI_API_KEY", "x")
-    monkeypatch.setattr(cm, "discogs_search_genre", lambda *a: "")
     monkeypatch.setattr(cm, "gemini_classify_genres", lambda t, hints=None: [None] * len(t))
     cm.ai_genre_tag(lib, organize=True)
     assert f.exists()
@@ -243,12 +239,12 @@ def test_config_roundtrip_unicode(cm, tmp_path):
 
 
 def test_api_keys_saved_and_cleared(cm):
-    cm._save_api_keys({"DISCOGS_USER_TOKEN": "abc123"})
-    assert cm._read_env_file()["DISCOGS_USER_TOKEN"] == "abc123"
-    assert cm.DISCOGS_USER_TOKEN == "abc123"
-    cm._save_api_keys({"DISCOGS_USER_TOKEN": ""})
-    assert "DISCOGS_USER_TOKEN" not in cm._read_env_file()
-    assert cm.DISCOGS_USER_TOKEN == ""
+    cm._save_api_keys({"SPOTIFY_CLIENT_SECRET": "abc123"})
+    assert cm._read_env_file()["SPOTIFY_CLIENT_SECRET"] == "abc123"
+    assert cm.SPOTIFY_CLIENT_SECRET == "abc123"
+    cm._save_api_keys({"SPOTIFY_CLIENT_SECRET": ""})
+    assert "SPOTIFY_CLIENT_SECRET" not in cm._read_env_file()
+    assert cm.SPOTIFY_CLIENT_SECRET == ""
 
 
 def test_cli_version(cm, capsys):
@@ -359,8 +355,8 @@ def test_fix_tags_undo_restores_tags_and_filename(cm, tmp_path, monkeypatch):
     mf = mediafile.MediaFile(str(f))
     mf.artist, mf.title, mf.genre = "mall grab", "you thought (Extended Mix)", "Old"
     mf.save()
-    monkeypatch.setattr(cm, "itunes_search", lambda a, t: {
-        "art_url": None, "genre": "House", "album_name": "Single",
+    monkeypatch.setattr(cm, "deezer_search", lambda a, t: {
+        "source": "Deezer", "art_url": None, "genre": "House", "album_name": "Single",
         "album_artist": "Mall Grab", "year": "2019", "canonical_artist": "Mall Grab",
         "canonical_title": "You Thought", "confidence": 1.0, "is_compilation": False})
     cm.fix_tags(lib)
@@ -395,7 +391,7 @@ def test_import_skips_existing_before_online_lookup(cm, tmp_path, monkeypatch):
     make_mp3(lib / "A - B.mp3")
     make_mp3(src / "A - B.mp3")
     calls = []
-    monkeypatch.setattr(cm, "itunes_search", lambda *a: calls.append(a))
+    monkeypatch.setattr(cm, "lookup_tags", lambda *a, **k: calls.append(a))
     cm.process_folder(src, lib)
     assert calls == []
 
@@ -410,13 +406,13 @@ def test_long_names_fit_windows_path_limit(cm, tmp_path, monkeypatch):
     assert name.startswith("Artist - TTTT") and name.endswith(".mp3")
 
 
-def test_itunes_results_cached_on_disk(cm, monkeypatch):
-    monkeypatch.setattr(cm, "_itunes_cache", {})
-    cm._itunes_cache_put("a b", [{"trackName": "B", "artistName": "A", "x": 1}])
-    cm.save_itunes_cache()
-    monkeypatch.setattr(cm, "_itunes_cache", {})
-    cm._itunes_disk.update(loaded=False, data={})
-    assert cm._itunes_cache_get("a b") == [{"trackName": "B", "artistName": "A"}]
+def test_catalog_results_cached_on_disk(cm, monkeypatch):
+    monkeypatch.setattr(cm, "_catalog_cache", {})
+    cm._catalog_cache_put("deezer:a b", [{"trackName": "B", "artistName": "A", "x": 1}])
+    cm.save_catalog_cache()
+    monkeypatch.setattr(cm, "_catalog_cache", {})
+    cm._catalog_disk.update(loaded=False, data={})
+    assert cm._catalog_cache_get("deezer:a b") == [{"trackName": "B", "artistName": "A"}]
 
 
 def test_empty_trash_drops_undo_steps_that_need_it(cm, tmp_path, monkeypatch):
@@ -441,8 +437,7 @@ def test_builtin_keys_are_defaults_never_saved(tmp_path, monkeypatch):
         encoding="utf-8")
     monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
     monkeypatch.setenv("CRATEMATE_CONFIG_DIR", str(tmp_path / "config"))
-    for key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET",
-                "DISCOGS_USER_TOKEN", "GEMINI_API_KEY"):
+    for key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "GEMINI_API_KEY"):
         monkeypatch.delenv(key, raising=False)
     import cratemate
     try:
@@ -452,9 +447,9 @@ def test_builtin_keys_are_defaults_never_saved(tmp_path, monkeypatch):
         assert mod._mask_key(mod.GEMINI_API_KEY) == "built in"
 
         # Saving another key must not copy the built-in ones into .env
-        mod._save_api_keys({"DISCOGS_USER_TOKEN": "mine"})
+        mod._save_api_keys({"SPOTIFY_CLIENT_SECRET": "mine"})
         env = (tmp_path / "config" / ".env").read_text(encoding="utf-8")
-        assert "builtin" not in env and "DISCOGS_USER_TOKEN=mine" in env
+        assert "builtin" not in env and "SPOTIFY_CLIENT_SECRET=mine" in env
 
         # The user's own key wins; removing it falls back to the built-in one
         mod._save_api_keys({"GEMINI_API_KEY": "my-own-key"})
@@ -463,7 +458,184 @@ def test_builtin_keys_are_defaults_never_saved(tmp_path, monkeypatch):
         assert mod.GEMINI_API_KEY == "builtin-gemini-0123456789"
         assert "GEMINI" not in (tmp_path / "config" / ".env").read_text(encoding="utf-8")
     finally:
-        for key in ("SPOTIFY_CLIENT_ID", "GEMINI_API_KEY", "DISCOGS_USER_TOKEN"):
+        for key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "GEMINI_API_KEY"):
             os.environ.pop(key, None)
         monkeypatch.undo()
         importlib.reload(cratemate)
+
+
+# ── Tag sources: Deezer → Spotify → YouTube Music ───────────────────────────
+
+class _Resp:
+    def __init__(self, body, status=200):
+        self._body, self.status_code = body, status
+
+    def json(self):
+        return self._body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(self.status_code)
+
+
+def _src(source, **kw):
+    base = {"source": source, "art_url": None, "genre": "", "album_name": "",
+            "album_artist": "", "year": "", "canonical_artist": "Fisher",
+            "canonical_title": "Losing It", "confidence": 0.95, "is_compilation": False}
+    base.update(kw)
+    return base
+
+
+def test_each_tag_comes_from_the_first_source_that_has_it(cm, monkeypatch):
+    asked = []
+
+    def source(name, **kw):
+        def search(a, t):
+            asked.append(name)
+            return _src(name, **kw)
+        return search
+
+    monkeypatch.setattr(cm, "deezer_search", source("Deezer", genre="Dance",
+                                                    album_name="Losing It"))
+    monkeypatch.setattr(cm, "spotify_lookup", source("Spotify", genre="Tech House",
+                                                     year="2018", album_artist="FISHER"))
+    monkeypatch.setattr(cm, "ytmusic_search", source("YouTube Music", art_url="http://yt/art",
+                                                     year="2019"))
+    m = cm.lookup_tags("Fisher", "Losing It")
+    assert m["source"] == "Deezer"                      # names come from the first match
+    assert (m["genre"], m["album_name"]) == ("Dance", "Losing It")   # Deezer had them
+    assert (m["year"], m["album_artist"]) == ("2018", "FISHER")      # first to have: Spotify
+    assert m["art_url"] == "http://yt/art"                           # only YouTube had art
+    assert m["from"] == {"genre": "Deezer", "album_name": "Deezer", "year": "Spotify",
+                         "album_artist": "Spotify", "art_url": "YouTube Music"}
+    assert asked == ["Deezer", "Spotify", "YouTube Music"]
+
+
+def test_later_sources_are_not_asked_once_every_tag_is_found(cm, monkeypatch):
+    full = _src("Deezer", art_url="u", genre="House", album_name="A", album_artist="B", year="2020")
+    monkeypatch.setattr(cm, "deezer_search", lambda a, t: full)
+    monkeypatch.setattr(cm, "spotify_lookup", lambda a, t: pytest.fail("Spotify asked"))
+    assert cm.lookup_tags("Fisher", "Losing It")["genre"] == "House"
+    # Deezer misses: Spotify becomes the first source
+    monkeypatch.setattr(cm, "deezer_search", lambda a, t: None)
+    monkeypatch.setattr(cm, "spotify_lookup", lambda a, t: _src("Spotify", genre="Tech House"))
+    m = cm.lookup_tags("Fisher", "Losing It")
+    assert (m["source"], m["genre"]) == ("Spotify", "Tech House")
+    monkeypatch.setattr(cm, "spotify_lookup", lambda a, t: None)
+    assert cm.lookup_tags("Fisher", "Losing It") is None
+
+
+def test_deezer_lookup_reads_track_and_album(cm, monkeypatch):
+    monkeypatch.setattr(cm, "DEEZER_MIN_DELAY", 0)
+    urls = []
+
+    def get(url, params=None, **kw):
+        urls.append(url)
+        if url.endswith("/search"):
+            return _Resp({"data": [
+                {"title": "Losing It", "artist": {"name": "Someone Else"},
+                 "album": {"id": 9, "title": "Hits", "cover_xl": "http://dz/9.jpg"}},
+                {"title": "Losing It (Extended Mix)", "artist": {"name": "FISHER"},
+                 "album": {"id": 7, "title": "Losing It", "cover_xl": "http://dz/7.jpg"}},
+            ]})
+        assert url.endswith("/album/7")
+        return _Resp({"release_date": "2018-07-13", "record_type": "single",
+                      "artist": {"name": "FISHER"},
+                      "genres": {"data": [{"name": "Dance"}, {"name": "Electro"}]}})
+
+    monkeypatch.setattr(cm.requests, "get", get)
+    m = cm._catalog_lookup("Deezer", cm._deezer_query, "Fisher", "Losing It",
+                           details=lambda r: cm._deezer_album(r.get("albumId")))
+    assert m["canonical_artist"] == "FISHER"           # the right artist won
+    assert (m["album_name"], m["year"], m["genre"]) == ("Losing It", "2018", "Dance")
+    assert m["art_url"] == "http://dz/7.jpg" and m["album_artist"] == "FISHER"
+    n = len(urls)
+    cm._catalog_lookup("Deezer", cm._deezer_query, "Fisher", "Losing It",
+                       details=lambda r: cm._deezer_album(r.get("albumId")))
+    assert len(urls) == n                               # second time: from the cache
+
+
+def test_deezer_quota_errors_are_retried(cm, monkeypatch):
+    monkeypatch.setattr(cm, "DEEZER_MIN_DELAY", 0)
+    monkeypatch.setattr(cm.time, "sleep", lambda s: None)
+    replies = [_Resp({"error": {"type": "Exception", "message": "Quota limit exceeded",
+                                "code": 4}}),
+               _Resp({"data": []})]
+    monkeypatch.setattr(cm.requests, "get", lambda *a, **k: replies.pop(0))
+    assert cm._deezer_get("search", {"q": "x"}) == {"data": []}
+
+
+def test_spotify_lookup_reads_genre_from_the_artist(cm, monkeypatch):
+    monkeypatch.setattr(cm, "spotify_token", lambda: "tok")
+
+    def api_get(url, params=None, **kw):
+        if url.endswith("/search"):
+            return _Resp({"tracks": {"items": [{
+                "name": "Losing It", "artists": [{"name": "FISHER", "id": "a1"}],
+                "album": {"name": "Losing It", "album_type": "single",
+                          "artists": [{"name": "FISHER"}], "release_date": "2018-07-13",
+                          "images": [{"url": "http://sp/art"}]}}]}})
+        assert url.endswith("/artists/a1")
+        return _Resp({"genres": ["tech house", "house"]})
+
+    monkeypatch.setattr(cm, "api_get", api_get)
+    m = cm._catalog_lookup(
+        "Spotify", cm._spotify_query, "Fisher", "Losing It",
+        details=lambda r: {"primaryGenreName": cm._spotify_artist_genre(r.get("artistId"))})
+    assert (m["genre"], m["year"], m["art_url"]) == ("Tech House", "2018", "http://sp/art")
+
+
+def test_spotify_is_skipped_without_keys(cm, monkeypatch):
+    monkeypatch.setattr(cm, "spotify_token", lambda: None)
+    monkeypatch.setattr(cm, "api_get", lambda *a, **k: pytest.fail("called Spotify"))
+    assert cm._spotify_query("Fisher", "Losing It") == []
+
+
+def test_youtube_music_lookup(cm, monkeypatch):
+    class FakeYT:
+        def search(self, q, filter=None, limit=None):
+            assert filter == "songs"
+            return [{"title": "Losing It", "artists": [{"name": "FISHER", "id": "x"}],
+                     "album": {"name": "Losing It", "id": "MPREb_1"}, "year": None,
+                     "thumbnails": [{"url": "https://lh3/abc=w60-h60-l90-rj", "width": 60},
+                                    {"url": "https://lh3/abc=w120-h120-l90-rj", "width": 120}]}]
+
+        def get_album(self, browse_id):
+            assert browse_id == "MPREb_1"
+            return {"year": "2018"}
+
+    monkeypatch.setitem(cm._catalog_state, "ytmusic_client", FakeYT())
+    m = cm._catalog_lookup(
+        "YouTube Music", cm._ytmusic_query, "Fisher", "Losing It",
+        details=lambda r: {"releaseDate": cm._ytmusic_album_year(r.get("albumId"))})
+    assert (m["canonical_artist"], m["year"]) == ("FISHER", "2018")
+    assert m["art_url"] == "https://lh3/abc=w1000-h1000-l90-rj"
+    assert m["genre"] == ""                             # YouTube Music has no genres
+
+
+def test_import_takes_tags_from_first_source(cm, tmp_path, monkeypatch):
+    lib, src = tmp_path / "lib", tmp_path / "in"
+    make_mp3(src / "fisher - losing it (Extended Mix).mp3")
+    monkeypatch.setattr(cm, "deezer_search", lambda a, t: None)
+    monkeypatch.setattr(cm, "spotify_lookup", lambda a, t: _src(
+        "Spotify", canonical_artist="FISHER", genre="Tech House", year="2018",
+        album_name="Losing It", album_artist="FISHER", art_url="http://sp/art"))
+    monkeypatch.setattr(cm, "ytmusic_search", lambda a, t: pytest.fail("YouTube asked"))
+    cm.process_folder(src, lib)
+    files = cm.find_audio_files(lib)
+    assert [f.name for f in files] == ["FISHER - Losing It (Extended Mix).mp3"]
+    mf = mediafile.MediaFile(str(files[0]))
+    assert (mf.genre, mf.year, mf.album) == ("Tech House", 2018, "Losing It")
+
+
+def test_unreachable_source_is_skipped_for_the_rest_of_the_run(cm, monkeypatch):
+    monkeypatch.setattr(cm, "DEEZER_MIN_DELAY", 0)
+    calls = []
+
+    def down(*a, **k):
+        calls.append(a)
+        raise cm.requests.ConnectionError("offline")
+
+    monkeypatch.setattr(cm.requests, "get", down)
+    assert cm._deezer_query("A", "B") == [] and cm._deezer_query("C", "D") == []
+    assert len(calls) == 1

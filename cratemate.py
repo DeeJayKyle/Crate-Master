@@ -3,7 +3,7 @@
 CrateMate — Smart music file organizer.
 
 Parses artist/title/mix info from filenames, fetches album art and tags from
-iTunes (plus Spotify/Discogs when configured), writes clean tags, and copies
+Deezer, Spotify and YouTube Music (first match wins), writes clean tags, and copies
 files to your library with normalized names.
 
 Your originals are never touched during import.
@@ -251,7 +251,6 @@ LIBRARY_DIR = get_library_dir()
 
 SPOTIFY_CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID", "")
 SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "")
-DISCOGS_USER_TOKEN = os.environ.get("DISCOGS_USER_TOKEN", "")
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
@@ -294,7 +293,7 @@ SPOTIFY_BURST_WINDOW = 30  # seconds
 
 def api_get(url, **kwargs):
     """GET with per-call throttling and retry on 429.
-    Raises RateLimitError if wait time is too long so caller can skip to Discogs."""
+    Raises RateLimitError if wait time is too long so the caller can move on."""
     global _last_spotify_call, _spotify_call_count, _spotify_window_start
 
     # Throttle Spotify calls to avoid hitting rate limits
@@ -529,160 +528,289 @@ def fetch_art(url: str, max_size: int = ART_MAX_SIZE) -> bytes | None:
         return None
 
 
-# ── DISCOGS FALLBACK ────────────────────────────────────────────────────────
+# ── CATALOG SEARCH (DEEZER, YOUTUBE MUSIC) ─────────────────────────────────
+#
+# Tags come from three services only: Deezer (primary — no key needed),
+# Spotify (specific genres, artwork; needs keys) and YouTube Music (fallback
+# when Deezer has no match — no key needed). Deezer and YouTube Music results
+# are normalised into one record shape so the same matcher scores both.
 
-def discogs_search_art(artist, title):
-    """Search Discogs for album art. Returns image URL or None."""
-    if not DISCOGS_USER_TOKEN:
-        return None
-    query = f"{artist} {title}" if artist else title
-    try:
-        resp = api_get(
-            "https://api.discogs.com/database/search",
-            params={"q": query, "type": "release", "per_page": 5},
-            headers={
-                "Authorization": f"Discogs token={DISCOGS_USER_TOKEN}",
-                "User-Agent": USER_AGENT,
-            },
-            timeout=10,
-        )
-        resp.raise_for_status()
-        results = resp.json().get("results", [])
-    except Exception as e:
-        print(f"    Discogs search failed: {e}")
-        return None
-
-    for r in results:
-        img = r.get("cover_image", "")
-        # Skip the default "spacer" placeholder image
-        if img and "spacer.gif" not in img:
-            return img
-    return None
-
-
-def discogs_search_genre(artist: str, title: str) -> str:
-    """Search Discogs for genre/style info. Returns a comma-separated hint string or empty."""
-    if not DISCOGS_USER_TOKEN:
-        return ""
-    query = f"{artist} {title}" if artist else title
-    try:
-        resp = api_get(
-            "https://api.discogs.com/database/search",
-            params={"q": query, "type": "release", "per_page": 3},
-            headers={
-                "Authorization": f"Discogs token={DISCOGS_USER_TOKEN}",
-                "User-Agent": USER_AGENT,
-            },
-            timeout=10,
-        )
-        resp.raise_for_status()
-        results = resp.json().get("results", [])
-    except Exception:
-        return ""
-
-    # Prefer style (more specific) over genre (broad like "Electronic")
-    for r in results:
-        styles = r.get("style", [])
-        genres = r.get("genre", [])
-        # Combine styles first (more specific), then genres
-        combined = styles + [g for g in genres if g != "Electronic"]
-        if combined:
-            return ", ".join(combined)
-    return ""
-
-
-# ── ITUNES SEARCH ──────────────────────────────────────────────────────────
-
-USER_AGENT = "CrateMate/1.5 (+https://github.com/deejaykyle/crate-master)"
-ITUNES_MIN_DELAY = 0.35  # seconds between iTunes calls (smooths bursts)
-_itunes_cache: dict[str, list] = {}
-_itunes_state = {"disabled": False}
+USER_AGENT = "CrateMate/2.0 (+https://github.com/deejaykyle/crate-master)"
+DEEZER_MIN_DELAY = 0.12  # Deezer allows 50 requests / 5 s per client
+_catalog_cache: dict[str, list] = {}
+_catalog_state = {"deezer_disabled": False, "ytmusic_disabled": False,
+                  "ytmusic_client": None}
 
 # Results are also kept on disk between runs, so "Fix tags" / "Fix covers" /
-# re-imports don't spend the ~20 lookups/minute again on tracks seen before.
-ITUNES_CACHE_TTL = 60 * 86400          # matches: 60 days
-ITUNES_CACHE_EMPTY_TTL = 7 * 86400     # "no match": retry after a week
-ITUNES_CACHE_MAX = 5000                # entries kept (newest win)
-_ITUNES_KEEP_FIELDS = ("trackName", "artistName", "collectionName",
-                       "primaryGenreName", "releaseDate", "artworkUrl100")
-_itunes_disk = {"loaded": False, "dirty": False, "data": {}}
+# re-imports don't repeat lookups for tracks seen before.
+CATALOG_CACHE_TTL = 60 * 86400          # matches: 60 days
+CATALOG_CACHE_EMPTY_TTL = 7 * 86400     # "no match": retry after a week
+CATALOG_CACHE_MAX = 5000                # entries kept (newest win)
+_CATALOG_KEEP_FIELDS = ("trackName", "artistName", "albumArtist", "collectionName", "albumId",
+                        "artistId",
+                        "albumType", "primaryGenreName", "releaseDate",
+                        "artworkUrl")
+_catalog_disk = {"loaded": False, "dirty": False, "data": {}}
 
 
-def _itunes_cache_file() -> Path:
-    return CONFIG_DIR / "itunes_cache.json"
+def _catalog_cache_file() -> Path:
+    return CONFIG_DIR / "catalog_cache.json"
 
 
-def _itunes_disk_load() -> dict:
-    if not _itunes_disk["loaded"]:
-        _itunes_disk["loaded"] = True
+def _catalog_disk_load() -> dict:
+    if not _catalog_disk["loaded"]:
+        _catalog_disk["loaded"] = True
         try:
-            data = json.loads(_itunes_cache_file().read_text(encoding="utf-8"))
+            data = json.loads(_catalog_cache_file().read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                _itunes_disk["data"] = data
+                _catalog_disk["data"] = data
         except (OSError, ValueError):
             pass
-    return _itunes_disk["data"]
+    return _catalog_disk["data"]
 
 
-def _itunes_cache_get(key: str) -> list | None:
-    if key in _itunes_cache:
-        return _itunes_cache[key]
-    entry = _itunes_disk_load().get(key)
+def _catalog_cache_get(key: str) -> list | None:
+    if key in _catalog_cache:
+        return _catalog_cache[key]
+    entry = _catalog_disk_load().get(key)
     if not isinstance(entry, dict):
         return None
     results = entry.get("r")
-    ttl = ITUNES_CACHE_TTL if results else ITUNES_CACHE_EMPTY_TTL
+    ttl = CATALOG_CACHE_TTL if results else CATALOG_CACHE_EMPTY_TTL
     if not isinstance(results, list) or time.time() - entry.get("t", 0) > ttl:
         return None
-    _itunes_cache[key] = results
+    _catalog_cache[key] = results
     return results
 
 
-def _itunes_cache_put(key: str, results: list) -> None:
-    trimmed = [{k: r.get(k) for k in _ITUNES_KEEP_FIELDS if r.get(k) is not None}
+def _catalog_cache_put(key: str, results: list) -> None:
+    trimmed = [{k: r.get(k) for k in _CATALOG_KEEP_FIELDS if r.get(k) not in (None, "")}
                for r in results if isinstance(r, dict)]
-    _itunes_cache[key] = trimmed
-    data = _itunes_disk_load()
+    _catalog_cache[key] = trimmed
+    data = _catalog_disk_load()
     data[key] = {"t": int(time.time()), "r": trimmed}
-    if not _itunes_disk["dirty"]:
-        _itunes_disk["dirty"] = True
+    if not _catalog_disk["dirty"]:
+        _catalog_disk["dirty"] = True
         import atexit
-        atexit.register(save_itunes_cache)
+        atexit.register(save_catalog_cache)
 
 
-def save_itunes_cache() -> None:
-    """Write the iTunes lookup cache to disk (called automatically at exit)."""
-    if not _itunes_disk["dirty"]:
+def save_catalog_cache() -> None:
+    """Write the catalog lookup cache to disk (called automatically at exit)."""
+    if not _catalog_disk["dirty"]:
         return
-    data = _itunes_disk["data"]
-    if len(data) > ITUNES_CACHE_MAX:
-        newest = sorted(data.items(), key=lambda kv: kv[1].get("t", 0))[-ITUNES_CACHE_MAX:]
+    data = _catalog_disk["data"]
+    if len(data) > CATALOG_CACHE_MAX:
+        newest = sorted(data.items(), key=lambda kv: kv[1].get("t", 0))[-CATALOG_CACHE_MAX:]
         data = dict(newest)
-        _itunes_disk["data"] = data
+        _catalog_disk["data"] = data
     try:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = _itunes_cache_file().with_suffix(".tmp")
+        tmp = _catalog_cache_file().with_suffix(".tmp")
         tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-        os.replace(tmp, _itunes_cache_file())
-        _itunes_disk["dirty"] = False
+        os.replace(tmp, _catalog_cache_file())
+        _catalog_disk["dirty"] = False
     except OSError:
         pass
-_last_itunes_call = 0.0
 
 
-def _itunes_throttle() -> None:
-    global _last_itunes_call
-    elapsed = time.time() - _last_itunes_call
-    if elapsed < ITUNES_MIN_DELAY:
-        time.sleep(ITUNES_MIN_DELAY - elapsed)
-    _last_itunes_call = time.time()
+_last_deezer_call = 0.0
 
 
-def itunes_search(artist: str, title: str) -> dict | None:
-    """Search the iTunes catalog for a track. No API key required.
+def _deezer_throttle() -> None:
+    global _last_deezer_call
+    elapsed = time.time() - _last_deezer_call
+    if elapsed < DEEZER_MIN_DELAY:
+        time.sleep(DEEZER_MIN_DELAY - elapsed)
+    _last_deezer_call = time.time()
 
-    Returns a dict with keys: art_url, genre, album_name, album_artist, year,
-    canonical_artist, canonical_title, confidence (0–1).
+
+def _deezer_get(path: str, params: dict | None = None) -> dict | None:
+    """GET an api.deezer.com resource. Deezer reports errors (including its
+    quota) as HTTP 200 with an "error" object; back off and retry on quota."""
+    if _catalog_state["deezer_disabled"]:
+        return None
+    for wait in (0, 3, 8):
+        if wait:
+            print(f"    Deezer is busy — waiting {wait}s...")
+            time.sleep(wait)
+        _deezer_throttle()
+        try:
+            resp = requests.get(f"https://api.deezer.com/{path}", params=params,
+                                headers={"User-Agent": USER_AGENT}, timeout=8)
+            if resp.status_code in (429, 503):
+                continue
+            resp.raise_for_status()
+            body = resp.json()
+        except (requests.ConnectionError, requests.Timeout):
+            _catalog_state["deezer_disabled"] = True
+            print("    Deezer can't be reached — skipping it for the rest of this run")
+            return None
+        except Exception as e:
+            print(f"    Deezer lookup failed: {str(e)[:120]}")
+            return None
+        err = body.get("error") if isinstance(body, dict) else None
+        if not err:
+            return body
+        if isinstance(err, dict) and err.get("code") == 4:  # quota exceeded
+            continue
+        return None  # not found / bad request
+    _catalog_state["deezer_disabled"] = True
+    print("    Deezer is refusing requests — skipping Deezer for the rest of this run")
+    return None
+
+
+def _deezer_query(artist_q: str, title_q: str) -> list:
+    cache_key = f"deezer:{artist_q} {title_q}".strip().lower()
+    cached = _catalog_cache_get(cache_key)
+    if cached is not None:
+        return cached
+    t = title_q.replace('"', "")
+    a = artist_q.replace('"', "")
+    queries = [f'artist:"{a}" track:"{t}"', f"{a} {t}"] if a else [f'track:"{t}"', t]
+    results: list | None = None
+    for q in queries:
+        body = _deezer_get("search", {"q": q, "limit": 10})
+        if body is None:
+            if _catalog_state["deezer_disabled"]:
+                return []  # don't cache failures — a later run may succeed
+            continue
+        results = [{
+            "trackName": d.get("title") or "",
+            "artistName": (d.get("artist") or {}).get("name") or "",
+            "collectionName": (d.get("album") or {}).get("title") or "",
+            "albumId": (d.get("album") or {}).get("id"),
+            "artworkUrl": ((d.get("album") or {}).get("cover_xl")
+                           or (d.get("album") or {}).get("cover_big") or ""),
+        } for d in body.get("data") or [] if isinstance(d, dict)]
+        if results:
+            break
+    if results is None:
+        return []
+    _catalog_cache_put(cache_key, results)
+    return _catalog_cache[cache_key]
+
+
+def _deezer_album(album_id) -> dict:
+    """Release date, genre and record type of a Deezer album (cached)."""
+    if not album_id:
+        return {}
+    cache_key = f"deezer:album:{album_id}"
+    cached = _catalog_cache_get(cache_key)
+    if cached is not None:
+        return cached[0] if cached else {}
+    body = _deezer_get(f"album/{album_id}")
+    if body is None:
+        return {}
+    genres = [g.get("name") for g in (body.get("genres") or {}).get("data") or []
+              if isinstance(g, dict) and g.get("name")]
+    info = {
+        "releaseDate": body.get("release_date") or "",
+        "primaryGenreName": genres[0] if genres else "",
+        "albumType": body.get("record_type") or "",
+        "albumArtist": (body.get("artist") or {}).get("name") or "",
+    }
+    _catalog_cache_put(cache_key, [info])
+    return _catalog_cache[cache_key][0]
+
+
+def _ytmusic_client():
+    """A ytmusicapi client, or None when the library isn't available."""
+    if _catalog_state["ytmusic_disabled"]:
+        return None
+    if _catalog_state["ytmusic_client"] is None:
+        try:
+            from ytmusicapi import YTMusic
+            _catalog_state["ytmusic_client"] = YTMusic(language="en")
+        except Exception as e:
+            _catalog_state["ytmusic_disabled"] = True
+            print(f"    YouTube Music unavailable ({e}) — skipping it")
+            return None
+    return _catalog_state["ytmusic_client"]
+
+
+def _yt_art(thumbnails) -> str:
+    if not thumbnails:
+        return ""
+    url = max(thumbnails, key=lambda t: t.get("width") or 0).get("url") or ""
+    # Google image URLs take their size in the suffix: ask for 1000×1000.
+    return re.sub(r"=w\d+-h\d+(-[a-z0-9-]+)?$", "=w1000-h1000-l90-rj", url)
+
+
+def _ytmusic_query(artist_q: str, title_q: str) -> list:
+    cache_key = f"ytmusic:{artist_q} {title_q}".strip().lower()
+    cached = _catalog_cache_get(cache_key)
+    if cached is not None:
+        return cached
+    yt = _ytmusic_client()
+    if yt is None:
+        return []
+    try:
+        items = yt.search(f"{artist_q} {title_q}".strip(), filter="songs", limit=10)
+    except (requests.ConnectionError, requests.Timeout):
+        _catalog_state["ytmusic_disabled"] = True
+        print("    YouTube Music can't be reached — skipping it for the rest of this run")
+        return []
+    except Exception as e:
+        print(f"    YouTube Music search failed: {str(e)[:120]}")
+        return []  # don't cache failures
+    results = []
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        album = it.get("album")
+        album = album if isinstance(album, dict) else {}
+        results.append({
+            "trackName": it.get("title") or "",
+            "artistName": ", ".join(a.get("name", "") for a in it.get("artists") or []
+                                    if isinstance(a, dict) and a.get("name")),
+            "collectionName": album.get("name") or "",
+            "albumId": album.get("id"),
+            "releaseDate": str(it.get("year") or ""),
+            "artworkUrl": _yt_art(it.get("thumbnails")),
+        })
+    _catalog_cache_put(cache_key, results)
+    return _catalog_cache[cache_key]
+
+
+def _ytmusic_album_year(album_id) -> str:
+    if not album_id:
+        return ""
+    cache_key = f"ytmusic:album:{album_id}"
+    cached = _catalog_cache_get(cache_key)
+    if cached is not None:
+        return (cached[0].get("releaseDate") or "") if cached else ""
+    yt = _ytmusic_client()
+    if yt is None:
+        return ""
+    try:
+        year = str(yt.get_album(album_id).get("year") or "")
+    except Exception:
+        return ""
+    _catalog_cache_put(cache_key, [{"releaseDate": year}])
+    return year
+
+
+_COMPILATION_WORDS = ("dj mix", "(mixed)", "top 100", "open air", "ibiza spring",
+                      "ibiza summer", "edc ", "festival", " various", "compilation",
+                      "residents b4b", "house hotties")
+
+
+def _is_compilation_record(r: dict) -> bool:
+    album = (r.get("collectionName") or "").lower()
+    return (r.get("albumType") == "compile"
+            or any(kw in album for kw in _COMPILATION_WORDS))
+
+
+def _catalog_lookup(source: str, query, artist: str, title: str,
+                    details=None) -> dict | None:
+    """Find the best match for artist/title in one catalog.
+
+    `query(artist, title)` returns normalised records; `details(record)`
+    optionally fills in fields the search results lack (year, genre).
+
+    Returns a dict with keys: source, art_url, genre, album_name, album_artist,
+    year, canonical_artist, canonical_title, confidence (0–1), is_compilation.
     Returns None if no result meets the minimum confidence threshold.
 
     Retry strategy handles common filename patterns that confuse the query:
@@ -699,63 +827,10 @@ def itunes_search(artist: str, title: str) -> dict | None:
         s = re.sub(r"\s*[\(\[][^\)\]]+[\)\]]\s*", " ", s)  # strip all parenthetical content
         return re.sub(r"\s+", " ", s).strip().lower()
 
-    def _is_compilation(r: dict) -> bool:
-        album = (r.get("collectionName") or "").lower()
-        return any(kw in album for kw in [
-            "dj mix", "(mixed)", "top 100", "open air", "ibiza spring",
-            "ibiza summer", "edc ", "festival", " various", "compilation",
-            "residents b4b", "house hotties",
-        ])
-
-    def _query_itunes(artist_q: str, title_q: str):
-        term = f"{artist_q} {title_q}".strip()
-        cache_key = term.lower()
-        cached = _itunes_cache_get(cache_key)
-        if cached is not None:
-            return sorted(cached, key=_is_compilation)
-        if _itunes_state["disabled"]:
-            return []
-        results = None
-        rate_limited = False
-        # Apple's Search API allows roughly 20 requests/minute and answers
-        # bursts with 403/429. Back off and retry instead of silently
-        # reporting "no match" for the rest of a large import.
-        for wait in (0, 15, 45):
-            if wait:
-                print(f"    iTunes rate limit — waiting {wait}s...")
-                time.sleep(wait)
-            _itunes_throttle()
-            try:
-                resp = requests.get(
-                    "https://itunes.apple.com/search",
-                    params={"term": term, "media": "music",
-                            "entity": "song", "limit": 10},
-                    headers={"User-Agent": USER_AGENT},
-                    timeout=8,
-                )
-                if resp.status_code in (403, 429, 503):
-                    rate_limited = True
-                    continue
-                rate_limited = False
-                resp.raise_for_status()
-                results = resp.json().get("results", [])
-                break
-            except Exception:
-                break
-        if results is None:
-            if rate_limited:
-                # Still refused after ~1 minute of backing off: stop asking for
-                # the rest of this run instead of stalling on every file.
-                _itunes_state["disabled"] = True
-                print("    iTunes is refusing requests — skipping iTunes for the rest of this run")
-            return []  # don't cache failures — a later call may succeed
-        _itunes_cache_put(cache_key, results)
-        results = _itunes_cache[cache_key]
-        # Sort: standalone singles/EPs before compilations so that when title
-        # scores are equal the original release wins over a festival set or mix.
-        return sorted(results, key=_is_compilation)
-
     def _best_match(results: list, title_q: str, artist_q: str = ""):
+        # Standalone singles/EPs before compilations, so that when title
+        # scores are equal the original release wins over a festival set or mix.
+        results = sorted(results, key=_is_compilation_record)
         parsed_clean = _clean(title_q)
         artist_lower = artist_q.lower()
         best, best_score = None, 0.0
@@ -765,12 +840,12 @@ def itunes_search(artist: str, title: str) -> dict | None:
             ).ratio()
 
             # Guard against same-title tracks by a different artist.
-            # Check if our artist appears inside iTunes artist or vice-versa
+            # Check if our artist appears inside the catalog artist or vice-versa
             # (handles "Entasia" matching "Entasia & SHUFFA" correctly).
             if artist_lower:
-                it_artist = (r.get("artistName") or "").lower()
-                contains = artist_lower in it_artist or it_artist in artist_lower
-                artist_sim = difflib.SequenceMatcher(None, artist_lower, it_artist).ratio()
+                cat_artist = (r.get("artistName") or "").lower()
+                contains = artist_lower in cat_artist or cat_artist in artist_lower
+                artist_sim = difflib.SequenceMatcher(None, artist_lower, cat_artist).ratio()
                 artist_match = 0.9 if contains else artist_sim
                 if artist_match < 0.3:
                     title_score *= 0.4   # heavy penalty — almost certainly wrong artist
@@ -783,32 +858,36 @@ def itunes_search(artist: str, title: str) -> dict | None:
         return best, best_score
 
     def _build_result(best: dict, score: float) -> dict:
-        art_url = best.get("artworkUrl100", "")
-        if art_url:
-            art_url = re.sub(r"\d+x\d+bb", "600x600bb", art_url)
+        rec = dict(best)
+        if details:
+            extra = details(best) or {}
+            for k, v in extra.items():
+                if v and not rec.get(k):
+                    rec[k] = v
+            if extra.get("albumType"):
+                rec["albumType"] = extra["albumType"]
+        compilation = _is_compilation_record(rec)
         # Don't use a compilation/festival/mix-set as the track's album name —
         # art, genre, year, and canonical artist from those results are still fine.
-        album_name = best.get("collectionName", "")
-        if _is_compilation(best):
-            album_name = ""
+        year = (rec.get("releaseDate") or "")[:4]
         return {
-            "art_url": art_url or None,
-            "genre": best.get("primaryGenreName", ""),
-            "album_name": album_name,
-            "album_artist": best.get("artistName", ""),
-            "year": (best.get("releaseDate") or "")[:4],
+            "source": source,
+            "art_url": rec.get("artworkUrl") or None,
+            "genre": rec.get("primaryGenreName", ""),
+            "album_name": "" if compilation else rec.get("collectionName", ""),
+            "album_artist": rec.get("albumArtist") or rec.get("artistName", ""),
+            "year": year if year.isdigit() and year != "0000" else "",
             "canonical_artist": best.get("artistName", ""),
             "canonical_title": best.get("trackName", ""),
             "confidence": score,
-            "is_compilation": _is_compilation(best),
+            "is_compilation": compilation,
         }
 
     # Strip trailing disambiguation suffixes like "(NZ)", "(UK)" from artist
     artist_search = re.sub(r"\s*\([^)]+\)\s*$", "", artist).strip() if artist else ""
 
     # ── Attempt 1: full artist + full title ──────────────────────────────────
-    results = _query_itunes(artist_search, title)
-    best, score = _best_match(results, title, artist_search)
+    best, score = _best_match(query(artist_search, title), title, artist_search)
     if score >= 0.6:
         return _build_result(best, score)
 
@@ -817,33 +896,165 @@ def itunes_search(artist: str, title: str) -> dict | None:
     # "Artist - Album - Title". Retry using only the segment after the last " - ".
     if " - " in title:
         title_last = title.rsplit(" - ", 1)[-1].strip()
-        results2 = _query_itunes(artist_search, title_last)
-        best2, score2 = _best_match(results2, title_last, artist_search)
+        best2, score2 = _best_match(query(artist_search, title_last), title_last, artist_search)
         if score2 >= 0.6:
             return _build_result(best2, score2)
 
     return None
 
 
-# Broad iTunes genre labels that aren't useful for a DJ library — if we get
-# one of these, try Spotify afterwards for a more specific override.
-_ITUNES_BROAD_GENRES = {"dance", "electronic", "music", "pop", "alternative",
-                        "rock", "r&b/soul", "hip-hop/rap", "singer/songwriter"}
+def deezer_search(artist: str, title: str) -> dict | None:
+    """Look a track up on Deezer (no API key needed). See _catalog_lookup."""
+    return _catalog_lookup("Deezer", _deezer_query, artist, title,
+                           details=lambda r: _deezer_album(r.get("albumId")))
 
-# Confidence threshold for trusting iTunes' canonical artist/title over the
+
+def ytmusic_search(artist: str, title: str) -> dict | None:
+    """Look a track up on YouTube Music (no API key needed). See _catalog_lookup."""
+    return _catalog_lookup(
+        "YouTube Music", _ytmusic_query, artist, title,
+        details=lambda r: {} if r.get("releaseDate")
+        else {"releaseDate": _ytmusic_album_year(r.get("albumId"))})
+
+
+def _spotify_query(artist_q: str, title_q: str) -> list:
+    token = spotify_token()
+    if not token:
+        return []  # no keys: Spotify is skipped (and nothing is cached)
+    cache_key = f"spotify:{artist_q} {title_q}".strip().lower()
+    cached = _catalog_cache_get(cache_key)
+    if cached is not None:
+        return cached
+    t = title_q.replace('"', "")
+    a = artist_q.replace('"', "")
+    queries = [f'track:"{t}" artist:"{a}"', f"{a} {t}"] if a else [f'track:"{t}"', t]
+    items, ok = [], False
+    for q in queries:
+        try:
+            resp = api_get("https://api.spotify.com/v1/search",
+                           params={"q": q, "type": "track", "limit": 10},
+                           headers={"Authorization": f"Bearer {spotify_token()}"},
+                           timeout=10)
+            items = resp.json().get("tracks", {}).get("items", []) or []
+            ok = True
+        except RateLimitError as e:
+            print(f"    Spotify rate limited — skipping ({e})")
+            break
+        except Exception as e:
+            print(f"    Spotify search failed: {e}")
+            continue
+        if items:
+            break
+    if not ok:
+        return []  # don't cache failures
+    results = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        album = it.get("album") or {}
+        artists = [x for x in it.get("artists") or [] if isinstance(x, dict)]
+        images = album.get("images") or []
+        results.append({
+            "trackName": it.get("name") or "",
+            "artistName": ", ".join(x.get("name", "") for x in artists if x.get("name")),
+            "artistId": artists[0].get("id") if artists else None,
+            "collectionName": album.get("name") or "",
+            "albumArtist": ", ".join(x.get("name", "") for x in album.get("artists") or []
+                                     if isinstance(x, dict) and x.get("name")),
+            "albumType": "compile" if album.get("album_type") == "compilation" else "",
+            "releaseDate": album.get("release_date") or "",
+            "artworkUrl": images[0].get("url", "") if images else "",
+        })
+    _catalog_cache_put(cache_key, results)
+    return _catalog_cache[cache_key]
+
+
+def _spotify_artist_genre(artist_id) -> str:
+    """Spotify genres are per artist; the first (most specific) one, cached."""
+    if not artist_id or not spotify_token():
+        return ""
+    cache_key = f"spotify:artist:{artist_id}"
+    cached = _catalog_cache_get(cache_key)
+    if cached is not None:
+        return (cached[0].get("primaryGenreName") or "") if cached else ""
+    try:
+        resp = api_get(f"https://api.spotify.com/v1/artists/{artist_id}",
+                       headers={"Authorization": f"Bearer {spotify_token()}"}, timeout=10)
+        genres = resp.json().get("genres") or []
+    except Exception:
+        return ""
+    genre = genres[0].title() if genres else ""
+    _catalog_cache_put(cache_key, [{"primaryGenreName": genre}])
+    return genre
+
+
+def spotify_lookup(artist: str, title: str) -> dict | None:
+    """Look a track up on Spotify (needs keys). See _catalog_lookup."""
+    return _catalog_lookup(
+        "Spotify", _spotify_query, artist, title,
+        details=lambda r: {"primaryGenreName": _spotify_artist_genre(r.get("artistId"))})
+
+
+# The tag sources, in the order they are asked. Each tag comes from the first
+# source that has it; later sources are only asked while tags are missing.
+TAG_SOURCES = (("Deezer", "deezer_search"),
+               ("Spotify", "spotify_lookup"),
+               ("YouTube Music", "ytmusic_search"))
+TAG_FIELDS = ("art_url", "genre", "album_name", "album_artist", "year")
+
+
+def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | None:
+    """Match a track against Deezer → Spotify → YouTube Music.
+
+    Returns the first matching source's result (its canonical artist/title
+    and confidence are used for renaming), with each tag in `want` filled in
+    from the first source that has it. `from` maps each tag to its source.
+    Returns None when no source matches.
+    """
+    merged: dict | None = None
+    for name, fn in TAG_SOURCES:
+        if merged and all(merged.get(f) for f in want):
+            break
+        try:
+            found = globals()[fn](artist, title)
+        except Exception as e:
+            print(f"    {name} lookup failed: {e}")
+            found = None
+        if log:
+            log(name, found)
+        if not found:
+            continue
+        if merged is None:
+            merged = dict(found)
+            merged["from"] = {f: name for f in TAG_FIELDS if found.get(f)}
+            continue
+        for f in want:
+            if not merged.get(f) and found.get(f):
+                merged[f] = found[f]
+                merged["from"][f] = name
+    return merged
+
+
+# Broad catalog genre labels that aren't useful for a DJ library — if we get
+# one of these, try Spotify afterwards for a more specific override.
+_BROAD_GENRES = {"dance", "electronic", "electro", "music", "pop", "alternative",
+                 "rock", "r&b", "r&b/soul", "rap/hip hop", "hip-hop/rap",
+                 "singer/songwriter", "films/games", "world", "various"}
+
+# Confidence threshold for trusting the catalog's canonical artist/title over the
 # filename-parsed values. At/above this, the catalog title fixes casing,
 # punctuation, and garbled scene titles from messy downloads.
-ITUNES_CANONICAL_CONF = 0.8
+CATALOG_CANONICAL_CONF = 0.8
 
-# Minimum similarity between the iTunes title and the filename-parsed title for
+# Minimum similarity between the catalog title and the filename-parsed title for
 # the catalog title to be adopted. High enough to allow casing/punctuation/typo
 # fixes, low enough to reject structural changes (dropped subtitles, wrong
 # matches like 'Calling (Lose My Mind)' → 'Calling').
-ITUNES_TITLE_SIM_MIN = 0.7
+CATALOG_TITLE_SIM_MIN = 0.7
 
 # Mix/version descriptors stripped from an API title so the filename-parsed mix
 # can be re-appended without duplication — this is what preserves Extended /
-# Remix / Radio info even when iTunes lists only the original cut.
+# Remix / Radio info even when the catalog lists only the original cut.
 _VERSION_KEYWORDS = (r"mix|mixed|remix|edit|dub|version|extended|original|radio|"
                      r"club|vip|instrumental|vocal|acapella|rework|bootleg|"
                      r"remaster(?:ed)?")
@@ -851,12 +1062,12 @@ _VERSION_PARENS = re.compile(
     rf"\s*[\(\[][^\)\]]*\b(?:{_VERSION_KEYWORDS})\b[^\)\]]*[\)\]]", re.IGNORECASE)
 _VERSION_DASH = re.compile(
     rf"\s*[-–]\s*[^-–]*\b(?:{_VERSION_KEYWORDS})\b.*$", re.IGNORECASE)
-# Collaboration credits iTunes bakes into titles (e.g. '(feat. X)',
+# Collaboration credits the catalog bakes into titles (e.g. '(feat. X)',
 # '(Avicii vs. Nicky Romero)') — stripped so filenames stay clean.
 _COLLAB_PARENS = re.compile(
     r"\s*[\(\[][^\)\]]*\b(?:feat\.?|ft\.?|featuring|with|vs\.?|versus)\b[^\)\]]*[\)\]]",
     re.IGNORECASE)
-# Artist-credit separators, for detecting when iTunes would drop a collaborator.
+# Artist-credit separators, for detecting when the catalog would drop a collaborator.
 _ARTIST_SEP = re.compile(
     r"\s*(?:&|,|;|/|\+|\bx\b|\bvs\.?\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|"
     r"\bwith\b|\band\b)\s*", re.IGNORECASE)
@@ -899,41 +1110,41 @@ def _drops_artist(parsed: str, canonical: str) -> bool:
     return False
 
 
-def canonical_base_title(parsed_title: str, itunes: dict | None) -> str:
+def canonical_base_title(parsed_title: str, match: dict | None) -> str:
     """Choose the base (mix-less) title to use for a track.
 
-    Adopts iTunes' canonical title only when confident, the match is not a
+    Adopts the catalog's canonical title only when confident, the match is not a
     compilation, and — after stripping version/collab descriptors — it's a
     close variant of the filename-parsed title (so casing/punctuation/typos are
     fixed, but dropped subtitles and wrong matches are rejected). Otherwise
     keeps the filename-parsed title. Never returns an empty string.
     """
-    if not (itunes and itunes.get("confidence", 0) >= ITUNES_CANONICAL_CONF):
+    if not (match and match.get("confidence", 0) >= CATALOG_CANONICAL_CONF):
         return parsed_title
-    if itunes.get("is_compilation"):
+    if match.get("is_compilation"):
         return parsed_title
-    ct = strip_version_info(itunes.get("canonical_title", ""))
+    ct = strip_version_info(match.get("canonical_title", ""))
     if not ct:
         return parsed_title
-    if _title_similarity(ct, parsed_title) < ITUNES_TITLE_SIM_MIN:
+    if _title_similarity(ct, parsed_title) < CATALOG_TITLE_SIM_MIN:
         return parsed_title
     return ct
 
 
-def canonical_artist_name(parsed_artist: str, itunes: dict | None) -> str:
+def canonical_artist_name(parsed_artist: str, match: dict | None) -> str:
     """Choose the artist name to use for a track.
 
-    Adopts iTunes' canonical artist only when confident, not a compilation, and
+    Adopts the catalog's canonical artist only when confident, not a compilation, and
     it doesn't drop a collaborator from the parsed credit. This fixes casing and
     expands credits (e.g. 'Baron Von Trax' → 'Baron Von Trax & Centre Court')
     without losing co-artists or disambiguators. Otherwise keeps the parsed
     artist.
     """
-    if not (itunes and itunes.get("confidence", 0) >= ITUNES_CANONICAL_CONF):
+    if not (match and match.get("confidence", 0) >= CATALOG_CANONICAL_CONF):
         return parsed_artist
-    if itunes.get("is_compilation"):
+    if match.get("is_compilation"):
         return parsed_artist
-    ca = (itunes.get("canonical_artist") or "").strip()
+    ca = (match.get("canonical_artist") or "").strip()
     if not ca or _drops_artist(parsed_artist, ca):
         return parsed_artist
     return ca
@@ -1369,29 +1580,16 @@ def parse_library_filename(filepath: str | Path) -> tuple[str, str, str]:
 
 
 def search_cover_art(artist: str, title: str) -> tuple[bytes | None, str | None]:
-    """Search iTunes → Spotify → Discogs for cover art.
+    """Search Deezer → Spotify → YouTube Music for cover art.
 
     Returns (art_bytes, source_name) or (None, None).
     """
-    itunes = itunes_search(artist, title)
-    if itunes and itunes.get("art_url"):
-        art_data = fetch_art(itunes["art_url"])
-        if art_data:
-            return art_data, "iTunes"
-
-    search_artist = artist  # empty is fine: the searchers fall back to title-only queries
-    spotify = spotify_search(search_artist, title)
-    if spotify and spotify.get("art_url"):
-        art_data = fetch_art(spotify["art_url"])
-        if art_data:
-            return art_data, "Spotify"
-
-    discogs_url = discogs_search_art(search_artist, title)
-    if discogs_url:
-        art_data = fetch_art(discogs_url)
-        if art_data:
-            return art_data, "Discogs"
-
+    for name, fn in TAG_SOURCES:
+        found = globals()[fn](artist, title)
+        if found and found.get("art_url"):
+            art_data = fetch_art(found["art_url"])
+            if art_data:
+                return art_data, name
     return None, None
 
 
@@ -1405,9 +1603,9 @@ class ImportStats:
     skipped_existing: int = 0
     skipped_parse_fail: int = 0
     skipped_other: int = 0
-    cover_itunes: int = 0
+    cover_deezer: int = 0
     cover_spotify: int = 0
-    cover_discogs: int = 0
+    cover_youtube: int = 0
     cover_none: int = 0
     genres: dict = dataclasses.field(default_factory=dict)
     errors: int = 0
@@ -1433,9 +1631,9 @@ def print_import_summary(stats: ImportStats) -> None:
         print(f"  Errors:             {stats.errors}")
 
     print()
-    print(f"  Cover art:  iTunes {stats.cover_itunes}  |  "
+    print(f"  Cover art:  Deezer {stats.cover_deezer}  |  "
           f"Spotify {stats.cover_spotify}  |  "
-          f"Discogs {stats.cover_discogs}  |  None {stats.cover_none}")
+          f"YouTube Music {stats.cover_youtube}  |  None {stats.cover_none}")
 
     if stats.genres:
         top = sorted(stats.genres.items(), key=lambda x: -x[1])[:5]
@@ -1499,7 +1697,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
 
     # Quick check before any online lookups: if the file is already in the
     # library under its parsed name, skip it without spending API calls.
-    # (Names corrected by iTunes are still caught by the check after lookup.)
+    # (Names corrected by the catalog are still caught by the check after lookup.)
     early_dir = (library_dir / filepath.parent.relative_to(source_folder)
                  if source_folder else library_dir)
     early_name = _library_filename(artist, title, mix, ext)
@@ -1514,82 +1712,57 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
                 artist=artist, title=title, mix=mix)
         return None
 
-    # ── 2. iTunes lookup (primary) ──────────────────────────────────────────
+    # ── 2. Tags: Deezer → Spotify → YouTube Music, first source wins ────────
     art_data = None
     genre = UNSORTED_GENRE
     album_name = ""
     album_artist = ""
     year = None
 
-    itunes = itunes_search(artist, title)
-    if itunes:
-        conf = itunes["confidence"]
-        print(f"    iTunes:  {itunes['canonical_artist']} — {itunes['canonical_title']}"
-              f"  {C_DIM}(conf {conf:.0%}){C_RESET}")
+    def _log_source(name, found):
+        if found:
+            print(f"    {name}:  {found['canonical_artist']} — {found['canonical_title']}"
+                  f"  {C_DIM}(conf {found['confidence']:.0%}){C_RESET}")
+        else:
+            print(f"    {name}:  no match")
 
-        # Art — always use if available
-        if itunes.get("art_url"):
-            art_data = fetch_art(itunes["art_url"])
+    match = lookup_tags(artist, title, log=_log_source)
+    if match:
+        src = match["source"]
+        got = match["from"]
+        if match.get("art_url"):
+            art_data = fetch_art(match["art_url"])
             if art_data:
-                print(f"    Cover art: iTunes")
+                print(f"    Cover art: {got['art_url']}")
                 if stats:
-                    stats.cover_itunes += 1
+                    if got["art_url"] == "Deezer":
+                        stats.cover_deezer += 1
+                    elif got["art_url"] == "Spotify":
+                        stats.cover_spotify += 1
+                    else:
+                        stats.cover_youtube += 1
+        album_name = match.get("album_name") or ""
+        album_artist = match.get("album_artist") or ""
+        year = match.get("year") or None
+        if match.get("genre"):
+            genre = match["genre"]
+            print(f"    Genre:   {genre}  {C_DIM}({got['genre']}){C_RESET}")
 
-        # Supplementary tags — available at any confidence ≥ 0.6
-        if itunes.get("album_name"):
-            album_name = itunes["album_name"]
-        if itunes.get("album_artist"):
-            album_artist = itunes["album_artist"]
-        if itunes.get("year"):
-            year = itunes["year"]
-        if itunes.get("genre"):
-            genre = itunes["genre"]
-            print(f"    Genre:   {genre}")
-
-        # Canonical artist — trust iTunes at high confidence (fixes casing,
-        # expands collaboration credits).
-        new_artist = canonical_artist_name(artist, itunes)
+        # Canonical artist — trust the first matching source at high
+        # confidence (fixes casing, expands collaboration credits).
+        new_artist = canonical_artist_name(artist, match)
         if new_artist != artist:
             artist = new_artist
-            print(f"    Artist → {artist}  {C_DIM}(iTunes canonical){C_RESET}")
+            print(f"    Artist → {artist}  {C_DIM}({src} canonical){C_RESET}")
 
-        # Canonical title — trust iTunes' clean catalog title at high confidence
+        # Canonical title — trust the clean catalog title at high confidence
         # for the base name (fixes casing/punctuation/garbled scene titles). The
         # mix is parsed from the filename and re-appended below, so Extended /
         # Remix / Radio info is always preserved.
-        new_title = canonical_base_title(title, itunes)
+        new_title = canonical_base_title(title, match)
         if new_title != title:
-            print(f"    Title → {new_title}  {C_DIM}(iTunes canonical){C_RESET}")
+            print(f"    Title → {new_title}  {C_DIM}({src} canonical){C_RESET}")
             title = new_title
-    else:
-        print(f"    iTunes:  no match")
-
-    # ── 3. Spotify — genre override when iTunes genre is too broad ──────────
-    if genre.lower() in _ITUNES_BROAD_GENRES or not itunes:
-        search_artist = artist  # empty is fine: the searchers fall back to title-only queries
-        spotify = spotify_search(search_artist, title)
-        if spotify:
-            if spotify.get("genre"):
-                genre = spotify["genre"]
-                print(f"    Genre → {genre}  {C_DIM}(Spotify){C_RESET}")
-            # Spotify art fallback when iTunes missed
-            if not art_data and spotify.get("art_url"):
-                art_data = fetch_art(spotify["art_url"])
-                if art_data:
-                    print(f"    Cover art: Spotify")
-                    if stats:
-                        stats.cover_spotify += 1
-
-    # ── 4. Discogs — art-only last resort ───────────────────────────────────
-    if not art_data:
-        search_artist = artist  # empty is fine: the searchers fall back to title-only queries
-        discogs_url = discogs_search_art(search_artist, title)
-        if discogs_url:
-            art_data = fetch_art(discogs_url)
-            if art_data:
-                print(f"    Cover art: Discogs")
-                if stats:
-                    stats.cover_discogs += 1
 
     if not art_data:
         print("    Cover art: none found")
@@ -1657,7 +1830,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
     # ── 7. Write all tags to the copy ───────────────────────────────────────
     # The mix is always parsed from the filename and re-appended, so
     # extended/radio/remix info is preserved even when the base title comes
-    # from iTunes' canonical catalog entry.
+    # from the catalog's canonical entry.
     try:
         mf = mediafile.MediaFile(str(dest_path))
         if artist:
@@ -1747,8 +1920,8 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
             existing=stats.skipped_existing, unparsed=stats.skipped_parse_fail,
             errors=stats.errors, bytes=stats.total_bytes_copied,
             genres=dict(stats.genres), dry_run=dry_run,
-            covers={"itunes": stats.cover_itunes, "spotify": stats.cover_spotify,
-                    "discogs": stats.cover_discogs, "none": stats.cover_none})
+            covers={"deezer": stats.cover_deezer, "spotify": stats.cover_spotify,
+                    "youtube": stats.cover_youtube, "none": stats.cover_none})
     if undo_actions:
         print(f"  {C_DIM}Undo with 'u' in the menu or --undo (removes the imported copies){C_RESET}")
     print(f"Library: {library_dir}")
@@ -1821,11 +1994,11 @@ def fix_covers(library_dir: str | Path, dry_run: bool = False) -> None:
 
 
 def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
-    """Update supplementary tags using iTunes (primary) then Spotify (genre fallback).
+    """Update supplementary tags from Deezer → Spotify → YouTube Music (first source wins).
 
     Updates: album, album artist, year, genre, cover art. Also corrects the
-    artist and title (tags + filename) from iTunes' canonical values when the
-    match is confident (>= ITUNES_CANONICAL_CONF), preserving the filename's
+    artist and title (tags + filename) from the catalog's canonical values when the
+    match is confident (>= CATALOG_CANONICAL_CONF), preserving the filename's
     mix/version. Never touches: duration, BPM, key, track number.
     """
     library_dir = Path(library_dir)
@@ -1866,46 +2039,26 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
             # Accumulate candidate values from each source
             new_album = new_albumartist = new_genre = new_art_url = new_year = None
 
-            # ── iTunes (primary) ────────────────────────────────────────────────
-            itunes = itunes_search(artist, title_clean)
-            if itunes:
-                if itunes.get("album_name"):
-                    new_album = itunes["album_name"]
-                if itunes.get("album_artist"):
-                    new_albumartist = itunes["album_artist"]
-                if itunes.get("year"):
-                    new_year = itunes["year"]
-                if itunes.get("genre"):
-                    new_genre = itunes["genre"]
-                if itunes.get("art_url"):
-                    new_art_url = itunes["art_url"]
+            # ── Deezer → Spotify → YouTube Music: each tag from the first
+            # source that has it ─────────────────────────────────────────────
+            match = lookup_tags(artist, title_clean)
+            if match:
+                new_album = match.get("album_name") or None
+                new_albumartist = match.get("album_artist") or None
+                new_year = match.get("year") or None
+                new_genre = match.get("genre") or None
+                new_art_url = match.get("art_url") or None
+                print(f"    Matched on {match['source']}  "
+                      f"{C_DIM}(conf {match['confidence']:.0%}){C_RESET}")
 
-            # Canonical artist + title — adopt iTunes' clean catalog values at high
-            # confidence. The mix is parsed from the filename and re-appended, so
-            # Extended/Remix info is preserved.
-            new_base_title = canonical_base_title(title_clean, itunes)
-            new_artist = canonical_artist_name(artist, itunes)
+            # Canonical artist + title — adopt the matching source's clean
+            # catalog values at high confidence. The mix is parsed from the
+            # filename and re-appended, so Extended/Remix info is preserved.
+            new_base_title = canonical_base_title(title_clean, match)
+            new_artist = canonical_artist_name(artist, match)
             title_changed = new_base_title != title_clean
             artist_changed = bool(new_artist) and new_artist != artist
             final_artist = new_artist if artist_changed else artist
-
-            # ── Spotify (genre override when iTunes genre too broad) ─────────────
-            if not itunes or not new_genre or new_genre.lower() in _ITUNES_BROAD_GENRES:
-                search_artist = artist  # empty is fine: the searchers fall back to title-only queries
-                spotify = spotify_search(search_artist, title_clean)
-                if spotify:
-                    if spotify.get("genre"):
-                        new_genre = spotify["genre"]
-                    # Spotify art fallback
-                    if not new_art_url and spotify.get("art_url"):
-                        new_art_url = spotify["art_url"]
-                    # Fill remaining fields Spotify has that iTunes didn't
-                    if not new_album and spotify.get("album_name"):
-                        new_album = spotify["album_name"]
-                    if not new_albumartist and spotify.get("album_artist"):
-                        new_albumartist = spotify["album_artist"]
-                    if not new_year and spotify.get("year") and spotify["year"] != "0000":
-                        new_year = spotify["year"]
 
             if not any([new_album, new_albumartist, new_genre, new_art_url, new_year,
                         title_changed, artist_changed]):
@@ -2494,12 +2647,12 @@ GEMINI_GENRE_PROMPT = f"""You are a music genre classifier for an electronic/dan
 Classify each track into exactly ONE genre from this list:
 {", ".join(ELECTRONIC_GENRES)}
 
-Each track has: artist, title, mix, and a "hints" field containing genre data from Spotify and Discogs APIs.
+Each track has: artist, title, mix, and a "hints" field containing genre data from Spotify and Deezer.
 
 IMPORTANT — classification priority:
 1. When hints are provided, use them as your PRIMARY signal. Map the hint genres/styles to the closest match in the list above.
 2. Use your own music knowledge only to break ties or when hints are empty.
-3. Hints like "Tribal, Techno" from Discogs are very reliable — trust them.
+3. Spotify hints are artist-level and specific — trust them. Deezer hints are broad (e.g. "Dance") — use them to narrow the family.
 
 Rules:
 - Pick exactly ONE genre from the list for each track
@@ -2508,7 +2661,7 @@ Rules:
 - Return ONLY a JSON array in input order
 
 Example:
-Input: [{{"artist": "Fisher", "title": "Losing It", "mix": "", "hints": "spotify: Tech House"}}, {{"artist": "Leod", "title": "Vortex", "mix": "", "hints": "discogs: Techno, Tribal"}}]
+Input: [{{"artist": "Fisher", "title": "Losing It", "mix": "", "hints": "spotify: Tech House"}}, {{"artist": "Leod", "title": "Vortex", "mix": "", "hints": "deezer: Techno"}}]
 Output: [{{"genre": "Tech House"}}, {{"genre": "Techno"}}]
 
 Classify these tracks:
@@ -2520,7 +2673,7 @@ def gemini_classify_genres(tracks: list[tuple[str, str, str]],
     """Classify tracks into electronic music genres using Gemini AI.
 
     Takes a list of (artist, title, mix) tuples and optional genre hints
-    from Spotify/Discogs APIs. Returns a list of genre strings (same length
+    from Spotify and Deezer. Returns a list of genre strings (same length
     as input). Tracks whose batch failed get None, so callers can leave
     their existing genre alone instead of overwriting it with "Other".
     """
@@ -2612,9 +2765,9 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
         tracks.append((artist, title, mix))
 
     total = len(files)
-    print(f"\n  AI Genre Tagging (Gemini + Spotify/Discogs)")
+    print(f"\n  AI Genre Tagging (Gemini + Spotify/Deezer)")
 
-    # Enrich tracks with genre hints from Spotify and Discogs
+    # Enrich tracks with genre hints from Spotify and Deezer
     print(f"  Collecting genre data from APIs for {total} tracks...\n")
     hints: list[str] = []
     spotify_genre_cache: dict[str, str | None] = {}  # artist name → genre
@@ -2639,11 +2792,11 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
         if sp_genre:
             hint_parts.append(f"spotify: {sp_genre}")
 
-        # Discogs fallback — only when Spotify has no genre
+        # Deezer — album genre, a broader signal; asked only when Spotify has none
         if not sp_genre:
-            dc_genre = discogs_search_genre(artist, title)
-            if dc_genre:
-                hint_parts.append(f"discogs: {dc_genre}")
+            dz = deezer_search(artist, title)
+            if dz and dz.get("genre"):
+                hint_parts.append(f"deezer: {dz['genre']}")
 
         hints.append(" | ".join(hint_parts))
         enrich_progress.update(i)
@@ -4329,13 +4482,12 @@ def _write_env_file(env: dict[str, str]) -> None:
             pass
 
 
-_API_KEY_NAMES = ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET",
-                  "DISCOGS_USER_TOKEN", "GEMINI_API_KEY")
+_API_KEY_NAMES = ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "GEMINI_API_KEY")
 
 
 def _set_runtime_key(env_key: str, value: str) -> None:
     """Update the in-memory copy of an API key (and os.environ)."""
-    global SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, DISCOGS_USER_TOKEN, GEMINI_API_KEY
+    global SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, GEMINI_API_KEY
     global _spotify_token
     if value:
         os.environ[env_key] = value
@@ -4345,8 +4497,6 @@ def _set_runtime_key(env_key: str, value: str) -> None:
         SPOTIFY_CLIENT_ID = value
     elif env_key == "SPOTIFY_CLIENT_SECRET":
         SPOTIFY_CLIENT_SECRET = value
-    elif env_key == "DISCOGS_USER_TOKEN":
-        DISCOGS_USER_TOKEN = value
     elif env_key == "GEMINI_API_KEY":
         GEMINI_API_KEY = value
     if env_key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET"):
@@ -4389,11 +4539,10 @@ def settings_menu(library_dir: Path) -> Path:
         print(f"  {C_GREEN}1{C_RESET}  Library path     {C_DIM}{library_dir}{C_RESET}")
         print(f"  {C_GREEN}2{C_RESET}  Spotify ID       {C_DIM}{_mask_key(SPOTIFY_CLIENT_ID)}{C_RESET}")
         print(f"  {C_GREEN}3{C_RESET}  Spotify Secret   {C_DIM}{_mask_key(SPOTIFY_CLIENT_SECRET)}{C_RESET}")
-        print(f"  {C_GREEN}4{C_RESET}  Discogs Token    {C_DIM}{_mask_key(DISCOGS_USER_TOKEN)}{C_RESET}")
-        print(f"  {C_GREEN}5{C_RESET}  Gemini API Key   {C_DIM}{_mask_key(GEMINI_API_KEY)}{C_RESET}")
+        print(f"  {C_GREEN}4{C_RESET}  Gemini API Key   {C_DIM}{_mask_key(GEMINI_API_KEY)}{C_RESET}")
         print(f"  {C_DIM}{'─' * 40}{C_RESET}")
-        print(f"  {C_GREEN}6{C_RESET}  Preview progress bar")
-        print(f"  {C_GREEN}7{C_RESET}  Open config folder  {C_DIM}{CONFIG_DIR}{C_RESET}")
+        print(f"  {C_GREEN}5{C_RESET}  Preview progress bar")
+        print(f"  {C_GREEN}6{C_RESET}  Open config folder  {C_DIM}{CONFIG_DIR}{C_RESET}")
         print(f"  {C_DIM}b{C_RESET}  Back")
         print()
 
@@ -4417,17 +4566,15 @@ def settings_menu(library_dir: Path) -> Path:
         elif choice == "3":
             _update_api_key("SPOTIFY_CLIENT_SECRET", "Client Secret")
         elif choice == "4":
-            _update_api_key("DISCOGS_USER_TOKEN", "Discogs Token")
-        elif choice == "5":
             _update_api_key("GEMINI_API_KEY", "Gemini Key")
-        elif choice == "6":
+        elif choice == "5":
             print()
             _preview_progress()
-        elif choice == "7":
+        elif choice == "6":
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
             open_folder(CONFIG_DIR)
         else:
-            print(f"  {C_DIM}Choose 1-7 or b{C_RESET}")
+            print(f"  {C_DIM}Choose 1-6 or b{C_RESET}")
 
     return library_dir
 
@@ -4440,7 +4587,7 @@ def show_menu():
     print()
     print(f"  {C_DIM}Library{C_RESET}")
     print(f"  {C_GREEN}3{C_RESET}  Fix missing covers")
-    print(f"  {C_GREEN}4{C_RESET}  Fix tags (iTunes + Spotify)")
+    print(f"  {C_GREEN}4{C_RESET}  Fix tags (Deezer, Spotify, YouTube Music)")
     print(f"  {C_GREEN}5{C_RESET}  Remove duplicates")
     print(f"  {C_GREEN}6{C_RESET}  Convert FLACs to MP3")
     print(f"  {C_GREEN}7{C_RESET}  Batch rename files {C_MAGENTA}(Gemini){C_RESET}")
@@ -4632,8 +4779,8 @@ def interactive_menu():
 def _check_api_keys() -> None:
     """Explain which optional lookups are unavailable because keys are missing."""
     if not SPOTIFY_CLIENT_ID or not SPOTIFY_CLIENT_SECRET:
-        print(f"  {C_DIM}Note: Spotify keys not set — iTunes still provides art and tags; "
-              f"Spotify's more specific genres will be skipped.{C_RESET}")
+        print(f"  {C_DIM}Note: Spotify keys not set — Deezer and YouTube Music still provide "
+              f"art and tags; Spotify will be skipped.{C_RESET}")
         print(f"  {C_DIM}      Add them in Settings (s) or {CONFIG_DIR / '.env'}{C_RESET}")
         print()
 
@@ -4652,26 +4799,20 @@ def _first_run_setup() -> None:
     print(f"     {C_GREEN}✓ {library_path}{C_RESET}\n")
 
     # 2. Spotify
-    print(f"  {C_BOLD}2. Spotify API keys{C_RESET} (optional — more specific genres, fallback art)")
+    print(f"  {C_BOLD}2. Spotify API keys{C_RESET} (optional — second tag source after Deezer)")
     print(f"     {C_DIM}Get yours at: https://developer.spotify.com/dashboard{C_RESET}")
     sp_id = _prompt(f"     {C_CYAN}Client ID (enter to skip): {C_RESET}").strip()
     sp_secret = ""
     if sp_id:
         sp_secret = _prompt(f"     {C_CYAN}Client Secret: {C_RESET}").strip()
 
-    # 3. Discogs
-    print(f"\n  {C_BOLD}3. Discogs token{C_RESET} (optional, fallback cover art)")
-    print(f"     {C_DIM}Get yours at: https://www.discogs.com/settings/developers{C_RESET}")
-    discogs = _prompt(f"     {C_CYAN}Token (enter to skip): {C_RESET}").strip()
-
-    # 4. Gemini
-    print(f"\n  {C_BOLD}4. Gemini API key{C_RESET} (optional, AI filename fixing + genre tagging)")
+    # 3. Gemini
+    print(f"\n  {C_BOLD}3. Gemini API key{C_RESET} (optional, AI filename fixing + genre tagging)")
     print(f"     {C_DIM}Get yours at: https://aistudio.google.com/apikey{C_RESET}")
     gemini = _prompt(f"     {C_CYAN}Key (enter to skip): {C_RESET}").strip()
 
     updates = {k: v for k, v in (("SPOTIFY_CLIENT_ID", sp_id),
                                  ("SPOTIFY_CLIENT_SECRET", sp_secret),
-                                 ("DISCOGS_USER_TOKEN", discogs),
                                  ("GEMINI_API_KEY", gemini)) if v}
     if updates:
         _save_api_keys(updates)
@@ -4708,7 +4849,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fix-covers", action="store_true",
                         help="Re-scan library for files missing covers and try to fetch them")
     parser.add_argument("--fix-tags", action="store_true",
-                        help="Update album/year/genre/art from iTunes + Spotify; on a confident "
+                        help="Update album/year/genre/art from Deezer → Spotify → YouTube Music; on a confident "
                              "match also corrects artist/title (tags and filename)")
     parser.add_argument("--remove-dupes", action="store_true",
                         help="Find and remove duplicate tracks, keeping highest quality format")

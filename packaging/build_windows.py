@@ -105,6 +105,7 @@ def build() -> None:
         "--specpath", str(BUILD),
         # mediafile loads format handlers from mutagen dynamically
         "--collect-submodules", "mutagen",
+        "--collect-all", "ytmusicapi",   # YouTube Music lookups (incl. locale data)
         "--hidden-import", "numpy",          # optional dep: fake-bitrate detection
         "--hidden-import", "tkinter.filedialog",
         "--exclude-module", "matplotlib",
@@ -142,6 +143,7 @@ def build_engine() -> Path:
         "--workpath", str(BUILD / "pyinstaller-engine"),
         "--specpath", str(BUILD),
         "--collect-submodules", "mutagen",
+        "--collect-all", "ytmusicapi",   # YouTube Music lookups (incl. locale data)
         "--hidden-import", "numpy",
         "--exclude-module", "tkinter",
         "--exclude-module", "matplotlib",

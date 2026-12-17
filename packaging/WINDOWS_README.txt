@@ -26,9 +26,10 @@ NOTHING IS DELETED OUTRIGHT
   or t to empty the trash and free the space for good.
 
 OPTIONAL: API KEYS
-  iTunes needs no key and is used by default. Spotify (more specific genres),
-  Discogs (fallback cover art) and Gemini (AI filename parsing, genre tagging)
-  are optional — add them in Settings (s) inside the app.
+  Tags and artwork come from Deezer, then Spotify, then YouTube Music: each
+  tag is taken from the first of them that has it. Deezer and YouTube Music
+  need no key. Spotify and Gemini (AI filename parsing, genre tagging) are
+  optional — add their keys in Settings (s) inside the app.
 
   Keys and settings are stored in %APPDATA%\CrateMate\. For a portable setup
   you can instead put a .env file (see .env.example) next to CrateMate.exe.
