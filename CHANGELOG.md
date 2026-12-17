@@ -2,9 +2,19 @@
 
 ## v1.5.0 — Windows app
 
-First release with a standalone **Windows app**: download the zip, unzip, double-click `CrateMate.exe`. No Python needed. FFmpeg is optional: `winget install Gyan.FFmpeg`, or put `ffmpeg.exe` and `ffprobe.exe` next to `CrateMate.exe`.
+First release with a standalone **Windows app**: download the zip, unzip, double-click `CrateMate.exe`. No Python needed.
+
+There are two downloads:
+- **`…-windows-x64-with-ffmpeg.zip`** (recommended) includes an LGPL FFmpeg build, so FLAC → MP3 conversion and fake-bitrate detection work straight away.
+- **`…-windows-x64.zip`** is smaller. Install FFmpeg yourself if you need those features (`winget install Gyan.FFmpeg`).
 
 This release also fixes problems found in a full review of every feature. Several of them could delete or overwrite files.
+
+### Nothing is deleted outright any more
+- **New trash.** Duplicates, cleaned-up source files and converted FLACs are moved to a hidden `.cratemate-trash` folder on the same drive instead of being deleted. Undo puts them back. **`t` Empty trash** (or `--empty-trash`) frees the space when you're sure.
+- **Undo history.** The last 20 operations can be undone one step at a time (press `u` again to go further back). Before, only the most recent operation could be undone.
+- **Everything is undoable:** import, Fix tags (tags *and* filenames), Remove duplicates, Clean up source folder, FLAC conversion, Batch rename and AI genre tagging.
+- Emptying the trash also removes the undo steps that needed those files, so undo can never half-reverse an operation.
 
 ### Data-safety fixes
 - **Clean up source folder could delete your library.** If the library was inside the source folder (for example, source `~/Music` with library `~/Music/DJ_Library`), each library file matched itself and was offered for deletion. Library files are now never considered.
@@ -35,6 +45,10 @@ This release also fixes problems found in a full review of every feature. Severa
 - A crash shows the error and waits for Enter, so the window doesn't close straight away. Ctrl+C cancels the current operation and returns to the menu.
 
 ### Other fixes and improvements
+- **Faster re-imports.** Files already in the library are skipped *before* any online lookups.
+- **iTunes results are cached on disk for 60 days**, so Fix tags, Fix covers and repeat imports don't use up Apple's ~20 lookups per minute again.
+- **Clear Gemini errors.** A wrong model name or API key now gives one plain explanation with what to change, instead of repeating the same error for every batch.
+- **Long Windows paths.** Very long names are shortened to stay under Windows' 260-character path limit. The `.exe` also supports long paths when they're enabled in Windows.
 - **iTunes rate limiting:** large imports used to report "no match" silently after about 20 lookups. CrateMate now backs off and retries. It stops asking iTunes for the rest of the run if requests keep being refused, and caches repeated lookups.
 - **Gemini API key no longer leaks into error messages.** It's now sent in a header instead of the URL. Set `GEMINI_MODEL` to choose the model.
 - Spotify and Discogs were searched with the track title as the artist when the artist was unknown. Fixed.
@@ -54,4 +68,6 @@ This release also fixes problems found in a full review of every feature. Severa
   - running two operations at once is now an error
   - options used without the operation they need (`--organize` without `--ai-genres`, for example) now give an error instead of being ignored
 - The "Spotify keys missing" warning is accurate again: iTunes still provides artwork and tags without them.
-- New offline test suite, run on Windows and Linux in CI.
+- New offline test suite, run on Windows and Linux in CI. Each build also runs an end-to-end test of the real `.exe` on Windows: import, duplicates, trash, undo and FLAC → MP3 with the bundled FFmpeg.
+- Optional code signing for the `.exe` (add the certificate as repository secrets; see the README).
+- Project links now point to this repository.

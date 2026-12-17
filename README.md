@@ -4,7 +4,7 @@
   <img src="logo.png" alt="CrateMate" width="500">
 </p>
 
-[![PyPI version](https://img.shields.io/pypi/v/cratemate)](https://pypi.org/project/cratemate/)
+[![Windows app](https://github.com/deejaykyle/crate-master/actions/workflows/release-windows.yml/badge.svg)](https://github.com/deejaykyle/crate-master/actions/workflows/release-windows.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB.svg)](https://python.org)
 
@@ -22,31 +22,36 @@ CrateMate takes a messy downloads folder and turns it into a clean, tagged, cove
 
 ### Windows app (no Python needed)
 
-1. Download `CrateMate-<version>-windows-x64.zip` from the [latest release](https://github.com/deejaykyle/crate-master/releases/latest).
+1. From the [latest release](https://github.com/deejaykyle/crate-master/releases/latest), download one of:
+   - `CrateMate-<version>-windows-x64-with-ffmpeg.zip` — **recommended**, everything included (bundles an LGPL FFmpeg build for FLAC→MP3 conversion and fake-bitrate detection)
+   - `CrateMate-<version>-windows-x64.zip` — smaller; install FFmpeg yourself if you need those features (`winget install Gyan.FFmpeg`)
 2. Unzip it anywhere and double-click **CrateMate.exe**. The setup wizard runs on first launch.
-3. Optional: `winget install Gyan.FFmpeg` (or drop `ffmpeg.exe` + `ffprobe.exe` next to `CrateMate.exe`) for FLAC→MP3 conversion and fake-bitrate detection.
 
-The .exe isn't code-signed, so SmartScreen may show "Windows protected your PC" the first time — click **More info → Run anyway**. Each release includes `SHA256SUMS.txt` to verify the download.
+Unless the release was code-signed (see [Building the Windows app yourself](#building-the-windows-app-yourself)), SmartScreen may show "Windows protected your PC" the first time — click **More info → Run anyway**. Each release includes `SHA256SUMS.txt` to verify the download.
+
+Very long folder + file names: CrateMate shortens names to stay under Windows' 260-character path limit. To lift the limit entirely, enable *long paths* in Windows (Settings → System → For developers → "Enable long paths", or the `LongPathsEnabled` registry value) — the .exe supports them.
 
 ### Python package
 
 **Requirements:** Python 3.10+ and optionally [FFmpeg](https://ffmpeg.org/) (for FLAC conversion and bitrate analysis).
 
 ```bash
-pip install cratemate
+pip install "git+https://github.com/deejaykyle/crate-master.git"
 cratemate              # opens interactive menu with first-run setup wizard
 ```
 
-Or install from source:
+Or from a clone:
 
 ```bash
-git clone https://github.com/zarrebarre/CrateMate.git
-cd CrateMate
+git clone https://github.com/deejaykyle/crate-master.git
+cd crate-master
 pip install .
 cratemate
 ```
 
-On first run, a setup wizard walks you through configuring your library path and API keys. Everything is stored in `~/.config/cratemate/`.
+(The `cratemate` package on PyPI is published separately and may not include the changes in this repository.)
+
+On first run, a setup wizard walks you through configuring your library path and API keys. Everything is stored in the config folder (see [Configuration](#configuration)).
 
 ## What it does
 
@@ -63,7 +68,7 @@ For each music file in a source folder:
 9. **Writes clean tags** (artist, title, genre, album, year) and embeds high-quality cover art
 10. **Shows import statistics** - files processed, art sources, genre breakdown, total size, duration
 
-Imports are undoable (`u` in the menu / `--undo` removes the copies). Files already inside the library and macOS `._` junk files are skipped automatically.
+Imports are undoable (`u` in the menu / `--undo` removes the copies). Files already in the library are detected before any online lookups, and files inside the library folder and macOS `._` junk files are skipped automatically. iTunes results are cached on disk (`itunes_cache.json`, 60 days), so re-runs and later *Fix tags* / *Fix covers* passes don't spend the ~20 lookups/minute Apple allows again.
 
 ## Features
 
@@ -79,13 +84,13 @@ Re-scans the library and fetches album art for any files missing cover images. U
 Updates album, year, genre, and cover art for existing library files using iTunes (primary, no API key required) then Spotify (genre fallback when iTunes returns a broad label). On a confident iTunes match it also corrects the **artist and title** (tags *and* filename) — fixing casing, punctuation, and garbled names, and expanding collaboration credits — while preserving the filename's mix/version. Never changes duration. File renames are undoable.
 
 ### Remove duplicates
-Finds duplicate tracks using a two-pass matcher: an exact canonical-key pass (strips generic version labels like Original/Extended/Radio/Club and feat. credits, normalizes collaboration separators) followed by a fuzzy pass (≥92% similarity) to catch typos and subtle variations. **Named remixes, VIPs, dubs, acapellas and instrumentals are treated as different tracks**, and titles that differ only by a number ("Part 1" / "Part 2") are never fuzzy-matched. Shows every group first, then asks you to type `YES` before deleting. Keeps the highest-quality version (FLAC > AIFF/WAV > M4A > MP3 > OGG, then largest file). Empty folders left behind after deletion are automatically removed.
+Finds duplicate tracks using a two-pass matcher: an exact canonical-key pass (strips generic version labels like Original/Extended/Radio/Club and feat. credits, normalizes collaboration separators) followed by a fuzzy pass (≥92% similarity) to catch typos and subtle variations. **Named remixes, VIPs, dubs, acapellas and instrumentals are treated as different tracks**, and titles that differ only by a number ("Part 1" / "Part 2") are never fuzzy-matched. Shows every group first, then asks you to type `YES`. Removed duplicates go to the [CrateMate trash](#trash), so they can be restored with undo. Keeps the highest-quality version (FLAC > AIFF/WAV > M4A > MP3 > OGG, then largest file). Empty folders left behind after deletion are automatically removed.
 
 ### Clean up source folder
-Finds files in a source folder that already have a matching copy (same artist, title **and** version) in the library and offers to delete them. Requires explicit typed confirmation. Files inside the library itself are never considered, even if the library lives inside the source folder.
+Finds files in a source folder that already have a matching copy (same artist, title **and** version) in the library and offers to delete them. Requires explicit typed confirmation, and removed files go to a `.cratemate-trash` folder inside the source folder (undoable). Files inside the library itself are never considered, even if the library lives inside the source folder.
 
 ### FLAC to MP3 conversion
-Convert FLAC files to 320kbps CBR MP3 using FFmpeg. Available during import (`--mp3` flag) or as a batch operation on existing library files (`--convert-flac`, add `--keep-flac` to keep the originals). Preserves all tags and cover art.
+Convert FLAC files to 320kbps CBR MP3 using FFmpeg. Available during import (`--mp3` flag) or as a batch operation on existing library files (`--convert-flac`, add `--keep-flac` to keep the originals). Preserves all tags and cover art. Replaced FLACs go to the trash, so the whole conversion can be undone.
 
 ### Batch rename (Gemini AI)
 Re-parses existing library filenames using Gemini AI and renames files with cleaner names. Updates artist/title tags to match. Undoable.
@@ -97,7 +102,10 @@ Classifies tracks into ~30 curated electronic music genres using Gemini. Optiona
 Spectral analysis to identify files that claim to be high-quality but were transcoded from lower bitrate sources. Uses FFT-based frequency cutoff detection with confidence scoring. Requires FFmpeg and numpy.
 
 ### Undo
-Reverses the last undoable operation (import, batch rename, fix-tags renames, genre organize). Never overwrites a file that has since reappeared at the original location. Undo log stored in the config folder (`undo_log.json`).
+Every operation that changes files can be undone: import, fix tags (tags **and** filenames), remove duplicates, clean up source folder, FLAC conversion, batch rename and AI genre tagging/organizing. Undo keeps a history of the last 20 operations — press `u` (or run `--undo`) repeatedly to step further back; each step shows what it will reverse and asks for `YES`. Undo never overwrites a file that has since reappeared at the original location. History is stored in the config folder (`undo_log.json`).
+
+### Trash
+CrateMate never deletes your music outright. Duplicates, cleaned-up source files and converted FLACs are moved to a hidden `.cratemate-trash` folder on the same drive (instant, no copying), where undo can restore them. They don't count as library tracks. When you're happy, **`t` Empty trash** (or `--empty-trash`) frees the space for good — undo steps that relied on those files are removed from the history at the same time.
 
 ### Live progress
 Long-running operations show a single-line progress indicator with counter, ETA, and a static waveform — `♪ Analyzing  47/200 · ~12s left  ▁▂▃▄▅▆▇  ♪`. The bar overwrites itself in place and steps out of the way before per-file output and confirmation prompts, so output and YES/N input are always cleanly visible.
@@ -120,7 +128,7 @@ Long-running operations show a single-line progress indicator with counter, ETA,
   8  AI genre tagging (Gemini)
   9  Detect fake bitrates (experimental)
 
-  o  Open library   u  Undo last   s  Settings   q  Quit
+  o  Open library   u  Undo last   t  Empty trash   s  Settings   q  Quit
 ```
 
 ## CLI reference
@@ -150,8 +158,9 @@ cratemate --ai-genres --organize               # tag + move to genre folders
 cratemate --detect-fakes                       # scan lossy files for fake bitrates
 cratemate --detect-fakes --lossless            # also scan FLAC/WAV/AIFF
 
-# Undo
-cratemate --undo                               # reverse last operation
+# Undo & trash
+cratemate --undo                               # reverse the most recent operation (repeat to go back further)
+cratemate --empty-trash                        # permanently delete trashed duplicates / sources / FLACs
 
 # All operations support --dry-run for preview.
 # Add --yes to skip the typed YES confirmations (for scripts / scheduled tasks).
@@ -235,7 +244,11 @@ pip install -r requirements.txt numpy pyinstaller
 python packaging/build_windows.py      # → dist\CrateMate.exe and a release zip
 ```
 
-Releases are built automatically: pushing a tag like `v1.5.0` (matching `VERSION` in `cratemate.py`) runs the tests, builds the .exe on a Windows runner, smoke-tests it, and publishes a GitHub release.
+Add `--ffmpeg-dir <unzipped LGPL FFmpeg build>` to the `package` step to also produce the `-with-ffmpeg` zip.
+
+Releases are built automatically: pushing a tag like `v1.5.0` (matching `VERSION` in `cratemate.py`) runs the tests, builds the .exe on a Windows runner, bundles a verified LGPL FFmpeg build, runs end-to-end tests of the real .exe (import, duplicates, trash, undo, FLAC→MP3), and publishes a GitHub release. Every branch push runs the same build and uploads the zips as a workflow artifact.
+
+**Code signing (optional):** add repository secrets `WINDOWS_CERT_PFX_BASE64` (your code-signing certificate's `.pfx`, base64-encoded) and `WINDOWS_CERT_PASSWORD`; the workflow then signs `CrateMate.exe` before packaging, which removes the SmartScreen warning (immediately with an EV certificate, or once a standard certificate builds reputation).
 
 ## License
 

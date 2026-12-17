@@ -536,6 +536,76 @@ USER_AGENT = "CrateMate/1.5 (+https://github.com/deejaykyle/crate-master)"
 ITUNES_MIN_DELAY = 0.35  # seconds between iTunes calls (smooths bursts)
 _itunes_cache: dict[str, list] = {}
 _itunes_state = {"disabled": False}
+
+# Results are also kept on disk between runs, so "Fix tags" / "Fix covers" /
+# re-imports don't spend the ~20 lookups/minute again on tracks seen before.
+ITUNES_CACHE_TTL = 60 * 86400          # matches: 60 days
+ITUNES_CACHE_EMPTY_TTL = 7 * 86400     # "no match": retry after a week
+ITUNES_CACHE_MAX = 5000                # entries kept (newest win)
+_ITUNES_KEEP_FIELDS = ("trackName", "artistName", "collectionName",
+                       "primaryGenreName", "releaseDate", "artworkUrl100")
+_itunes_disk = {"loaded": False, "dirty": False, "data": {}}
+
+
+def _itunes_cache_file() -> Path:
+    return CONFIG_DIR / "itunes_cache.json"
+
+
+def _itunes_disk_load() -> dict:
+    if not _itunes_disk["loaded"]:
+        _itunes_disk["loaded"] = True
+        try:
+            data = json.loads(_itunes_cache_file().read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                _itunes_disk["data"] = data
+        except (OSError, ValueError):
+            pass
+    return _itunes_disk["data"]
+
+
+def _itunes_cache_get(key: str) -> list | None:
+    if key in _itunes_cache:
+        return _itunes_cache[key]
+    entry = _itunes_disk_load().get(key)
+    if not isinstance(entry, dict):
+        return None
+    results = entry.get("r")
+    ttl = ITUNES_CACHE_TTL if results else ITUNES_CACHE_EMPTY_TTL
+    if not isinstance(results, list) or time.time() - entry.get("t", 0) > ttl:
+        return None
+    _itunes_cache[key] = results
+    return results
+
+
+def _itunes_cache_put(key: str, results: list) -> None:
+    trimmed = [{k: r.get(k) for k in _ITUNES_KEEP_FIELDS if r.get(k) is not None}
+               for r in results if isinstance(r, dict)]
+    _itunes_cache[key] = trimmed
+    data = _itunes_disk_load()
+    data[key] = {"t": int(time.time()), "r": trimmed}
+    if not _itunes_disk["dirty"]:
+        _itunes_disk["dirty"] = True
+        import atexit
+        atexit.register(save_itunes_cache)
+
+
+def save_itunes_cache() -> None:
+    """Write the iTunes lookup cache to disk (called automatically at exit)."""
+    if not _itunes_disk["dirty"]:
+        return
+    data = _itunes_disk["data"]
+    if len(data) > ITUNES_CACHE_MAX:
+        newest = sorted(data.items(), key=lambda kv: kv[1].get("t", 0))[-ITUNES_CACHE_MAX:]
+        data = dict(newest)
+        _itunes_disk["data"] = data
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = _itunes_cache_file().with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, _itunes_cache_file())
+        _itunes_disk["dirty"] = False
+    except OSError:
+        pass
 _last_itunes_call = 0.0
 
 
@@ -579,8 +649,9 @@ def itunes_search(artist: str, title: str) -> dict | None:
     def _query_itunes(artist_q: str, title_q: str):
         term = f"{artist_q} {title_q}".strip()
         cache_key = term.lower()
-        if cache_key in _itunes_cache:
-            return _itunes_cache[cache_key]
+        cached = _itunes_cache_get(cache_key)
+        if cached is not None:
+            return sorted(cached, key=_is_compilation)
         if _itunes_state["disabled"]:
             return []
         results = None
@@ -617,7 +688,8 @@ def itunes_search(artist: str, title: str) -> dict | None:
                 _itunes_state["disabled"] = True
                 print("    iTunes is refusing requests — skipping iTunes for the rest of this run")
             return []  # don't cache failures — a later call may succeed
-        _itunes_cache[cache_key] = results
+        _itunes_cache_put(cache_key, results)
+        results = _itunes_cache[cache_key]
         # Sort: standalone singles/EPs before compilations so that when title
         # scores are equal the original release wins over a festival set or mix.
         return sorted(results, key=_is_compilation)
@@ -852,6 +924,29 @@ Parse these filenames:
 """
 
 
+def _report_gemini_error(e: requests.exceptions.HTTPError) -> bool:
+    """Explain a Gemini API error in plain terms. Returns True when retrying
+    further batches is pointless (bad model name, key, or permissions)."""
+    resp = getattr(e, "response", None)
+    status = resp.status_code if resp is not None else 0
+    detail = ""
+    if resp is not None:
+        try:
+            detail = resp.json().get("error", {}).get("message", "")
+        except Exception:
+            pass
+    print(f"    {C_RED}Gemini API error {status}{C_RESET}" + (f": {detail}" if detail else ""))
+    if status == 404:
+        print(f"    {C_YELLOW}The model '{GEMINI_MODEL}' wasn't found. Set GEMINI_MODEL in "
+              f"{CONFIG_DIR / '.env'} to a current model (see "
+              f"https://ai.google.dev/gemini-api/docs/models){C_RESET}")
+        return True
+    if status in (400, 401, 403) and ("key" in detail.lower() or status != 400):
+        print(f"    {C_YELLOW}Check your Gemini API key in Settings (s).{C_RESET}")
+        return True
+    return False
+
+
 def gemini_fix_names(filenames):
     """Send a batch of filenames to Gemini for AI-powered name parsing.
     Returns a dict mapping filename -> (artist, title, mix) for successful parses."""
@@ -906,12 +1001,8 @@ def gemini_fix_names(filenames):
                         results[str(filepath)] = (artist, title, mix)
 
         except requests.exceptions.HTTPError as e:
-            print(f"    Gemini API error: {e}")
-            if hasattr(e, 'response') and e.response is not None:
-                try:
-                    print(f"    {e.response.json().get('error', {}).get('message', '')}")
-                except Exception:
-                    pass
+            if _report_gemini_error(e):
+                break  # same error for every batch — don't repeat it
         except (json.JSONDecodeError, KeyError, IndexError) as e:
             print(f"    Gemini response parsing error: {e}")
         except Exception as e:
@@ -1116,8 +1207,39 @@ def find_audio_files(directory: str | Path) -> list[Path]:
         f for f in Path(directory).rglob("*")
         if f.suffix.lower() in AUDIO_EXTENSIONS
         and not _is_junk_file(f)
+        and TRASH_DIRNAME not in f.parts
         and f.is_file()
     )
+
+
+# Windows' classic limit is 260 characters for a full path. The .exe is
+# long-path aware, but that only helps when the LongPathsEnabled setting is on,
+# so names are shortened to keep full paths under this length.
+WINDOWS_PATH_BUDGET = 240
+
+
+def _library_filename(artist: str, title: str, mix: str, ext: str,
+                      dest_dir: Path | None = None) -> str:
+    """Build 'Artist - Title (Mix).ext', shortening the title (then the mix)
+    when the full path would exceed Windows' path-length limit."""
+    safe_artist = safe_filename(artist) if artist else "Unknown Artist"
+    safe_title = safe_filename(title) or "Untitled"
+    safe_mix = safe_filename(mix) if mix else ""
+
+    def build(t: str, m: str) -> str:
+        return f"{safe_artist} - {t}" + (f" ({m})" if m else "") + ext
+
+    name = build(safe_title, safe_mix)
+    if IS_WINDOWS and dest_dir is not None:
+        over = len(str(Path(dest_dir).resolve() / name)) - WINDOWS_PATH_BUDGET
+        if over > 0:
+            cut = min(over, max(0, len(safe_title) - 20))
+            safe_title = safe_title[:len(safe_title) - cut].rstrip(" .")
+            over -= cut
+            if over > 0 and safe_mix:
+                safe_mix = safe_mix[:max(0, len(safe_mix) - over)].rstrip(" .")
+            name = build(safe_title, safe_mix)
+    return name
 
 
 def _is_within(path: Path, parent: Path) -> bool:
@@ -1313,6 +1435,21 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
             stats.skipped_parse_fail += 1
         return None
 
+    # Quick check before any online lookups: if the file is already in the
+    # library under its parsed name, skip it without spending API calls.
+    # (Names corrected by iTunes are still caught by the check after lookup.)
+    early_dir = (library_dir / filepath.parent.relative_to(source_folder)
+                 if source_folder else library_dir)
+    early_name = _library_filename(artist, title, mix, ext)
+    candidates = [early_dir / early_name]
+    if convert_flac and ext == ".flac":
+        candidates.append((early_dir / early_name).with_suffix(".mp3"))
+    if any(c.exists() for c in candidates):
+        print("    Already exists — skipping")
+        if stats:
+            stats.skipped_existing += 1
+        return None
+
     # ── 2. iTunes lookup (primary) ──────────────────────────────────────────
     art_data = None
     genre = UNSORTED_GENRE
@@ -1396,18 +1533,12 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
             stats.cover_none += 1
 
     # ── 5. Build destination path ────────────────────────────────────────────
-    safe_artist = safe_filename(artist) if artist else "Unknown Artist"
-    safe_title = safe_filename(title)
-    if mix:
-        dest_name = f"{safe_artist} - {safe_title} ({safe_filename(mix)}){ext}"
-    else:
-        dest_name = f"{safe_artist} - {safe_title}{ext}"
-
     if source_folder:
         rel_parent = filepath.parent.relative_to(source_folder)
         dest_dir = library_dir / rel_parent
     else:
         dest_dir = library_dir
+    dest_name = _library_filename(artist, title, mix, ext, dest_dir)
 
     dest_path = dest_dir / dest_name
 
@@ -1745,6 +1876,7 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
             progress.update(i)
             continue
 
+        snapshot = tag_snapshot(mf, with_art=bool(art_data))
         try:
             if artist_changed:
                 mf.artist = new_artist
@@ -1771,11 +1903,12 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
             continue
         print(f"    Tags updated!")
         updated += 1
+        undo_actions.append({"type": "tags", "path": str(filepath), **snapshot})
         # Rename the file to match the corrected artist/title (mix preserved).
         if (artist_changed or title_changed) and final_artist:
             ext = filepath.suffix
-            new_name = (f"{safe_filename(final_artist)} - {safe_filename(new_base_title)}"
-                        + (f" ({safe_filename(mix)})" if mix else "") + ext)
+            new_name = _library_filename(final_artist, new_base_title, mix, ext,
+                                         filepath.parent)
             try:
                 renamed_to = _safe_rename(filepath, new_name)
                 if renamed_to is None:
@@ -1790,7 +1923,7 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
         progress.update(i)
 
     _end_progress(progress)
-    _save_undo("Fix tags (renames)", undo_actions)
+    _save_undo("Fix tags", undo_actions)
     print(f"\nDone! Updated {updated} file(s), skipped {skipped}. Library: {library_dir}")
 
 
@@ -1945,27 +2078,34 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
         print()
 
     if not dry_run:
-        if not _confirm(f"  {C_YELLOW}Type YES to permanently delete "
-                        f"{total_dupes} file(s): {C_RESET}"):
-            print(f"  {C_DIM}Cancelled — nothing deleted.{C_RESET}")
+        if not _confirm(f"  {C_YELLOW}Type YES to move {total_dupes} duplicate(s) "
+                        f"to the CrateMate trash: {C_RESET}"):
+            print(f"  {C_DIM}Cancelled — nothing removed.{C_RESET}")
             return
 
+    undo_actions: list[dict] = []
     if not dry_run:
         freed = 0
+        session = _new_trash_session(library_dir)
         progress = _start_progress(len(all_groups), "Removing duplicates")
-        for i, (group, label) in enumerate(all_groups, 1):
-            progress.update(i - 1)
-            for f in group[1:]:
-                try:
-                    size = f.stat().st_size
-                    f.unlink()
-                    freed += size
-                    deleted_dirs.add(f.parent)
-                    removed += 1
-                except OSError as e:
-                    print(f"    {C_RED}Couldn't delete {f.name}: {e}{C_RESET}")
-            progress.update(i)
-        _end_progress(progress)
+        try:
+            for i, (group, label) in enumerate(all_groups, 1):
+                progress.update(i - 1)
+                for f in group[1:]:
+                    try:
+                        size = f.stat().st_size
+                        trashed = move_to_trash(f, library_dir, session)
+                        undo_actions.append({"type": "move", "src": str(f),
+                                             "dest": str(trashed)})
+                        freed += size
+                        deleted_dirs.add(f.parent)
+                        removed += 1
+                    except OSError as e:
+                        print(f"    {C_RED}Couldn't remove {f.name}: {e}{C_RESET}")
+                progress.update(i)
+        finally:
+            _end_progress(progress)
+            _save_undo("Remove duplicates", undo_actions)
 
     # Clean up empty directories left behind by deletions
     if not dry_run and deleted_dirs:
@@ -1982,7 +2122,10 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
     if dry_run:
         print(f"Would remove {total_dupes} file(s), freeing ~{freed_mb:.1f}MB")
     else:
-        print(f"Removed {removed} file(s), freed {freed_mb:.1f}MB. Library: {library_dir}")
+        print(f"Moved {removed} file(s) ({freed_mb:.1f}MB) to the CrateMate trash. "
+              f"Library: {library_dir}")
+        print(f"  {C_DIM}Undo with 'u' / --undo. To free the space for good: "
+              f"'t' (Empty trash) / --empty-trash{C_RESET}")
 
 
 # ── CLEAN SOURCE FOLDER ─────────────────────────────────────────────────────
@@ -2061,30 +2204,39 @@ def clean_source_folder(source_dir: str | Path, library_dir: str | Path,
     print()
 
     if dry_run:
-        print(f"  {C_DIM}DRY RUN — would delete {len(matches)} files, freeing {size_str}{C_RESET}")
+        print(f"  {C_DIM}DRY RUN — would move {len(matches)} files ({size_str}) to the trash{C_RESET}")
         return
 
-    if not _confirm(f"  {C_YELLOW}Type YES to delete {len(matches)} source files: {C_RESET}"):
+    if not _confirm(f"  {C_YELLOW}Type YES to move {len(matches)} source files "
+                    f"to the CrateMate trash: {C_RESET}"):
         print(f"  {C_DIM}Cancelled.{C_RESET}")
         return
 
     deleted = 0
     freed = 0
-    progress = _start_progress(len(matches), "Deleting source files")
-    for i, (sf, _) in enumerate(matches, 1):
-        progress.set_message(f"Deleting {sf.name[:40]}")
-        try:
-            freed += sf.stat().st_size
-            sf.unlink()
-            deleted += 1
-        except Exception as e:
-            print(f"  {C_RED}Error deleting {sf.name}: {e}{C_RESET}")
-        progress.update(i)
-    _end_progress(progress)
+    undo_actions: list[dict] = []
+    session = _new_trash_session(source_dir)
+    progress = _start_progress(len(matches), "Removing source files")
+    try:
+        for i, (sf, _) in enumerate(matches, 1):
+            progress.set_message(f"Removing {sf.name[:40]}")
+            try:
+                size = sf.stat().st_size
+                trashed = move_to_trash(sf, source_dir, session)
+                undo_actions.append({"type": "move", "src": str(sf), "dest": str(trashed)})
+                freed += size
+                deleted += 1
+            except Exception as e:
+                print(f"  {C_RED}Error removing {sf.name}: {e}{C_RESET}")
+            progress.update(i)
+    finally:
+        _end_progress(progress)
+        _save_undo("Clean up source folder", undo_actions)
 
-    freed_mb = freed / (1024 * 1024)
-    freed_str = f"{freed_mb / 1024:.2f} GB" if freed_mb >= 1024 else f"{freed_mb:.1f} MB"
-    print(f"  {C_GREEN}Deleted {deleted} files, freed {freed_str}{C_RESET}")
+    print(f"  {C_GREEN}Moved {deleted} files ({_fmt_size(freed)}) to "
+          f"{source_dir / TRASH_DIRNAME}{C_RESET}")
+    print(f"  {C_DIM}Undo with 'u' / --undo. To free the space for good: "
+          f"'t' (Empty trash) / --empty-trash{C_RESET}")
 
 
 # ── FLAC TO MP3 CONVERSION ──────────────────────────────────────────────────
@@ -2135,8 +2287,9 @@ def batch_convert_flac(library_dir: str | Path, dry_run: bool = False,
                         keep_original: bool = False) -> None:
     """Convert all FLAC files in the library to 320kbps MP3.
 
-    Skips files where an MP3 copy already exists. Deletes the FLAC after a
-    verified successful conversion (unless keep_original=True).
+    Skips files where an MP3 copy already exists. After a verified successful
+    conversion the FLAC is moved to the CrateMate trash (unless
+    keep_original=True), so the whole conversion can be undone.
     """
     library_dir = Path(library_dir)
 
@@ -2157,53 +2310,64 @@ def batch_convert_flac(library_dir: str | Path, dry_run: bool = False,
     converted = 0
     skipped = 0
     total_saved = 0
+    undo_actions: list[dict] = []
+    session = _new_trash_session(library_dir) if not (dry_run or keep_original) else None
 
     progress = _start_progress(total, "Converting FLACs")
-    for i, flac_path in enumerate(flac_files, 1):
-        progress.update(i - 1, f"Converting {flac_path.name[:40]}")
-        mp3_path = flac_path.with_suffix(".mp3")
-        flac_size = flac_path.stat().st_size
-        flac_mb = flac_size / (1024 * 1024)
+    try:
+        for i, flac_path in enumerate(flac_files, 1):
+            progress.update(i - 1, f"Converting {flac_path.name[:40]}")
+            mp3_path = flac_path.with_suffix(".mp3")
+            flac_size = flac_path.stat().st_size
+            flac_mb = flac_size / (1024 * 1024)
 
-        if mp3_path.exists():
-            print(f"  {i}/{total}  {C_DIM}{flac_path.name} → MP3 already exists, skipping{C_RESET}")
-            skipped += 1
+            if mp3_path.exists():
+                print(f"  {i}/{total}  {C_DIM}{flac_path.name} → MP3 already exists, skipping{C_RESET}")
+                skipped += 1
+                progress.update(i)
+                continue
+
+            if dry_run:
+                est_mp3_mb = flac_mb * 0.28
+                print(f"  {i}/{total}  {flac_path.name} → .mp3  {C_DIM}[{flac_mb:.1f} MB → ~{est_mp3_mb:.1f} MB]{C_RESET}")
+                converted += 1
+                total_saved += int(flac_size * 0.72)
+                progress.update(i)
+                continue
+
+            if convert_flac_to_mp3(flac_path, mp3_path):
+                undo_actions.append({"type": "copy", "src": str(flac_path),
+                                     "dest": str(mp3_path)})
+                mp3_size = mp3_path.stat().st_size
+                print(f"  {i}/{total}  {flac_path.name} → .mp3  "
+                      f"{C_DIM}[{flac_mb:.1f} MB → {mp3_size / (1024*1024):.1f} MB]{C_RESET}  {C_GREEN}✓{C_RESET}")
+                if session is not None:
+                    try:
+                        trashed = move_to_trash(flac_path, library_dir, session)
+                        undo_actions.append({"type": "move", "src": str(flac_path),
+                                             "dest": str(trashed)})
+                    except OSError as e:  # e.g. file open in a DJ app on Windows
+                        print(f"    {C_YELLOW}kept {flac_path.name}: {e}{C_RESET}")
+                total_saved += flac_size - mp3_size
+                converted += 1
+            else:
+                print(f"  {i}/{total}  {flac_path.name} → .mp3  {C_RED}✗ failed{C_RESET}")
+                mp3_path.unlink(missing_ok=True)
+                skipped += 1
             progress.update(i)
-            continue
+    finally:
+        _end_progress(progress)
+        _save_undo("Convert FLACs to MP3", undo_actions)
 
-        if dry_run:
-            est_mp3_mb = flac_mb * 0.28
-            print(f"  {i}/{total}  {flac_path.name} → .mp3  {C_DIM}[{flac_mb:.1f} MB → ~{est_mp3_mb:.1f} MB]{C_RESET}")
-            converted += 1
-            total_saved += int(flac_size * 0.72)
-            progress.update(i)
-            continue
-
-        if convert_flac_to_mp3(flac_path, mp3_path):
-            mp3_size = mp3_path.stat().st_size
-            saved_mb = (flac_size - mp3_size) / (1024 * 1024)
-            print(f"  {i}/{total}  {flac_path.name} → .mp3  "
-                  f"{C_DIM}[{flac_mb:.1f} MB → {mp3_size / (1024*1024):.1f} MB]{C_RESET}  {C_GREEN}✓{C_RESET}")
-            if not keep_original:
-                try:
-                    flac_path.unlink()
-                except OSError as e:  # e.g. file open in a DJ app on Windows
-                    print(f"    {C_YELLOW}kept {flac_path.name}: {e}{C_RESET}")
-            total_saved += flac_size - mp3_size
-            converted += 1
-        else:
-            print(f"  {i}/{total}  {flac_path.name} → .mp3  {C_RED}✗ failed{C_RESET}")
-            mp3_path.unlink(missing_ok=True)
-            skipped += 1
-        progress.update(i)
-
-    _end_progress(progress)
     saved_mb = total_saved / (1024 * 1024)
     saved_str = f"{saved_mb / 1024:.2f} GB" if saved_mb >= 1024 else f"{saved_mb:.1f} MB"
     if dry_run:
         print(f"\n  Would convert {converted} file(s), estimated savings: {saved_str}")
     else:
-        print(f"\n  Converted {converted} file(s), saved {saved_str}. Skipped {skipped}.")
+        print(f"\n  Converted {converted} file(s), saving {saved_str}. Skipped {skipped}.")
+        if session is not None and converted:
+            print(f"  {C_DIM}Original FLACs are in the CrateMate trash — undo with 'u' / --undo, "
+                  f"or free the space with 't' (Empty trash) / --empty-trash{C_RESET}")
 
 
 # ── GENRE ORGANIZATION VIA GEMINI AI ─────────────────────────────────────────
@@ -2311,12 +2475,8 @@ def gemini_classify_genres(tracks: list[tuple[str, str, str]],
             print(f"  {C_GREEN}classified{C_RESET}")
 
         except requests.exceptions.HTTPError as e:
-            print(f"  {C_RED}API error: {e}{C_RESET}")
-            if hasattr(e, 'response') and e.response is not None:
-                try:
-                    print(f"    {e.response.json().get('error', {}).get('message', '')}")
-                except Exception:
-                    pass
+            if _report_gemini_error(e):
+                break  # same error for every batch — don't repeat it
         except (json.JSONDecodeError, KeyError, IndexError) as e:
             print(f"  {C_RED}parse error: {e}{C_RESET}")
         except Exception as e:
@@ -2415,6 +2575,7 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
         print(f"    {genre:<22} {count:>4}  {C_DIM}{bar}{C_RESET}")
 
     # Write genre tags
+    tag_undo: list[dict] = []
     if dry_run:
         print(f"\n  {C_DIM}DRY RUN — no files will be modified{C_RESET}")
     else:
@@ -2429,14 +2590,18 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
             try:
                 mf = mediafile.MediaFile(str(filepath))
                 if mf.genre != genre:
+                    snapshot = tag_snapshot(mf, fields=("genre",))
                     mf.genre = genre
                     mf.save()
+                    tag_undo.append({"type": "tags", "path": str(filepath), **snapshot})
                     tagged += 1
             except Exception as e:
                 print(f"    {C_RED}Error tagging {filepath.name}: {e}{C_RESET}")
             write_progress.update(i)
         _end_progress(write_progress)
         print(f"  Updated {tagged} file(s)")
+        if not organize:
+            _save_undo("AI genre tagging", tag_undo)
 
     # Organize into genre subfolders
     if not organize:
@@ -2449,7 +2614,9 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
 
     moved = 0
     skipped = 0
-    undo_actions: list[dict] = []
+    # Tag changes first so undo (newest-first) moves files back before
+    # restoring their genres at the original paths.
+    undo_actions: list[dict] = list(tag_undo)
     organize_progress = _start_progress(len(files), "Organizing into genre folders")
     for i, (filepath, genre) in enumerate(zip(files, genres), 1):
         organize_progress.set_message(f"Moving {filepath.name[:40]}")
@@ -2490,7 +2657,7 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
     if dry_run:
         print(f"\n  Would move {moved} file(s) into genre folders")
     else:
-        _save_undo("Genre organize", undo_actions)
+        _save_undo("AI genre tagging + organize", undo_actions)
         print(f"  Moved {moved} file(s), skipped {skipped}")
 
 
@@ -2953,63 +3120,288 @@ def analyze_bitrate_quality(library_dir: str | Path,
             pass
 
 
+# ── TRASH ───────────────────────────────────────────────────────────────────
+#
+# Nothing CrateMate removes is deleted outright. Files are moved into a hidden
+# ".cratemate-trash" folder on the same drive (so it's an instant rename, not a
+# copy), where undo can bring them back. "Empty trash" (t / --empty-trash)
+# frees the space for good.
+
+TRASH_DIRNAME = ".cratemate-trash"
+
+
+def _new_trash_session(base: Path) -> Path:
+    """A fresh timestamped trash folder under ``base`` (not created yet)."""
+    root = Path(base) / TRASH_DIRNAME
+    session = root / time.strftime("%Y%m%d-%H%M%S")
+    n = 1
+    while session.exists():
+        n += 1
+        session = root / (time.strftime("%Y%m%d-%H%M%S") + f"-{n}")
+    _remember_trash_root(root)
+    return session
+
+
+def _remember_trash_root(root: Path) -> None:
+    """Record trash locations so 'Empty trash' can find source-folder trash too."""
+    config = load_config()
+    roots = config.get("trash_dirs", [])
+    if str(root) not in roots:
+        roots.append(str(root))
+        config["trash_dirs"] = roots
+        save_config(config)
+
+
+def move_to_trash(f: Path, base: Path, session: Path) -> Path:
+    """Move ``f`` into the trash ``session``, keeping its path relative to
+    ``base``. Returns where it went."""
+    f = Path(f)
+    try:
+        rel = f.resolve().relative_to(Path(base).resolve())
+    except ValueError:
+        rel = Path(f.name)
+    dest = session / rel
+    i = 1
+    while dest.exists():
+        i += 1
+        dest = dest.with_name(f"{dest.stem} ({i}){dest.suffix}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(f), str(dest))
+    return dest
+
+
+def _trash_roots(library_dir: Path) -> list[Path]:
+    roots = [Path(library_dir) / TRASH_DIRNAME]
+    roots += [Path(r) for r in load_config().get("trash_dirs", [])]
+    seen, out = set(), []
+    for r in roots:
+        key = str(r.resolve()) if r.exists() else str(r)
+        if key not in seen and r.name == TRASH_DIRNAME:
+            seen.add(key)
+            out.append(r)
+    return out
+
+
+def _dir_size(path: Path) -> tuple[int, int]:
+    files = [f for f in path.rglob("*") if f.is_file()]
+    return len(files), sum(f.stat().st_size for f in files)
+
+
+def empty_trash(library_dir: Path, dry_run: bool = False) -> None:
+    """Permanently delete everything CrateMate has moved to its trash."""
+    roots = [r for r in _trash_roots(library_dir) if r.is_dir()]
+    if not roots:
+        print(f"  {C_DIM}Trash is empty.{C_RESET}")
+        return
+    total_files = total_bytes = 0
+    for r in roots:
+        n, size = _dir_size(r)
+        total_files += n
+        total_bytes += size
+        print(f"    {r}  {C_DIM}({n} files, {_fmt_size(size)}){C_RESET}")
+    if not total_files:
+        for r in roots:
+            shutil.rmtree(r, ignore_errors=True)
+        print(f"  {C_DIM}Trash is empty.{C_RESET}")
+        return
+    print(f"\n  {total_files} file(s), {_fmt_size(total_bytes)} in the trash.")
+    if dry_run:
+        print(f"  {C_DIM}DRY RUN — nothing deleted{C_RESET}")
+        return
+    print(f"  {C_DIM}Files emptied from the trash can no longer be restored with undo.{C_RESET}")
+    if not _confirm(f"  {C_YELLOW}Type YES to permanently delete them: {C_RESET}"):
+        print(f"  {C_DIM}Cancelled.{C_RESET}")
+        return
+    failed = 0
+    for r in roots:
+        shutil.rmtree(r, onerror=lambda *a: None)
+        if r.exists():
+            failed += 1
+    config = load_config()
+    config["trash_dirs"] = [str(r) for r in roots if r.exists()]
+    save_config(config)
+    _forget_undo_into(roots)
+    if failed:
+        print(f"  {C_YELLOW}Some files couldn't be deleted (in use?). Try again later.{C_RESET}")
+    else:
+        print(f"  {C_GREEN}Freed {_fmt_size(total_bytes)}.{C_RESET}")
+
+
+def _forget_undo_into(roots: list[Path]) -> None:
+    """Drop undo entries that relied on files in an emptied trash. Partially
+    undoing them would be harmful (e.g. deleting converted MP3s whose FLACs
+    are gone), so the whole entry goes."""
+    def in_roots(p: str) -> bool:
+        return any(TRASH_DIRNAME in Path(p).parts and _is_within(p, r) for r in roots)
+    history = _load_history()
+    kept = [e for e in history
+            if not any(a.get("type") == "move" and in_roots(a.get("dest", ""))
+                       for a in e.get("actions", []))]
+    if len(kept) != len(history):
+        _write_history(kept)
+        print(f"  {C_DIM}{len(history) - len(kept)} undo step(s) that needed those "
+              f"files were removed from the undo history.{C_RESET}")
+
+
+def _fmt_size(n: int) -> str:
+    mb = n / (1024 * 1024)
+    return f"{mb / 1024:.2f} GB" if mb >= 1024 else f"{mb:.1f} MB"
+
+
 # ── UNDO LOG ────────────────────────────────────────────────────────────────
+#
+# A history of the last UNDO_HISTORY_MAX operations, newest last. Each entry
+# holds reversible actions, undone newest-first:
+#   move   / rename : {"src", "dest"}  → move dest back to src
+#   copy            : {"src", "dest"}  → delete the copy at dest
+#   tags            : {"path", "tags", ["art"]} → restore earlier tag values
 
 UNDO_FILE = CONFIG_DIR / "undo_log.json"
+UNDO_HISTORY_MAX = 20
+_TAG_FIELDS = ("artist", "title", "album", "albumartist", "year", "genre")
+
+
+def tag_snapshot(mf, fields=_TAG_FIELDS, with_art: bool = False) -> dict:
+    """Capture current tag values of a MediaFile as an undo 'tags' payload."""
+    snap: dict = {"tags": {f: getattr(mf, f, None) for f in fields}}
+    if with_art:
+        art = mf.art
+        snap["art"] = base64.b64encode(art).decode() if art else None
+    return snap
+
+
+def _load_history() -> list[dict]:
+    try:
+        data = json.loads(UNDO_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if isinstance(data, dict) and isinstance(data.get("history"), list):
+        return [e for e in data["history"] if isinstance(e, dict)]
+    if isinstance(data, dict) and "actions" in data:  # pre-1.5 single entry
+        return [data]
+    return []
+
+
+def _write_history(history: list[dict]) -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    if not history:
+        UNDO_FILE.unlink(missing_ok=True)
+        return
+    UNDO_FILE.write_text(json.dumps({"history": history[-UNDO_HISTORY_MAX:]},
+                                    indent=1) + "\n", encoding="utf-8")
 
 
 def _save_undo(operation: str, actions: list[dict]) -> None:
-    """Save an undo log entry. Each entry records the operation name and a list
-    of reversible actions with 'type', 'src', and 'dest' fields."""
+    """Add an operation to the undo history (ignored if it changed nothing)."""
     if not actions:
         return
-    entry = {
+    history = _load_history()
+    history.append({
         "operation": operation,
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "actions": actions,
-    }
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    UNDO_FILE.write_text(json.dumps(entry, indent=2) + "\n", encoding="utf-8")
+    })
+    _write_history(history)
 
 
 def _load_undo() -> dict | None:
-    """Load the last undo log entry, or None if no log exists."""
-    try:
-        return json.loads(UNDO_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    """The most recent undoable operation, or None."""
+    history = _load_history()
+    return history[-1] if history else None
 
 
 def _clear_undo() -> None:
-    """Remove the undo log file."""
+    """Drop the most recent entry from the undo history."""
     try:
-        UNDO_FILE.unlink(missing_ok=True)
+        _write_history(_load_history()[:-1])
     except Exception:
         pass
 
 
+def _describe_action(a: dict) -> str:
+    t = a.get("type")
+    if t == "move":
+        if TRASH_DIRNAME in Path(a["dest"]).parts:
+            return f"restore {Path(a['src']).name} from trash"
+        return f"{Path(a['dest']).name} → {Path(a['src']).parent}"
+    if t == "rename":
+        return f"{Path(a['dest']).name} → {Path(a['src']).name}"
+    if t == "copy":
+        return f"remove {Path(a['dest']).name}"
+    if t == "tags":
+        return f"restore tags on {Path(a['path']).name}"
+    return str(t)
+
+
+def _undo_one(a: dict) -> str | None:
+    """Reverse one action. Returns an error message, or None on success."""
+    t = a.get("type")
+    if t == "tags":
+        path = Path(a["path"])
+        if not path.exists():
+            return f"Not found: {path.name}"
+        mf = mediafile.MediaFile(str(path))
+        for field, value in a.get("tags", {}).items():
+            setattr(mf, field, value)
+        if "art" in a:
+            mf.art = base64.b64decode(a["art"]) if a["art"] else None
+        mf.save()
+        return None
+
+    src = Path(a["src"])
+    dest = Path(a["dest"])
+    if not dest.exists():
+        return f"Not found: {dest.name}"
+    if t in ("move", "rename"):
+        if src.exists() and not _same_name(src, dest) and not src.samefile(dest):
+            # Something new now lives at the original path — never overwrite it.
+            return f"Skipped: {src.name} already exists again"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        if t == "rename" and src.parent == dest.parent:
+            _safe_rename(dest, src.name)  # handles case-only renames
+        else:
+            shutil.move(str(dest), str(src))
+        _remove_if_empty(dest.parent)
+        return None
+    if t == "copy":
+        dest.unlink()  # the original source file is untouched
+        _remove_if_empty(dest.parent)
+        return None
+    return f"Unknown action type: {t}"
+
+
+def _remove_if_empty(d: Path) -> None:
+    """Tidy up a folder left empty by an undo (never the library root)."""
+    try:
+        if (d.resolve() != get_library_dir().resolve()
+                and d.is_dir() and not any(d.iterdir())):
+            d.rmdir()
+    except OSError:
+        pass
+
+
 def undo_last_operation() -> None:
-    """Reverse the last undoable operation."""
-    entry = _load_undo()
-    if not entry:
+    """Reverse the most recent undoable operation."""
+    history = _load_history()
+    if not history:
         print(f"  {C_DIM}Nothing to undo.{C_RESET}")
         return
+    entry = history[-1]
 
     op = entry.get("operation", "unknown")
     ts = entry.get("timestamp", "")
     actions = entry.get("actions", [])
 
     print(f"\n  Last operation: {C_BOLD}{op}{C_RESET}  {C_DIM}({ts}){C_RESET}")
+    if len(history) > 1:
+        older = ", ".join(f"{e.get('operation')} ({e.get('timestamp', '')})"
+                          for e in reversed(history[-4:-1]))
+        print(f"  {C_DIM}Older undoable operations: {older}"
+              f"{' ...' if len(history) > 4 else ''}{C_RESET}")
     print(f"  {len(actions)} action(s) to reverse:\n")
 
-    # Preview
-    for a in actions[:10]:
-        if a["type"] == "move":
-            print(f"    {C_DIM}{Path(a['dest']).name} → {Path(a['src']).parent}{C_RESET}")
-        elif a["type"] == "rename":
-            print(f"    {C_DIM}{Path(a['dest']).name} → {Path(a['src']).name}{C_RESET}")
-        elif a["type"] == "copy":
-            print(f"    {C_DIM}remove imported copy {Path(a['dest']).name}{C_RESET}")
+    for a in list(reversed(actions))[:10]:
+        print(f"    {C_DIM}{_describe_action(a)}{C_RESET}")
     if len(actions) > 10:
         print(f"    {C_DIM}... and {len(actions) - 10} more{C_RESET}")
     print()
@@ -3020,54 +3412,29 @@ def undo_last_operation() -> None:
 
     undone = 0
     errors = 0
+    # Newest first: e.g. a fix-tags rename is reverted before its tags are
+    # restored at the original path.
     progress = _start_progress(len(actions), "Reverting actions")
-    for i, a in enumerate(actions, 1):
+    for i, a in enumerate(reversed(actions), 1):
         progress.update(i - 1)
         try:
-            src = Path(a["src"])
-            dest = Path(a["dest"])
-            if a["type"] in ("move", "rename"):
-                # Reverse: move dest back to src
-                if dest.exists():
-                    if src.exists() and not _same_name(src, dest) and not src.samefile(dest):
-                        # Something new now lives at the original path —
-                        # never overwrite it.
-                        print(f"    {C_RED}Skipped: {src.name} already exists again{C_RESET}")
-                        errors += 1
-                        progress.update(i)
-                        continue
-                    src.parent.mkdir(parents=True, exist_ok=True)
-                    if a["type"] == "rename" and src.parent == dest.parent:
-                        _safe_rename(dest, src.name)  # handles case-only renames
-                    else:
-                        shutil.move(str(dest), str(src))
-                    undone += 1
-                else:
-                    print(f"    {C_RED}Not found: {dest.name}{C_RESET}")
-                    errors += 1
-            elif a["type"] == "copy":
-                # Reverse: delete the copy (the original source is untouched)
-                if dest.exists():
-                    dest.unlink()
-                    undone += 1
-                    try:  # tidy up folders the import created
-                        if (dest.parent.resolve() != get_library_dir().resolve()
-                                and not any(dest.parent.iterdir())):
-                            dest.parent.rmdir()
-                    except OSError:
-                        pass
-                else:
-                    print(f"    {C_RED}Not found: {dest.name}{C_RESET}")
-                    errors += 1
+            err = _undo_one(a)
         except Exception as e:
-            print(f"    {C_RED}Error: {e}{C_RESET}")
+            err = f"Error: {e}"
+        if err:
+            print(f"    {C_RED}{err}{C_RESET}")
             errors += 1
+        else:
+            undone += 1
         progress.update(i)
 
     _end_progress(progress)
     _clear_undo()
     print(f"\n  {C_GREEN}Undone {undone} action(s){C_RESET}" +
           (f", {C_RED}{errors} error(s){C_RESET}" if errors else ""))
+    remaining = len(history) - 1
+    if remaining:
+        print(f"  {C_DIM}{remaining} earlier operation(s) can still be undone.{C_RESET}")
 
 
 # ── BATCH RENAME LIBRARY FILES VIA GEMINI ────────────────────────────────────
@@ -3116,12 +3483,7 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
             gemini_names[key] = (artist, title, mix)
 
         ext = filepath.suffix  # keep the original extension case
-        safe_artist = safe_filename(artist) if artist else "Unknown Artist"
-        safe_title = safe_filename(title)
-        if mix:
-            new_name = f"{safe_artist} - {safe_title} ({safe_filename(mix)}){ext}"
-        else:
-            new_name = f"{safe_artist} - {safe_title}{ext}"
+        new_name = _library_filename(artist, title, mix, ext, filepath.parent)
 
         new_path = filepath.parent / new_name
 
@@ -3180,11 +3542,15 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
             # matches what's encoded in the filename: "Title (Mix)"
             try:
                 mf = mediafile.MediaFile(str(new_path))
+                snapshot = tag_snapshot(mf, fields=("artist", "title"))
                 if artist:
                     mf.artist = artist
                 if title:
                     mf.title = title + (f" ({mix})" if mix else "")
                 mf.save()
+                # recorded with the *new* path: undo (newest-first) restores
+                # these tags, then renames the file back
+                undo_actions.append({"type": "tags", "path": str(new_path), **snapshot})
             except Exception:
                 pass  # tag update is best-effort
 
@@ -3946,7 +4312,7 @@ def show_menu():
     print(f"  {C_GREEN}9{C_RESET}  Detect fake bitrates {C_RED}(experimental){C_RESET}")
     print()
     print(f"  {C_YELLOW}o{C_RESET}  Open library   {C_YELLOW}u{C_RESET}  Undo last   "
-          f"{C_YELLOW}s{C_RESET}  Settings   {C_RED}q{C_RESET}  Quit")
+          f"{C_YELLOW}t{C_RESET}  Empty trash   {C_YELLOW}s{C_RESET}  Settings   {C_RED}q{C_RESET}  Quit")
     print()
 
 
@@ -4081,6 +4447,7 @@ def interactive_menu():
         "8": lambda: _menu_ai_genres(library_dir),
         "9": lambda: _menu_detect_fakes(library_dir),
         "u": undo_last_operation,
+        "t": lambda: empty_trash(library_dir),
     }
 
     while True:
@@ -4227,7 +4594,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lossless", action="store_true",
                         help="Also scan lossless files for transcode artifacts (use with --detect-fakes)")
     parser.add_argument("--undo", action="store_true",
-                        help="Undo the last undoable operation (import, renames, genre organize)")
+                        help="Undo the most recent operation (repeat to go further back)")
+    parser.add_argument("--empty-trash", action="store_true",
+                        help="Permanently delete files CrateMate moved to its trash "
+                             "(duplicates, cleaned-up sources, converted FLACs)")
     parser.add_argument("--splash", action="store_true",
                         help="Play the splash animation and exit (for recording)")
     return parser
@@ -4260,6 +4630,7 @@ def main(argv: list[str] | None = None):
         ("--clean-source", bool(args.clean_source)),
         ("--convert-flac", args.convert_flac), ("--ai-genres", args.ai_genres),
         ("--batch-rename", args.batch_rename), ("--undo", args.undo),
+        ("--empty-trash", args.empty_trash),
         ("--detect-fakes", args.detect_fakes is not None)) if on]
     if len(actions) > 1:
         parser.error(f"choose one operation at a time (got {', '.join(actions)})")
@@ -4329,6 +4700,10 @@ def main(argv: list[str] | None = None):
 
     if args.undo:
         undo_last_operation()
+        return
+
+    if args.empty_trash:
+        empty_trash(library_dir, args.dry_run)
         return
 
     if args.detect_fakes is not None:

@@ -30,6 +30,12 @@ jobs:
     name: Build CrateMate.exe
     needs: test
     runs-on: windows-latest
+    env:
+      # Optional code signing: add these repository secrets to sign the .exe
+      #   WINDOWS_CERT_PFX_BASE64  base64 of a code-signing .pfx certificate
+      #   WINDOWS_CERT_PASSWORD    its password
+      HAS_CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -45,8 +51,58 @@ jobs:
           if [ "$app" != "${GITHUB_REF_NAME}" ]; then
             echo "::error::Tag ${GITHUB_REF_NAME} does not match VERSION $app in cratemate.py"; exit 1
           fi
+
       - name: Build
-        run: python packaging/build_windows.py
+        run: python packaging/build_windows.py build
+
+      - name: Sign CrateMate.exe
+        if: env.HAS_CERT == 'true'
+        shell: pwsh
+        env:
+          CERT_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_B64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+                      Sort-Object FullName | Select-Object -Last 1
+          & $signtool.FullName sign /f $pfx /p $env:CERT_PASSWORD /fd sha256 `
+              /tr http://timestamp.digicert.com /td sha256 dist\CrateMate.exe
+          if ($LASTEXITCODE -ne 0) { throw "signing failed" }
+          & $signtool.FullName verify /pa dist\CrateMate.exe
+          Remove-Item $pfx
+
+      - name: Fetch LGPL FFmpeg for the bundled download
+        id: ffmpeg
+        continue-on-error: true   # optional extra — never blocks a release
+        shell: pwsh
+        run: |
+          $assets = gh api repos/BtbN/FFmpeg-Builds/releases/tags/latest --jq '.assets[].name'
+          # Prefer the newest stable release branch; fall back to master.
+          $pick = $assets | Where-Object { $_ -match '^ffmpeg-n(\d+(\.\d+)*)-latest-win64-lgpl-[\d.]+\.zip$' } |
+                  Sort-Object { [version]($_ -replace '^ffmpeg-n(\d+(\.\d+)*).*','$1' -replace '^(\d+)$','$1.0') } |
+                  Select-Object -Last 1
+          if (-not $pick) { $pick = 'ffmpeg-master-latest-win64-lgpl.zip' }
+          Write-Host "Using $pick"
+          $dl = Join-Path $env:RUNNER_TEMP "ffmpeg-dl"
+          gh release download latest -R BtbN/FFmpeg-Builds -p $pick -D $dl
+          Expand-Archive (Join-Path $dl $pick) -DestinationPath $dl
+          $dir = Get-ChildItem $dl -Directory | Select-Object -First 1
+          $ff = Join-Path $dir.FullName "bin\ffmpeg.exe"
+          & $ff -hide_banner -version | Select-Object -First 1
+          # CrateMate's MP3 conversion needs the LAME encoder — verify it's in this build.
+          $enc = & $ff -hide_banner -encoders
+          if (-not ($enc | Select-String 'libmp3lame')) { throw "this FFmpeg build lacks libmp3lame" }
+          "dir=$($dir.FullName)" >> $env:GITHUB_OUTPUT
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $ff = "${{ steps.ffmpeg.outputs.dir }}"
+          if ($ff) { python packaging/build_windows.py package --ffmpeg-dir $ff }
+          else     { python packaging/build_windows.py package }
+          if ($LASTEXITCODE -ne 0) { throw "packaging failed" }
+
       - name: Smoke test the .exe
         shell: pwsh
         env:
@@ -60,6 +116,64 @@ jobs:
           cmd /c "dist\CrateMate.exe < NUL"
           if ($LASTEXITCODE -ne 0) { throw "interactive menu failed" }
           if (-not (Test-Path "$env:CRATEMATE_CONFIG_DIR\config.json")) { throw "first-run config not written" }
+
+      - name: End-to-end test (import, duplicates, trash, undo)
+        shell: pwsh
+        env:
+          CRATEMATE_CONFIG_DIR: ${{ runner.temp }}\cm-e2e-config
+        run: |
+          $in  = Join-Path $env:RUNNER_TEMP "e2e in"
+          $lib = Join-Path $env:RUNNER_TEMP "e2e lib"
+          $gen = "import sys; open(sys.argv[1],'wb').write((b'\xff\xfb\x90\x64'+bytes(413))*40)"
+          New-Item -ItemType Directory -Force "$in\Sub" | Out-Null
+          python -c $gen "$in\01 - test_artist_zq - first_track_zq (Extended Mix).mp3"
+          python -c $gen "$in\Test Artist ZQ - Second Track ZQ (Original Mix).mp3"
+          python -c $gen "$in\Sub\Test Artist ZQ - Second Track ZQ (Extended Mix).mp3"
+          python -c $gen "$in\Sub\Test Artist ZQ - Second Track ZQ (Bob Remix).mp3"
+          function Count-Lib { @(Get-ChildItem $lib -Recurse -Filter *.mp3 |
+                                 Where-Object { $_.FullName -notmatch 'cratemate-trash' }).Count }
+
+          .\dist\CrateMate.exe $in --library $lib
+          if ($LASTEXITCODE -ne 0) { throw "import failed" }
+          Get-ChildItem $lib -Recurse | Select-Object -ExpandProperty FullName
+          if ((Count-Lib) -ne 4) { throw "expected 4 imported tracks, got $(Count-Lib)" }
+          if (-not (Test-Path "$lib\Test Artist Zq - First Track Zq (Extended Mix).mp3")) {
+            throw "import did not produce the cleaned-up filename" }
+
+          .\dist\CrateMate.exe --remove-dupes --yes --library $lib
+          if ((Count-Lib) -ne 3) { throw "expected 3 tracks after dedup (remix kept), got $(Count-Lib)" }
+          if (-not (Test-Path "$lib\.cratemate-trash")) { throw "duplicate was not moved to the trash" }
+
+          .\dist\CrateMate.exe --undo --yes
+          if ((Count-Lib) -ne 4) { throw "undo did not restore the duplicate" }
+
+          .\dist\CrateMate.exe --remove-dupes --yes --library $lib
+          .\dist\CrateMate.exe --empty-trash --yes --library $lib
+          if (Test-Path "$lib\.cratemate-trash") { throw "empty trash failed" }
+
+          .\dist\CrateMate.exe --undo --yes   # undo the import itself
+          Write-Host "End-to-end test passed"
+
+      - name: End-to-end test with bundled FFmpeg (FLAC -> MP3)
+        if: steps.ffmpeg.outputs.dir != ''
+        shell: pwsh
+        env:
+          CRATEMATE_CONFIG_DIR: ${{ runner.temp }}\cm-ff-config
+        run: |
+          # Run from the unzipped "-with-ffmpeg" package, exactly as a user would.
+          $pkg = Join-Path $env:RUNNER_TEMP "pkg"
+          $zip = Get-ChildItem dist\*-with-ffmpeg.zip | Select-Object -First 1
+          Expand-Archive $zip.FullName -DestinationPath $pkg
+          $in  = Join-Path $env:RUNNER_TEMP "ff in"
+          $lib = Join-Path $env:RUNNER_TEMP "ff lib"
+          New-Item -ItemType Directory -Force $in | Out-Null
+          & "$pkg\ffmpeg.exe" -loglevel error -f lavfi -i "sine=frequency=440:duration=20" "$in\Test Artist ZQ - Flac Track ZQ.flac"
+          & "$pkg\CrateMate.exe" $in --library $lib --mp3
+          if (-not (Test-Path "$lib\Test Artist ZQ - Flac Track ZQ.mp3")) { throw "FLAC was not converted to MP3" }
+          & "$pkg\CrateMate.exe" --detect-fakes --lossless --library $lib
+          if ($LASTEXITCODE -ne 0) { throw "fake-bitrate detection failed" }
+          Write-Host "FFmpeg end-to-end test passed"
+
       - name: Checksums
         shell: pwsh
         run: |

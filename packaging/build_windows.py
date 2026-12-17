@@ -1,16 +1,24 @@
 """Build the standalone CrateMate Windows app with PyInstaller.
 
 Produces:
-    dist/CrateMate.exe                         single-file console app
-    dist/CrateMate-<version>-windows-x64.zip   exe + README + LICENSE + .env.example
+    dist/CrateMate.exe                                     single-file console app
+    dist/CrateMate-<version>-windows-x64.zip               exe + README + LICENSE + .env.example
+    dist/CrateMate-<version>-windows-x64-with-ffmpeg.zip   same + ffmpeg.exe/ffprobe.exe
+                                                           (only with --ffmpeg-dir)
 
 Usage (on Windows, from the repo root):
     pip install -r requirements.txt numpy pyinstaller
-    python packaging/build_windows.py
+    python packaging/build_windows.py                 # build + package
+    python packaging/build_windows.py build           # just the .exe (e.g. to sign it next)
+    python packaging/build_windows.py package [--ffmpeg-dir DIR]
+
+DIR must contain bin/ffmpeg.exe and bin/ffprobe.exe from an LGPL FFmpeg build
+(plus its LICENSE.txt), e.g. an unzipped BtbN "win64-lgpl" release.
 
 It also runs on macOS/Linux (producing a native binary named CrateMate),
 which is handy for checking the bundle before a release.
 """
+import argparse
 import re
 import shutil
 import subprocess
@@ -56,7 +64,11 @@ def write_version_file(version: str) -> Path:
     return path
 
 
-def main() -> None:
+def exe_path() -> Path:
+    return DIST / ("CrateMate.exe" if sys.platform == "win32" else "CrateMate")
+
+
+def build() -> None:
     version = app_version()
     is_windows = sys.platform == "win32"
     print(f"Building CrateMate {version} for {sys.platform}")
@@ -85,27 +97,70 @@ def main() -> None:
     cmd.append(str(ROOT / "cratemate.py"))
     subprocess.check_call(cmd, cwd=ROOT)
 
-    exe = DIST / ("CrateMate.exe" if is_windows else "CrateMate")
+    exe = exe_path()
     if not exe.exists():
         sys.exit(f"build failed: {exe} not found")
 
-    # Smoke test the frozen binary before packaging it.
+    # Smoke test the frozen binary.
     out = subprocess.run([str(exe), "--version"], capture_output=True, text=True,
                          timeout=120)
     print(out.stdout.strip(), out.stderr.strip())
     if out.returncode != 0 or version not in out.stdout:
         sys.exit("smoke test failed: --version did not report the expected version")
+    shutil.rmtree(BUILD / "pyinstaller", ignore_errors=True)
 
-    platform_tag = "windows-x64" if is_windows else sys.platform
-    zip_path = DIST / f"CrateMate-{version}-{platform_tag}.zip"
+
+def _write_common(z: zipfile.ZipFile, exe: Path) -> None:
+    z.write(exe, exe.name)
+    z.write(ROOT / "LICENSE", "LICENSE.txt")
+    z.write(ROOT / ".env.example", ".env.example")
+    z.write(PACKAGING / "WINDOWS_README.txt", "README.txt")
+    z.write(ROOT / "CHANGELOG.md", "CHANGELOG.md")
+
+
+def package(ffmpeg_dir: Path | None = None) -> None:
+    version = app_version()
+    exe = exe_path()
+    if not exe.exists():
+        sys.exit(f"{exe} not found — run the build step first")
+    platform_tag = "windows-x64" if sys.platform == "win32" else sys.platform
+    base = DIST / f"CrateMate-{version}-{platform_tag}"
+
+    zip_path = base.with_name(base.name + ".zip")
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-        z.write(exe, exe.name)
-        z.write(ROOT / "LICENSE", "LICENSE.txt")
-        z.write(ROOT / ".env.example", ".env.example")
-        z.write(PACKAGING / "WINDOWS_README.txt", "README.txt")
+        _write_common(z, exe)
     print(f"Wrote {zip_path} ({zip_path.stat().st_size / 1e6:.1f} MB)")
 
-    shutil.rmtree(BUILD / "pyinstaller", ignore_errors=True)
+    if ffmpeg_dir:
+        ffmpeg_dir = Path(ffmpeg_dir)
+        suffix = ".exe" if sys.platform == "win32" else ""
+        tools = [ffmpeg_dir / "bin" / f"ffmpeg{suffix}", ffmpeg_dir / "bin" / f"ffprobe{suffix}"]
+        for t in tools:
+            if not t.exists():
+                sys.exit(f"missing {t}")
+        lic = ffmpeg_dir / "LICENSE.txt"
+        zip_ff = base.with_name(base.name + "-with-ffmpeg.zip")
+        with zipfile.ZipFile(zip_ff, "w", zipfile.ZIP_DEFLATED) as z:
+            _write_common(z, exe)
+            for t in tools:
+                z.write(t, t.name)
+            if lic.exists():
+                z.write(lic, "FFMPEG_LICENSE.txt")
+            z.write(PACKAGING / "FFMPEG_NOTICE.txt", "FFMPEG_NOTICE.txt")
+        print(f"Wrote {zip_ff} ({zip_ff.stat().st_size / 1e6:.1f} MB)")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("step", nargs="?", choices=["all", "build", "package"], default="all")
+    parser.add_argument("--ffmpeg-dir", type=Path,
+                        help="unzipped LGPL FFmpeg build to bundle into a second zip")
+    args = parser.parse_args()
+    if args.step in ("all", "build"):
+        build()
+    if args.step in ("all", "package"):
+        package(args.ffmpeg_dir)
 
 
 if __name__ == "__main__":

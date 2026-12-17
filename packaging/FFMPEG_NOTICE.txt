@@ -1,0 +1,20 @@
+About the bundled FFmpeg
+========================
+
+This download includes ffmpeg.exe and ffprobe.exe so that CrateMate's
+FLAC -> MP3 conversion and fake-bitrate detection work out of the box.
+
+They are an unmodified LGPL build of FFmpeg (https://ffmpeg.org) produced by
+the BtbN/FFmpeg-Builds project: https://github.com/BtbN/FFmpeg-Builds
+
+FFmpeg is licensed under the GNU Lesser General Public License (LGPL)
+version 2.1 or later — see FFMPEG_LICENSE.txt. FFmpeg is not part of
+CrateMate and is not covered by CrateMate's MIT license.
+
+Source code:
+  FFmpeg:        https://git.ffmpeg.org/ffmpeg.git  (https://ffmpeg.org/download.html)
+  Build scripts: https://github.com/BtbN/FFmpeg-Builds
+The exact FFmpeg version is shown by running:  ffmpeg -version
+
+You can replace these two files with any other FFmpeg build, or delete them
+and install FFmpeg system-wide instead (winget install Gyan.FFmpeg).

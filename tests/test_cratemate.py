@@ -106,7 +106,7 @@ def _dupe_setup(cm, lib, names, monkeypatch):
         make_mp3(lib / n)
     monkeypatch.setattr(cm, "_ASSUME_YES", True)
     cm.remove_duplicates(lib)
-    return sorted(p.name for p in lib.rglob("*.mp3"))
+    return sorted(p.name for p in cm.find_audio_files(lib))
 
 
 def test_remove_dupes_keeps_distinct_remixes(cm, tmp_path, monkeypatch):
@@ -180,7 +180,7 @@ def test_import_copies_tags_skips_junk_and_undoes(cm, tmp_path):
     assert mf.artist == "Mall Grab"
     assert mf.title == "You Thought (Extended Mix)"
 
-    undo = json.loads(cm.UNDO_FILE.read_text(encoding="utf-8"))
+    undo = json.loads(cm.UNDO_FILE.read_text(encoding="utf-8"))["history"][-1]
     assert undo["operation"] == "Import" and len(undo["actions"]) == 1
 
     cm._ASSUME_YES = True
@@ -273,3 +273,156 @@ def test_menu_quits_on_eof(cm, monkeypatch, capsys, tmp_path):
     monkeypatch.setattr("builtins.input", lambda *_: (_ for _ in ()).throw(EOFError))
     cm.main([])
     assert "See you next session" in capsys.readouterr().out
+
+
+# ── Trash, undo history, tag undo ───────────────────────────────────────────
+
+def _undo(cm):
+    cm._ASSUME_YES = True
+    try:
+        cm.undo_last_operation()
+    finally:
+        cm._ASSUME_YES = False
+
+
+def test_remove_dupes_goes_to_trash_and_undo_restores(cm, tmp_path, monkeypatch):
+    lib = tmp_path / "lib"
+    keep = make_mp3(lib / "sub" / "A - Song (Original Mix).mp3")  # organized copy wins
+    dupe = make_mp3(lib / "A - Song (Extended Mix).mp3")
+    monkeypatch.setattr(cm, "_ASSUME_YES", True)
+    cm.remove_duplicates(lib)
+    assert not dupe.exists() and keep.exists()
+    trashed = list((lib / cm.TRASH_DIRNAME).rglob("*.mp3"))
+    assert len(trashed) == 1
+    assert cm.find_audio_files(lib) == [keep]  # trash is not part of the library
+    _undo(cm)
+    assert dupe.exists()
+
+
+def test_clean_source_undo_restores(cm, tmp_path, monkeypatch):
+    lib, src = tmp_path / "lib", tmp_path / "dl"
+    make_mp3(lib / "A - B.mp3")
+    f = make_mp3(src / "A - B.mp3")
+    monkeypatch.setattr(cm, "_ASSUME_YES", True)
+    cm.clean_source_folder(src, lib)
+    assert not f.exists()
+    _undo(cm)
+    assert f.exists()
+
+
+def test_empty_trash(cm, tmp_path, monkeypatch):
+    lib, src = tmp_path / "lib", tmp_path / "dl"
+    make_mp3(lib / "A - B.mp3")
+    make_mp3(lib / "A - B (Original Mix).mp3")
+    make_mp3(src / "A - B.mp3")
+    monkeypatch.setattr(cm, "_ASSUME_YES", True)
+    cm.remove_duplicates(lib)
+    cm.clean_source_folder(src, lib)
+    assert (lib / cm.TRASH_DIRNAME).exists() and (src / cm.TRASH_DIRNAME).exists()
+    cm.empty_trash(lib)
+    assert not (lib / cm.TRASH_DIRNAME).exists()
+    assert not (src / cm.TRASH_DIRNAME).exists()
+
+
+def test_undo_history_is_multi_step(cm, tmp_path):
+    for n in range(3):
+        src = make_mp3(tmp_path / f"in{n}" / f"A - Track {n}.mp3")
+        cm.process_folder(src.parent, tmp_path / "lib")
+    assert len(cm._load_history()) == 3
+    _undo(cm)
+    _undo(cm)
+    left = sorted(p.name for p in cm.find_audio_files(tmp_path / "lib"))
+    assert left == ["A - Track 0.mp3"]
+    assert len(cm._load_history()) == 1
+
+
+def test_operation_that_changes_nothing_adds_no_history(cm, tmp_path):
+    src = make_mp3(tmp_path / "in" / "A - B.mp3")
+    cm.process_folder(src.parent, tmp_path / "lib")
+    cm.process_folder(src.parent, tmp_path / "lib")  # all "already exists"
+    assert len(cm._load_history()) == 1
+
+
+def test_legacy_single_entry_undo_file_still_works(cm, tmp_path):
+    copy = make_mp3(tmp_path / "lib" / "X - Y.mp3")
+    cm.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    cm.UNDO_FILE.write_text(json.dumps({"operation": "Old", "timestamp": "",
+        "actions": [{"type": "copy", "src": "x", "dest": str(copy)}]}), encoding="utf-8")
+    _undo(cm)
+    assert not copy.exists()
+
+
+def test_fix_tags_undo_restores_tags_and_filename(cm, tmp_path, monkeypatch):
+    lib = tmp_path / "lib"
+    f = make_mp3(lib / "mall grab - you thought (Extended Mix).mp3")
+    mf = mediafile.MediaFile(str(f))
+    mf.artist, mf.title, mf.genre = "mall grab", "you thought (Extended Mix)", "Old"
+    mf.save()
+    monkeypatch.setattr(cm, "itunes_search", lambda a, t: {
+        "art_url": None, "genre": "House", "album_name": "Single",
+        "album_artist": "Mall Grab", "year": "2019", "canonical_artist": "Mall Grab",
+        "canonical_title": "You Thought", "confidence": 1.0, "is_compilation": False})
+    cm.fix_tags(lib)
+    new = lib / "Mall Grab - You Thought (Extended Mix).mp3"
+    assert new.exists()
+    assert mediafile.MediaFile(str(new)).genre == "House"
+    _undo(cm)
+    assert [p.name for p in cm.find_audio_files(lib)] == [f.name]
+    mf = mediafile.MediaFile(str(f))
+    assert (mf.artist, mf.title, mf.genre, mf.album) == (
+        "mall grab", "you thought (Extended Mix)", "Old", None)
+
+
+@pytest.mark.skipif(__import__("shutil").which("ffmpeg") is None, reason="needs ffmpeg")
+def test_convert_flac_keeps_original_in_trash_and_undoes(cm, tmp_path):
+    import subprocess
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    flac = lib / "A - B.flac"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "sine=frequency=440:duration=1", str(flac)], check=True)
+    cm.batch_convert_flac(lib)
+    assert not flac.exists() and (lib / "A - B.mp3").exists()
+    _undo(cm)
+    assert flac.exists() and not (lib / "A - B.mp3").exists()
+
+
+# ── Speed / paths ───────────────────────────────────────────────────────────
+
+def test_import_skips_existing_before_online_lookup(cm, tmp_path, monkeypatch):
+    lib, src = tmp_path / "lib", tmp_path / "in"
+    make_mp3(lib / "A - B.mp3")
+    make_mp3(src / "A - B.mp3")
+    calls = []
+    monkeypatch.setattr(cm, "itunes_search", lambda *a: calls.append(a))
+    cm.process_folder(src, lib)
+    assert calls == []
+
+
+def test_long_names_fit_windows_path_limit(cm, tmp_path, monkeypatch):
+    monkeypatch.setattr(cm, "IS_WINDOWS", True)
+    deep = tmp_path / ("d" * 60) / ("e" * 60)
+    name = cm._library_filename("Artist", "T" * 150, "Some Remix", ".mp3", deep)
+    assert len(str(deep.resolve() / name)) <= cm.WINDOWS_PATH_BUDGET
+    assert name.startswith("Artist - TTTT") and name.endswith(".mp3")
+
+
+def test_itunes_results_cached_on_disk(cm, monkeypatch):
+    monkeypatch.setattr(cm, "_itunes_cache", {})
+    cm._itunes_cache_put("a b", [{"trackName": "B", "artistName": "A", "x": 1}])
+    cm.save_itunes_cache()
+    monkeypatch.setattr(cm, "_itunes_cache", {})
+    cm._itunes_disk.update(loaded=False, data={})
+    assert cm._itunes_cache_get("a b") == [{"trackName": "B", "artistName": "A"}]
+
+
+def test_empty_trash_drops_undo_steps_that_need_it(cm, tmp_path, monkeypatch):
+    lib, src = tmp_path / "lib", tmp_path / "in"
+    make_mp3(src / "A - B.mp3")
+    cm.process_folder(src, lib)                       # undo step 1: import
+    make_mp3(lib / "A - B (Original Mix).mp3")
+    monkeypatch.setattr(cm, "_ASSUME_YES", True)
+    cm.remove_duplicates(lib)                         # undo step 2: trash
+    cm.empty_trash(lib)
+    history = cm._load_history()
+    assert [e["operation"] for e in history] == ["Import"]
