@@ -3,6 +3,7 @@ are generated in pure Python, so these run anywhere (incl. Windows CI)."""
 
 import importlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -428,3 +429,41 @@ def test_empty_trash_drops_undo_steps_that_need_it(cm, tmp_path, monkeypatch):
     cm.empty_trash(lib)
     history = cm._load_history()
     assert [e["operation"] for e in history] == ["Import"]
+
+
+# ── Built-in (release) API keys ─────────────────────────────────────────────
+
+def test_builtin_keys_are_defaults_never_saved(tmp_path, monkeypatch):
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "cratemate_defaults.env").write_text(
+        "GEMINI_API_KEY=builtin-gemini-0123456789\nSPOTIFY_CLIENT_ID=builtin-id\n",
+        encoding="utf-8")
+    monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
+    monkeypatch.setenv("CRATEMATE_CONFIG_DIR", str(tmp_path / "config"))
+    for key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET",
+                "DISCOGS_USER_TOKEN", "GEMINI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    import cratemate
+    try:
+        mod = importlib.reload(cratemate)
+        assert mod.GEMINI_API_KEY == "builtin-gemini-0123456789"
+        assert mod.SPOTIFY_CLIENT_ID == "builtin-id"
+        assert mod._mask_key(mod.GEMINI_API_KEY) == "built in"
+
+        # Saving another key must not copy the built-in ones into .env
+        mod._save_api_keys({"DISCOGS_USER_TOKEN": "mine"})
+        env = (tmp_path / "config" / ".env").read_text(encoding="utf-8")
+        assert "builtin" not in env and "DISCOGS_USER_TOKEN=mine" in env
+
+        # The user's own key wins; removing it falls back to the built-in one
+        mod._save_api_keys({"GEMINI_API_KEY": "my-own-key"})
+        assert mod.GEMINI_API_KEY == "my-own-key"
+        mod._save_api_keys({"GEMINI_API_KEY": ""})
+        assert mod.GEMINI_API_KEY == "builtin-gemini-0123456789"
+        assert "GEMINI" not in (tmp_path / "config" / ".env").read_text(encoding="utf-8")
+    finally:
+        for key in ("SPOTIFY_CLIENT_ID", "GEMINI_API_KEY", "DISCOGS_USER_TOKEN"):
+            os.environ.pop(key, None)
+        monkeypatch.undo()
+        importlib.reload(cratemate)

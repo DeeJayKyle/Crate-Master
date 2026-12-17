@@ -32,7 +32,7 @@ from pathlib import Path
 
 import mediafile
 import requests
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from PIL import Image
 
 IS_WINDOWS = sys.platform == "win32"
@@ -66,6 +66,27 @@ CONFIG_DIR = _default_config_dir()
 # .exe), fall back to the program directory (local dev or portable installs).
 load_dotenv(CONFIG_DIR / ".env", encoding="utf-8")
 load_dotenv(_SCRIPT_DIR / ".env", override=False, encoding="utf-8")
+
+# API keys built into a release (the build writes GitHub secrets into this file
+# and seals it inside the .exe). They are only defaults: keys the user saves
+# always win, and built-in values are never copied into the user's .env.
+BUNDLED_ENV_NAME = "cratemate_defaults.env"
+
+
+def _load_builtin_keys() -> dict[str, str]:
+    path = Path(getattr(sys, "_MEIPASS", _SCRIPT_DIR)) / BUNDLED_ENV_NAME
+    if not path.is_file():
+        return {}
+    try:
+        return {k: v.strip() for k, v in dotenv_values(path, encoding="utf-8").items()
+                if v and v.strip()}
+    except (OSError, UnicodeDecodeError):
+        return {}
+
+
+BUILTIN_KEYS = _load_builtin_keys()
+for _k, _v in BUILTIN_KEYS.items():
+    os.environ.setdefault(_k, _v)
 
 
 def _setup_console() -> None:
@@ -4270,6 +4291,8 @@ def _mask_key(key: str) -> str:
     """Mask an API key for display, showing only the first 6 and last 4 chars."""
     if not key:
         return f"{C_RED}not set{C_RESET}"
+    if key in BUILTIN_KEYS.values():
+        return "built in"
     if len(key) <= 12:
         return key[:3] + "..."
     return f"{key[:6]}...{key[-4:]}"
@@ -4335,9 +4358,10 @@ def _save_api_keys(updates: dict[str, str]) -> None:
     env = {k: globals()[k] for k in _API_KEY_NAMES}
     env.update(_read_env_file())  # overlay with anything already in .env
     env.update(updates)
-    _write_env_file({k: v for k, v in env.items() if v})
+    _write_env_file({k: v for k, v in env.items() if v and v != BUILTIN_KEYS.get(k)})
     for k, v in updates.items():
-        _set_runtime_key(k, v)
+        # Removing your own key falls back to the built-in one, if any.
+        _set_runtime_key(k, v or BUILTIN_KEYS.get(k, ""))
 
 
 def _update_api_key(env_key: str, label: str) -> None:

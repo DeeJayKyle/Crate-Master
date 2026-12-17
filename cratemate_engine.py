@@ -23,6 +23,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -49,6 +50,13 @@ class Channel:
                 self._stream.flush()
             except (OSError, ValueError):
                 pass  # the app went away; the stdin loop will notice and exit
+
+
+# Terminal-only advice that makes no sense in the app (menu letters, flags).
+_CLI_HINT = re.compile(r"Undo with 'u'|--undo|--empty-trash|'t' \(Empty trash\)")
+_CLI_REWRITES = [(re.compile(r"configure in Settings \(s\)"), "add it in Settings"),
+                 (re.compile(r"Settings \(s\)"), "Settings"),
+                 (re.compile(r"Install with: pip install numpy"), "")]
 
 
 class LogStream(io.TextIOBase):
@@ -81,6 +89,10 @@ class LogStream(io.TextIOBase):
 
     def _emit(self, line: str) -> None:
         line = line.split("\r")[-1].rstrip()  # keep only the final \r-overwrite
+        if _CLI_HINT.search(line):
+            return
+        for pattern, repl in _CLI_REWRITES:
+            line = pattern.sub(repl, line)
         self._channel.send({"event": "log", "text": line})
 
 
@@ -197,8 +209,10 @@ class Engine:
         keys = {}
         for name in cm._API_KEY_NAMES:
             v = getattr(cm, name, "") or ""
-            keys[name] = {"set": bool(v),
-                          "masked": (v[:4] + "…" + v[-4:]) if len(v) > 12 else
+            builtin = bool(v) and v == cm.BUILTIN_KEYS.get(name)
+            keys[name] = {"set": bool(v), "builtin": builtin,
+                          "masked": "" if builtin else
+                                    (v[:4] + "…" + v[-4:]) if len(v) > 12 else
                                     ("•" * min(len(v), 8))}
         trash_files = trash_bytes = 0
         for r in cm._trash_roots(lib):

@@ -1,0 +1,394 @@
+import { ReactNode, useMemo } from "react";
+import { ArrowRight, CheckCircle2, ImageOff, ListChecks } from "lucide-react";
+import { formatBytes, Report, Run } from "./store";
+import { Bars, Empty, Stat } from "./ui";
+
+const LIMIT = 500; // rows rendered per table; the log has everything
+
+function of(run: Run, kind: string) {
+  return run.reports.filter((r) => r.kind === kind).map((r) => r.data);
+}
+function last(run: Run, kind: string) {
+  const all = of(run, kind);
+  return all[all.length - 1];
+}
+
+function Table({ head, children, count }: { head: ReactNode[]; children: ReactNode; count?: number }) {
+  return (
+    <>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              {head.map((h, i) => (
+                <th key={i}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>{children}</tbody>
+        </table>
+      </div>
+      {count !== undefined && count > LIMIT && (
+        <div className="small muted" style={{ marginTop: 8 }}>
+          Showing the first {LIMIT} of {count}. The full list is in the activity log.
+        </div>
+      )}
+    </>
+  );
+}
+
+const STATUS: Record<string, [string, string]> = {
+  imported: ["Imported", "green"],
+  preview: ["Would import", "accent"],
+  exists: ["Already in library", ""],
+  unparsed: ["Couldn't read name", "amber"],
+  error: ["Error", "red"],
+  embedded: ["Cover added", "green"],
+  not_found: ["Not found", "amber"],
+  converted: ["Converted", "green"],
+  failed: ["Failed", "red"],
+};
+
+function StatusBadge({ s }: { s: string }) {
+  const [label, tone] = STATUS[s] ?? [s, ""];
+  return <span className={`badge ${tone}`}>{label}</span>;
+}
+
+function trackName(d: any) {
+  if (!d.title) return <span className="muted">—</span>;
+  return (
+    <>
+      {d.artist ? <span>{d.artist} — </span> : null}
+      <strong style={{ fontWeight: 600 }}>{d.title}</strong>
+      {d.mix ? <span className="muted"> ({d.mix})</span> : null}
+    </>
+  );
+}
+
+function ImportResults({ run }: { run: Run }) {
+  const files = of(run, "import_file");
+  const sum = last(run, "import_summary");
+  const genres = useMemo(
+    () => (sum ? (Object.entries(sum.genres) as [string, number][]).sort((a, b) => b[1] - a[1]).slice(0, 12) : []),
+    [sum],
+  );
+  return (
+    <>
+      {sum && (
+        <div className="grid grid-4" style={{ marginBottom: 16 }}>
+          <Stat label={sum.dry_run ? "Would import" : "Imported"} value={sum.imported} tone="green" testId="stat-imported" />
+          <Stat label="Already in library" value={sum.existing} />
+          <Stat label="Couldn't read" value={sum.unparsed + sum.errors} tone={sum.unparsed + sum.errors ? "amber" : undefined} />
+          <Stat
+            label="Cover art found"
+            value={sum.covers.itunes + sum.covers.spotify + sum.covers.discogs}
+            foot={`iTunes ${sum.covers.itunes} · Spotify ${sum.covers.spotify} · Discogs ${sum.covers.discogs}`}
+          />
+        </div>
+      )}
+      {genres.length > 0 && (
+        <div className="card" style={{ marginBottom: 16 }}>
+          <div className="card-title">Genres</div>
+          <div className="card-sub">How the imported tracks were classified.</div>
+          <Bars data={genres} />
+        </div>
+      )}
+      {files.length > 0 && (
+        <Table head={["Status", "File", "Result", "Genre", "Art"]} count={files.length}>
+          {files.slice(0, LIMIT).map((d, i) => (
+            <tr key={i}>
+              <td>
+                <StatusBadge s={d.status} />
+              </td>
+              <td className="ellipsis" style={{ maxWidth: 260 }} title={d.file}>
+                {d.file}
+              </td>
+              <td>{d.status === "error" ? <span className="muted">{d.error}</span> : trackName(d)}</td>
+              <td className="muted">{d.genre ?? ""}</td>
+              <td>{d.art === undefined ? "" : d.art ? <CheckCircle2 size={15} color="var(--green)" /> : <ImageOff size={15} color="var(--muted)" />}</td>
+            </tr>
+          ))}
+        </Table>
+      )}
+    </>
+  );
+}
+
+function CoverResults({ run }: { run: Run }) {
+  const rows = of(run, "cover");
+  if (!rows.length) return null;
+  const found = rows.filter((r) => r.source).length;
+  return (
+    <>
+      <div className="grid grid-3" style={{ marginBottom: 16 }}>
+        <Stat label="Tracks without art" value={rows.length} />
+        <Stat label="Covers found" value={found} tone="green" />
+        <Stat label="Still missing" value={rows.length - found} tone={rows.length - found ? "amber" : undefined} />
+      </div>
+      <Table head={["Status", "Track", "Source"]} count={rows.length}>
+        {rows.slice(0, LIMIT).map((d, i) => (
+          <tr key={i}>
+            <td>
+              <StatusBadge s={d.status === "preview" ? "preview_cover" : d.status} />
+            </td>
+            <td>{d.file}</td>
+            <td className="muted">{d.source ?? "—"}</td>
+          </tr>
+        ))}
+      </Table>
+    </>
+  );
+}
+STATUS.preview_cover = ["Cover found", "accent"];
+
+function TagResults({ run }: { run: Run }) {
+  const rows = of(run, "tag_change");
+  if (!rows.length) return null;
+  return (
+    <>
+      <div className="grid grid-3" style={{ marginBottom: 16 }}>
+        <Stat label={rows[0].dry_run ? "Tracks to update" : "Tracks updated"} value={rows.length} tone="green" />
+        <Stat label="Fields changed" value={rows.reduce((a, r) => a + r.changes.length, 0)} />
+        <Stat label="Names corrected" value={rows.filter((r) => r.changes.some((c: any) => c.field === "artist" || c.field === "title")).length} />
+      </div>
+      <Table head={["Track", "Changes"]} count={rows.length}>
+        {rows.slice(0, LIMIT).map((d, i) => (
+          <tr key={i}>
+            <td style={{ width: "36%" }}>{d.file}</td>
+            <td>
+              {d.changes.map((c: any, j: number) => (
+                <div key={j} className="small">
+                  <span className="badge" style={{ marginRight: 8 }}>
+                    {c.field}
+                  </span>
+                  <span className="muted">{c.old || "(empty)"}</span>
+                  <ArrowRight size={12} className="arrow" />
+                  {c.new}
+                </div>
+              ))}
+            </td>
+          </tr>
+        ))}
+      </Table>
+    </>
+  );
+}
+
+export function DedupPlan({ plan, compact }: { plan: any; compact?: boolean }) {
+  const groups = plan.groups as any[];
+  const removeCount = groups.reduce((a, g) => a + g.remove.length, 0);
+  const shown = compact ? groups.slice(0, 6) : groups.slice(0, 200);
+  return (
+    <>
+      {!compact && (
+        <div className="grid grid-3" style={{ marginBottom: 16 }}>
+          <Stat label="Duplicate groups" value={groups.length} />
+          <Stat label={plan.dry_run ? "Copies to remove" : "Extra copies"} value={removeCount} tone="amber" />
+          <Stat label={plan.dry_run ? "Space to free" : "Space"} value={formatBytes(plan.bytes)} tone="green" />
+        </div>
+      )}
+      {shown.map((g, i) => (
+        <div className="group" key={i}>
+          <div className="group-title">{g.label}</div>
+          <div className="file-line">
+            <span className="badge green">Keep</span>
+            <span className="mono ellipsis">{g.keep}</span>
+          </div>
+          {g.remove.map((r: any, j: number) => (
+            <div className="file-line" key={j}>
+              <span className="badge red">Remove</span>
+              <span className="mono ellipsis">{r.path}</span>
+              <span className="spacer" />
+              <span className="muted small">{formatBytes(r.size)}</span>
+            </div>
+          ))}
+        </div>
+      ))}
+      {groups.length > shown.length && <div className="small muted" style={{ marginTop: 8 }}>…and {groups.length - shown.length} more groups.</div>}
+    </>
+  );
+}
+
+export function CleanPlan({ plan, compact }: { plan: any; compact?: boolean }) {
+  const rows = plan.matches as any[];
+  return (
+    <>
+      {!compact && (
+        <div className="grid grid-2" style={{ marginBottom: 16 }}>
+          <Stat label="Files already in library" value={rows.length} tone="amber" />
+          <Stat label="Space to free" value={formatBytes(plan.bytes)} tone="green" />
+        </div>
+      )}
+      <Table head={["Source file", "Matches", "Size"]} count={compact ? undefined : rows.length}>
+        {rows.slice(0, compact ? 8 : LIMIT).map((d, i) => (
+          <tr key={i}>
+            <td className="mono ellipsis" style={{ maxWidth: 280 }} title={d.path}>
+              {d.path}
+            </td>
+            <td>{d.match}</td>
+            <td className="num muted">{formatBytes(d.size)}</td>
+          </tr>
+        ))}
+      </Table>
+      {compact && rows.length > 8 && <div className="small muted" style={{ marginTop: 8 }}>…and {rows.length - 8} more.</div>}
+    </>
+  );
+}
+
+export function RenamePlan({ plan, compact }: { plan: any; compact?: boolean }) {
+  const rows = plan.renames as any[];
+  return (
+    <>
+      {!compact && (
+        <div className="grid grid-3" style={{ marginBottom: 16 }}>
+          <Stat label="Files to rename" value={rows.length} tone="accent" />
+          <Stat label="Already clean" value={plan.unchanged} />
+          <Stat label="Skipped (name taken)" value={plan.conflicts} tone={plan.conflicts ? "amber" : undefined} />
+        </div>
+      )}
+      <Table head={["Current name", "New name"]} count={compact ? undefined : rows.length}>
+        {rows.slice(0, compact ? 8 : LIMIT).map((d, i) => (
+          <tr key={i}>
+            <td className="muted ellipsis" style={{ maxWidth: 320 }} title={d.old}>
+              {d.old}
+            </td>
+            <td>{d.new}</td>
+          </tr>
+        ))}
+      </Table>
+      {compact && rows.length > 8 && <div className="small muted" style={{ marginTop: 8 }}>…and {rows.length - 8} more.</div>}
+    </>
+  );
+}
+
+function ConvertResults({ run }: { run: Run }) {
+  const rows = of(run, "convert");
+  if (!rows.length) return null;
+  const done = rows.filter((r) => r.status === "converted" || r.status === "preview");
+  const saved = done.reduce((a, r) => a + (r.before - (r.after ?? r.before)), 0);
+  return (
+    <>
+      <div className="grid grid-3" style={{ marginBottom: 16 }}>
+        <Stat label={run.options.dry_run ? "Would convert" : "Converted"} value={done.length} tone="green" />
+        <Stat label={run.options.dry_run ? "Estimated saving" : "Space saved"} value={formatBytes(saved)} tone="accent" />
+        <Stat label="Skipped / failed" value={rows.length - done.length} />
+      </div>
+      <Table head={["Status", "File", "FLAC", "MP3"]} count={rows.length}>
+        {rows.slice(0, LIMIT).map((d, i) => (
+          <tr key={i}>
+            <td>
+              <StatusBadge s={d.status === "exists" ? "mp3_exists" : d.status === "preview" ? "preview_convert" : d.status} />
+            </td>
+            <td>{d.file}</td>
+            <td className="num muted">{formatBytes(d.before)}</td>
+            <td className="num">{d.after ? (d.status === "preview" ? "~" : "") + formatBytes(d.after) : "—"}</td>
+          </tr>
+        ))}
+      </Table>
+    </>
+  );
+}
+STATUS.mp3_exists = ["MP3 exists", ""];
+STATUS.preview_convert = ["Would convert", "accent"];
+
+function GenreResults({ run }: { run: Run }) {
+  const g = last(run, "genres");
+  if (!g) return null;
+  const counts = (Object.entries(g.counts) as [string, number][]).sort((a, b) => b[1] - a[1]);
+  const unclassified = (g.tracks as any[]).filter((t) => !t.genre).length;
+  return (
+    <>
+      <div className="grid grid-3" style={{ marginBottom: 16 }}>
+        <Stat label="Tracks classified" value={g.tracks.length - unclassified} tone="green" />
+        <Stat label="Genres" value={counts.length} />
+        <Stat label="Left unchanged" value={unclassified} tone={unclassified ? "amber" : undefined} />
+      </div>
+      <div className="cols">
+        <div className="card">
+          <div className="card-title">Genre breakdown</div>
+          <div className="card-sub">{g.dry_run ? "Preview — no tags written." : "Tags written to your files."}</div>
+          <Bars data={counts} />
+        </div>
+        <Table head={["Track", "Genre"]} count={g.tracks.length}>
+          {(g.tracks as any[]).slice(0, LIMIT).map((t, i) => (
+            <tr key={i}>
+              <td className="ellipsis" style={{ maxWidth: 240 }} title={t.file}>
+                {t.file}
+              </td>
+              <td>{t.genre ? <span className="badge accent">{t.genre}</span> : <span className="muted">—</span>}</td>
+            </tr>
+          ))}
+        </Table>
+      </div>
+    </>
+  );
+}
+
+const VERDICT: Record<string, [string, string]> = {
+  OK: ["OK", "green"],
+  SUSPECT: ["Suspect", "amber"],
+  "LIKELY FAKE": ["Likely fake", "red"],
+  SKIPPED: ["Skipped", ""],
+};
+
+function BitrateResults({ run }: { run: Run }) {
+  const rows = of(run, "bitrate");
+  const sum = last(run, "bitrate_summary");
+  if (!rows.length) return null;
+  const order: Record<string, number> = { "LIKELY FAKE": 0, SUSPECT: 1, OK: 2, SKIPPED: 3 };
+  const sorted = [...rows].sort((a, b) => (order[a.verdict] ?? 9) - (order[b.verdict] ?? 9));
+  const count = (v: string) => rows.filter((r) => r.verdict === v).length;
+  return (
+    <>
+      <div className="grid grid-4" style={{ marginBottom: 16 }}>
+        <Stat label="OK" value={sum?.ok ?? count("OK")} tone="green" />
+        <Stat label="Suspect" value={sum?.suspect ?? count("SUSPECT")} tone="amber" foot="Review in a spectrogram" />
+        <Stat label="Likely fake" value={sum?.fake ?? count("LIKELY FAKE")} tone="red" foot="Upscaled from lower quality" />
+        <Stat label="Skipped" value={sum?.skipped ?? count("SKIPPED")} foot="Too short or unreadable" />
+      </div>
+      <Table head={["Verdict", "Track", "Claimed", "Cutoff", "Real quality", "Confidence"]} count={rows.length}>
+        {sorted.slice(0, LIMIT).map((d, i) => {
+          const [label, tone] = VERDICT[d.verdict] ?? [d.verdict, ""];
+          return (
+            <tr key={i}>
+              <td>
+                <span className={`badge ${tone}`}>{label}</span>
+              </td>
+              <td className="ellipsis" style={{ maxWidth: 300 }} title={d.path}>
+                {d.file}
+              </td>
+              <td className="muted">{d.claimed}</td>
+              <td className="num">{d.cutoff_khz ? `${d.cutoff_khz.toFixed(1)} kHz` : "—"}</td>
+              <td>{d.verdict === "OK" || !d.true_bitrate ? <span className="muted">—</span> : `~${d.true_bitrate}`}</td>
+              <td className="num muted">{d.confidence ?? "—"}</td>
+            </tr>
+          );
+        })}
+      </Table>
+    </>
+  );
+}
+
+export function RunResults({ run }: { run: Run }) {
+  const has = (k: string) => run.reports.some((r: Report) => r.kind === k);
+  let body: ReactNode = null;
+  if (has("import_file") || has("import_summary")) body = <ImportResults run={run} />;
+  else if (has("cover")) body = <CoverResults run={run} />;
+  else if (has("tag_change")) body = <TagResults run={run} />;
+  else if (has("dedup_plan")) body = <DedupPlan plan={last(run, "dedup_plan")} />;
+  else if (has("clean_plan")) body = <CleanPlan plan={last(run, "clean_plan")} />;
+  else if (has("rename_plan")) body = <RenamePlan plan={last(run, "rename_plan")} />;
+  else if (has("convert")) body = <ConvertResults run={run} />;
+  else if (has("genres")) body = <GenreResults run={run} />;
+  else if (has("bitrate")) body = <BitrateResults run={run} />;
+
+  if (!body) {
+    if (run.status === "running") return null;
+    return (
+      <Empty icon={<ListChecks size={30} />} title={run.status === "error" ? "Stopped with an error" : "Nothing to do"}>
+        {run.status === "error" ? run.error : "Everything already looks good — see the activity log for details."}
+      </Empty>
+    );
+  }
+  return <>{body}</>;
+}

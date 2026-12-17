@@ -1,0 +1,294 @@
+import { useSyncExternalStore } from "react";
+import { engine, EngineMessage } from "./engine";
+
+export type KeyName = "GEMINI_API_KEY" | "SPOTIFY_CLIENT_ID" | "SPOTIFY_CLIENT_SECRET" | "DISCOGS_USER_TOKEN";
+
+export interface AppState {
+  version: string;
+  library_dir: string;
+  library_exists: boolean;
+  track_count: number;
+  config_dir: string;
+  keys: Record<KeyName, { set: boolean; masked: string; builtin?: boolean }>;
+  ffmpeg: boolean;
+  ffmpeg_hint: string;
+  numpy: boolean;
+  history: { operation: string; timestamp: string; count: number }[];
+  trash: { files: number; bytes: number };
+  task: TaskInfo | null;
+}
+
+export interface TaskInfo {
+  tid: number;
+  name: string;
+  title: string;
+  options: Record<string, unknown>;
+  cancellable: boolean;
+}
+
+export interface Report {
+  kind: string;
+  data: any;
+}
+
+export interface Run extends TaskInfo {
+  status: "running" | "done" | "cancelled" | "error";
+  error?: string | null;
+  seconds?: number;
+  reports: Report[];
+  startedAt: number;
+}
+
+export interface Progress {
+  current: number;
+  total: number;
+  message: string;
+  eta: string;
+}
+
+export interface LogLine {
+  tid: number | null;
+  text: string;
+}
+
+export interface Toast {
+  id: number;
+  tone: "success" | "warning" | "error" | "info";
+  title: string;
+  body?: string;
+}
+
+export interface Store {
+  connected: boolean;
+  engineError: string | null;
+  app: AppState | null;
+  task: TaskInfo | null;
+  progress: Progress | null;
+  logs: LogLine[];
+  runs: Record<string, Run>;
+  confirm: { cid: number; text: string; tid: number | null } | null;
+  toasts: Toast[];
+}
+
+const MAX_LOG = 4000;
+
+let state: Store = {
+  connected: false,
+  engineError: null,
+  app: null,
+  task: null,
+  progress: null,
+  logs: [],
+  runs: {},
+  confirm: null,
+  toasts: [],
+};
+
+const subscribers = new Set<() => void>();
+
+function set(patch: Partial<Store> | ((s: Store) => Partial<Store>)) {
+  const p = typeof patch === "function" ? patch(state) : patch;
+  state = { ...state, ...p };
+  subscribers.forEach((fn) => fn());
+}
+
+export function useStore<T>(select: (s: Store) => T): T {
+  return useSyncExternalStore(
+    (fn) => {
+      subscribers.add(fn);
+      return () => subscribers.delete(fn);
+    },
+    () => select(state),
+  );
+}
+
+export const getState = () => state;
+
+let toastSeq = 0;
+export function toast(t: Omit<Toast, "id">) {
+  const id = ++toastSeq;
+  set((s) => ({ toasts: [...s.toasts.slice(-2), { ...t, id }] }));
+  setTimeout(() => dismissToast(id), t.tone === "error" ? 9000 : 4500);
+}
+export function dismissToast(id: number) {
+  set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+}
+
+const runKeyByTid = new Map<number, string>();
+
+function onMessage(msg: EngineMessage) {
+  switch (msg.event) {
+    case "ready":
+      set({ connected: true, engineError: null });
+      refresh();
+      break;
+    case "engine_exit":
+      set({ connected: false, task: null, progress: null, confirm: null, engineError: String(msg.text || "stopped") });
+      break;
+    case "log": {
+      const tid = state.task?.tid ?? null;
+      set((s) => {
+        const logs = s.logs.length >= MAX_LOG ? s.logs.slice(-MAX_LOG + 500) : s.logs.slice();
+        logs.push({ tid, text: String(msg.text ?? "") });
+        return { logs };
+      });
+      break;
+    }
+    case "progress":
+      if (msg.done) set({ progress: null });
+      else
+        set({
+          progress: {
+            current: Number(msg.current ?? 0),
+            total: Number(msg.total ?? 1),
+            message: String(msg.message ?? ""),
+            eta: String(msg.eta ?? ""),
+          },
+        });
+      break;
+    case "task_started": {
+      const info = msg as unknown as TaskInfo;
+      const key = runKey(info.name, info.options);
+      runKeyByTid.set(info.tid, key);
+      set((s) => ({
+        task: info,
+        progress: null,
+        runs: { ...s.runs, [key]: { ...info, status: "running", reports: [], startedAt: Date.now() } },
+      }));
+      break;
+    }
+    case "report": {
+      const tid = Number(msg.task);
+      const key = runKeyByTid.get(tid);
+      if (!key) break;
+      set((s) => {
+        const run = s.runs[key];
+        if (!run) return {};
+        return { runs: { ...s.runs, [key]: { ...run, reports: [...run.reports, { kind: String(msg.kind), data: msg.data }] } } };
+      });
+      break;
+    }
+    case "confirm":
+      set({ confirm: { cid: Number(msg.cid), text: String(msg.text), tid: state.task?.tid ?? null } });
+      break;
+    case "task_finished": {
+      const tid = Number(msg.tid);
+      const key = runKeyByTid.get(tid);
+      const status = msg.status as Run["status"];
+      set((s) => {
+        const run = key ? s.runs[key] : undefined;
+        return {
+          task: null,
+          progress: null,
+          confirm: null,
+          runs: run ? { ...s.runs, [key!]: { ...run, status, error: msg.error as string | null, seconds: Number(msg.seconds) } } : s.runs,
+        };
+      });
+      const title = String(msg.title);
+      const preview = !!(msg.options as Record<string, unknown> | undefined)?.dry_run;
+      if (status === "done")
+        toast(
+          preview
+            ? { tone: "info", title: `${title}: preview ready`, body: "Nothing was changed. Review the results, then apply." }
+            : { tone: "success", title: `${title} finished`, body: `Took ${formatSeconds(Number(msg.seconds))}` },
+        );
+      else if (status === "cancelled") toast({ tone: "warning", title: `${title} cancelled`, body: "Anything already done can be reverted from History." });
+      else toast({ tone: "error", title: `${title} failed`, body: String(msg.error ?? "") });
+      refresh();
+      break;
+    }
+  }
+}
+
+/** Preview (dry run) and real runs of the same tool keep separate results. */
+export function runKey(name: string, options: Record<string, unknown> = {}) {
+  return options.dry_run ? `${name}:preview` : name;
+}
+
+export function formatSeconds(s: number) {
+  if (!isFinite(s)) return "";
+  if (s < 1) return "under a second";
+  if (s < 60) return `${Math.round(s)}s`;
+  return `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
+}
+
+export function formatBytes(n: number) {
+  if (!n) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return `${n >= 10 || i === 0 ? Math.round(n) : n.toFixed(1)} ${units[i]}`;
+}
+
+let refreshing: Promise<void> | null = null;
+export function refresh() {
+  if (refreshing) return refreshing;
+  refreshing = engine
+    .call<AppState>("get_state")
+    .then((app) => set({ app, task: app.task ?? state.task }))
+    .catch((e) => console.warn(e))
+    .finally(() => {
+      refreshing = null;
+    });
+  return refreshing;
+}
+
+export async function runTask(name: string, options: Record<string, unknown> = {}) {
+  try {
+    await engine.call("run_task", { task: name, options });
+  } catch (e) {
+    toast({ tone: "error", title: "Couldn't start", body: (e as Error).message });
+  }
+}
+
+export async function cancelTask() {
+  const r = await engine.call<{ ok: boolean }>("cancel");
+  if (!r.ok) toast({ tone: "info", title: "This step can't be stopped halfway", body: "It will finish in a moment." });
+}
+
+export async function answerConfirm(ok: boolean) {
+  const c = state.confirm;
+  if (!c) return;
+  set({ confirm: null });
+  await engine.call("confirm_reply", { cid: c.cid, ok });
+}
+
+export async function setLibrary(path: string) {
+  try {
+    await engine.call("set_library_dir", { path });
+    await refresh();
+    toast({ tone: "success", title: "Library folder changed", body: path });
+  } catch (e) {
+    toast({ tone: "error", title: "Couldn't use that folder", body: (e as Error).message });
+  }
+}
+
+export async function setKey(name: KeyName, value: string) {
+  await engine.call("set_api_key", { name, value });
+  await refresh();
+}
+
+export async function openPath(path?: string, create = false) {
+  await engine.call("open_path", { path, create });
+}
+
+export function clearLogs() {
+  set({ logs: [] });
+}
+
+export async function connect() {
+  engine.on(onMessage);
+  await engine.start();
+  // If "ready" was missed (e.g. a page reload while the engine kept running)
+  // a ping tells us it's alive.
+  try {
+    await engine.call("ping");
+    set({ connected: true });
+    await refresh();
+  } catch {
+    /* waits for "ready" */
+  }
+}
