@@ -8,7 +8,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB.svg)](https://python.org)
 
-A command-line tool that cleans up downloaded music files and organizes them into a DJ-ready library. Parses filenames, fetches cover art and metadata from iTunes (no key needed), with optional Spotify and Discogs lookups, optionally uses Gemini AI for intelligent tagging, and copies everything to your library with clean names and embedded tags. Runs on Windows, macOS and Linux — Windows users can download a standalone `.exe`.
+A Windows desktop app (and command-line tool) that cleans up downloaded music files and organizes them into a DJ-ready library. Parses filenames, fetches cover art and metadata from iTunes (no key needed), with optional Spotify and Discogs lookups, optionally uses Gemini AI for intelligent tagging, and copies everything to your library with clean names and embedded tags. Windows users get a full desktop app with an installer; the command-line version runs on Windows, macOS and Linux.
+
+<p align="center">
+  <img src="docs/screenshot-dashboard.png" alt="CrateMate desktop app" width="860">
+</p>
 
 **Your originals are never touched.** CrateMate only copies, never moves or deletes source files during import.
 
@@ -20,7 +24,14 @@ CrateMate takes a messy downloads folder and turns it into a clean, tagged, cove
 
 ## Quick start
 
-### Windows app (no Python needed)
+### Windows desktop app (recommended)
+
+1. From the [latest release](https://github.com/deejaykyle/crate-master/releases/latest), download **`CrateMate-<version>-Setup.exe`** (or the `.msi` for managed/IT installs).
+2. Run it. It installs for your user only — no admin rights needed — and adds CrateMate to the Start menu.
+
+Everything is included: FFmpeg for FLAC→MP3 and quality analysis, and the spectrum analyser. Every tool has a **Preview** button that shows exactly what would change, destructive steps show the exact files in a confirmation dialog, progress is live with a Cancel button, and **History & trash** undoes any operation.
+
+### Windows command-line version (no install)
 
 1. From the [latest release](https://github.com/deejaykyle/crate-master/releases/latest), download one of:
    - `CrateMate-<version>-windows-x64-with-ffmpeg.zip` — **recommended**, everything included (bundles an LGPL FFmpeg build for FLAC→MP3 conversion and fake-bitrate detection)
@@ -196,7 +207,7 @@ On first run, a setup wizard walks through everything. Change settings anytime v
 
 ### API keys
 
-All keys are optional - CrateMate degrades gracefully if any are missing.
+All keys are optional - CrateMate degrades gracefully if any are missing. In the desktop app, add them under **Settings → Online services**.
 
 | Key | Purpose | Get it |
 |-----|---------|--------|
@@ -205,6 +216,12 @@ All keys are optional - CrateMate degrades gracefully if any are missing.
 | `GEMINI_API_KEY` | AI filename parsing, genre tagging | [Google AI Studio](https://aistudio.google.com/apikey) |
 
 Copy `.env.example` to `.env` in the config folder and fill in your keys, or use the built-in setup wizard / Settings menu (enter `-` to clear a key). For a portable Windows install, a `.env` next to `CrateMate.exe` also works.
+
+#### Keys built into a release
+
+So that the app works right after installing, a release can come with keys already included. Add any of these as **repository secrets** (GitHub → Settings → Secrets and variables → Actions): `GEMINI_API_KEY`, `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `DISCOGS_USER_TOKEN`. Release builds (tags and `main`) put them inside the app. They are never committed to the repository or included in branch or pull-request builds. Settings shows them as **Built in**. A key the user saves replaces the built-in one, and removing it switches back.
+
+> **Built-in keys can be extracted.** Anyone who downloads a public release can pull them out of the program, so treat them as shared. Use keys with no billing attached (Gemini's free tier, a Spotify app with client-credentials access only), watch their usage, and rotate them if they're abused: update the secret and publish a new release.
 
 ## Dependencies
 
@@ -225,9 +242,11 @@ Copy `.env.example` to `.env` in the config folder and fill in your keys, or use
 ## Project structure
 
 ```
-cratemate.py                 # All application logic (single file)
-tests/                       # Offline test suite (pytest)
-packaging/build_windows.py   # Builds CrateMate.exe with PyInstaller
+cratemate.py                 # All music logic (single file) — also the CLI
+cratemate_engine.py          # JSON-lines bridge the desktop app talks to
+desktop/                     # Windows desktop app: Tauri 2 (Rust) + React + TypeScript
+tests/                       # Offline test suite (pytest), incl. the engine protocol
+packaging/build_windows.py   # Builds CrateMate.exe / cratemate-engine.exe with PyInstaller
 packaging/make_icon.py       # Generates the app icon
 .github/workflows/           # CI: tests on Windows + Linux, builds and publishes the .exe on tags
 CHANGELOG.md                 # Release notes
@@ -236,6 +255,16 @@ requirements.txt             # Dependency list for pip install -r
 .env.example                 # Template for API keys
 LICENSE                      # MIT license
 ```
+
+### How the desktop app is built
+
+The desktop app is a thin, fast native shell around the same tested core the command line uses:
+
+- **Tauri 2 (Rust)** for the window and installer. It uses the WebView2 runtime built into Windows, so the app is a few MB instead of the ~150 MB an Electron app would be.
+- **React + TypeScript** (Vite) for the interface.
+- **The Python core** (`cratemate.py`) runs as a hidden background engine (`cratemate-engine.exe`, built with PyInstaller). It talks to the UI with one JSON message per line: progress, results, confirmation requests and cancel. So every feature works exactly as tested, with no rewrite risk.
+
+See [desktop/README.md](desktop/README.md) to run it in development.
 
 ### Building the Windows app yourself
 
@@ -246,9 +275,9 @@ python packaging/build_windows.py      # → dist\CrateMate.exe and a release zi
 
 Add `--ffmpeg-dir <unzipped LGPL FFmpeg build>` to the `package` step to also produce the `-with-ffmpeg` zip.
 
-Releases are built automatically: pushing a tag like `v1.5.0` (matching `VERSION` in `cratemate.py`) runs the tests, builds the .exe on a Windows runner, bundles a verified LGPL FFmpeg build, runs end-to-end tests of the real .exe (import, duplicates, trash, undo, FLAC→MP3), and publishes a GitHub release. Every branch push runs the same build and uploads the zips as a workflow artifact.
+Releases are built automatically: pushing a tag like `v2.0.0` (matching `VERSION` in `cratemate.py`) runs the tests, builds the .exe on a Windows runner, bundles a verified LGPL FFmpeg build, runs end-to-end tests of the real .exe (import, duplicates, trash, undo, FLAC→MP3), builds the desktop installer (which is then installed silently and smoke-tested on the runner), and publishes a GitHub release. Creating a release on github.com for that tag does the same. Every branch push runs the same build and uploads the zips as a workflow artifact.
 
-**Code signing (optional):** add repository secrets `WINDOWS_CERT_PFX_BASE64` (your code-signing certificate's `.pfx`, base64-encoded) and `WINDOWS_CERT_PASSWORD`; the workflow then signs `CrateMate.exe` before packaging, which removes the SmartScreen warning (immediately with an EV certificate, or once a standard certificate builds reputation).
+**Code signing (optional):** add repository secrets `WINDOWS_CERT_PFX_BASE64` (your code-signing certificate's `.pfx`, base64-encoded) and `WINDOWS_CERT_PASSWORD`; the workflow then signs `CrateMate.exe` and the desktop installers, which removes the SmartScreen warning (immediately with an EV certificate, or once a standard certificate builds reputation).
 
 ## License
 

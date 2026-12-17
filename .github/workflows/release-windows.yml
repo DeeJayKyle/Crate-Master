@@ -28,6 +28,28 @@ jobs:
       - run: python -m pip install -r requirements.txt pytest
       - run: python -m pytest -q tests
 
+  ui-test:
+    name: Desktop UI tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r ../requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - run: npm run build          # type-check + production bundle
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test --trace off
+
   build:
     name: Build CrateMate.exe
     needs: test
@@ -53,6 +75,27 @@ jobs:
           if [ "$app" != "${GITHUB_REF_NAME}" ]; then
             echo "::error::Tag ${GITHUB_REF_NAME} does not match VERSION $app in cratemate.py"; exit 1
           fi
+
+      - name: Built-in API keys (release builds only, from repository secrets)
+        # Repository secrets GEMINI_API_KEY, SPOTIFY_CLIENT_ID,
+        # SPOTIFY_CLIENT_SECRET and DISCOGS_USER_TOKEN, if set, are sealed into
+        # the app so it works without setup. Users can still use their own.
+        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          K_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          K_SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFY_CLIENT_ID }}
+          K_SPOTIFY_CLIENT_SECRET: ${{ secrets.SPOTIFY_CLIENT_SECRET }}
+          K_DISCOGS_USER_TOKEN: ${{ secrets.DISCOGS_USER_TOKEN }}
+        run: |
+          $lines = foreach ($n in 'GEMINI_API_KEY','SPOTIFY_CLIENT_ID','SPOTIFY_CLIENT_SECRET','DISCOGS_USER_TOKEN') {
+            $v = [Environment]::GetEnvironmentVariable("K_$n")
+            if ($v) { "$n=$($v.Trim())" }
+          }
+          if ($lines) {
+            [IO.File]::WriteAllLines("packaging/cratemate_defaults.env", [string[]]$lines)
+            Write-Host "Built-in keys: $(($lines | ForEach-Object { $_.Split('=')[0] }) -join ', ')"
+          } else { Write-Host "No API key secrets set — users add their own in Settings." }
 
       - name: Build
         run: python packaging/build_windows.py build
@@ -191,13 +234,158 @@ jobs:
             dist/CrateMate.exe
             dist/SHA256SUMS.txt
 
+  desktop:
+    name: Build desktop app (installer)
+    needs: [test, ui-test]
+    runs-on: windows-latest
+    env:
+      HAS_CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        run: python -m pip install -r requirements.txt numpy pyinstaller
+      - name: Check versions match
+        shell: bash
+        run: |
+          app=$(python -c "import re;print(re.search(r'^VERSION = \"v([^\"]+)\"', open('cratemate.py',encoding='utf-8').read(), re.M).group(1))")
+          conf=$(python -c "import json;print(json.load(open('desktop/src-tauri/tauri.conf.json'))['version'])")
+          if [ "$app" != "$conf" ]; then echo "::error::tauri.conf.json $conf != cratemate.py $app"; exit 1; fi
+      - name: Built-in API keys (release builds only, from repository secrets)
+        # Repository secrets GEMINI_API_KEY, SPOTIFY_CLIENT_ID,
+        # SPOTIFY_CLIENT_SECRET and DISCOGS_USER_TOKEN, if set, are sealed into
+        # the app so it works without setup. Users can still use their own.
+        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          K_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          K_SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFY_CLIENT_ID }}
+          K_SPOTIFY_CLIENT_SECRET: ${{ secrets.SPOTIFY_CLIENT_SECRET }}
+          K_DISCOGS_USER_TOKEN: ${{ secrets.DISCOGS_USER_TOKEN }}
+        run: |
+          $lines = foreach ($n in 'GEMINI_API_KEY','SPOTIFY_CLIENT_ID','SPOTIFY_CLIENT_SECRET','DISCOGS_USER_TOKEN') {
+            $v = [Environment]::GetEnvironmentVariable("K_$n")
+            if ($v) { "$n=$($v.Trim())" }
+          }
+          if ($lines) {
+            [IO.File]::WriteAllLines("packaging/cratemate_defaults.env", [string[]]$lines)
+            Write-Host "Built-in keys: $(($lines | ForEach-Object { $_.Split('=')[0] }) -join ', ')"
+          } else { Write-Host "No API key secrets set — users add their own in Settings." }
+
+      - name: Build the engine
+        run: python packaging/build_windows.py engine
+      - name: Fetch LGPL FFmpeg for the bundled download
+        id: ffmpeg
+        shell: pwsh
+        run: |
+          $assets = gh api repos/BtbN/FFmpeg-Builds/releases/tags/latest --jq '.assets[].name'
+          # Prefer the newest stable release branch; fall back to master.
+          $pick = $assets | Where-Object { $_ -match '^ffmpeg-n(\d+(\.\d+)*)-latest-win64-lgpl-[\d.]+\.zip$' } |
+                  Sort-Object { [version]($_ -replace '^ffmpeg-n(\d+(\.\d+)*).*','$1' -replace '^(\d+)$','$1.0') } |
+                  Select-Object -Last 1
+          if (-not $pick) { $pick = 'ffmpeg-master-latest-win64-lgpl.zip' }
+          Write-Host "Using $pick"
+          $dl = Join-Path $env:RUNNER_TEMP "ffmpeg-dl"
+          gh release download latest -R BtbN/FFmpeg-Builds -p $pick -D $dl
+          Expand-Archive (Join-Path $dl $pick) -DestinationPath $dl
+          $dir = Get-ChildItem $dl -Directory | Select-Object -First 1
+          $ff = Join-Path $dir.FullName "bin\ffmpeg.exe"
+          & $ff -hide_banner -version | Select-Object -First 1
+          # CrateMate's MP3 conversion needs the LAME encoder — verify it's in this build.
+          $enc = & $ff -hide_banner -encoders
+          if (-not ($enc | Select-String 'libmp3lame')) { throw "this FFmpeg build lacks libmp3lame" }
+          "dir=$($dir.FullName)" >> $env:GITHUB_OUTPUT
+
+      - name: Put the engine and FFmpeg next to the app
+        shell: pwsh
+        run: |
+          $bin = "desktop\src-tauri\binaries"
+          $t = "x86_64-pc-windows-msvc"
+          Copy-Item dist\cratemate-engine.exe "$bin\cratemate-engine-$t.exe"
+          $ff = "${{ steps.ffmpeg.outputs.dir }}"
+          Copy-Item "$ff\bin\ffmpeg.exe"  "$bin\ffmpeg-$t.exe"
+          Copy-Item "$ff\bin\ffprobe.exe" "$bin\ffprobe-$t.exe"
+          Get-ChildItem $bin
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      - name: Build installer
+        working-directory: desktop
+        run: |
+          npm ci
+          npx tauri build
+      - name: Collect installers
+        shell: pwsh
+        run: |
+          $v = (Get-Content desktop\src-tauri\tauri.conf.json | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Force dist-desktop | Out-Null
+          $b = "desktop\src-tauri\target\release\bundle"
+          Copy-Item (Get-ChildItem "$b\nsis\*-setup.exe")[0].FullName "dist-desktop\CrateMate-$v-Setup.exe"
+          Copy-Item (Get-ChildItem "$b\msi\*.msi")[0].FullName "dist-desktop\CrateMate-$v.msi"
+          Get-ChildItem dist-desktop
+      - name: Sign installers
+        if: env.HAS_CERT == 'true'
+        shell: pwsh
+        env:
+          CERT_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_B64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+                      Sort-Object FullName | Select-Object -Last 1
+          Get-ChildItem dist-desktop\* | ForEach-Object {
+            & $signtool.FullName sign /f $pfx /p $env:CERT_PASSWORD /fd sha256 `
+                /tr http://timestamp.digicert.com /td sha256 $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signing failed" }
+          }
+          Remove-Item $pfx
+      - name: Install and smoke test
+        shell: pwsh
+        env:
+          CRATEMATE_CONFIG_DIR: ${{ runner.temp }}\cm-desktop-config
+        run: |
+          $setup = (Get-ChildItem dist-desktop\*-Setup.exe)[0].FullName
+          $p = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exited with $($p.ExitCode)" }
+          $dir = Join-Path $env:LOCALAPPDATA "CrateMate"
+          Get-ChildItem $dir
+          foreach ($f in "CrateMate.exe","cratemate-engine.exe","ffmpeg.exe","ffprobe.exe") {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "installed app is missing $f" }
+          }
+          # The installed engine must answer the app's protocol and find FFmpeg.
+          $out = '{"id":1,"method":"get_state"}' | & (Join-Path $dir "cratemate-engine.exe") --serve
+          $state = ($out | Where-Object { $_ -match '"id": 1' } | ConvertFrom-Json).result
+          if (-not $state) { throw "engine did not answer: $out" }
+          if (-not $state.ffmpeg) { throw "installed engine can't find FFmpeg" }
+          Write-Host "Engine $($state.version) OK; ffmpeg=$($state.ffmpeg) numpy=$($state.numpy)"
+          # Launch the app itself for a few seconds: it must start and stay up.
+          $app = Start-Process (Join-Path $dir "CrateMate.exe") -PassThru
+          Start-Sleep 8
+          if ($app.HasExited) { throw "CrateMate.exe exited immediately (code $($app.ExitCode))" }
+          Stop-Process -Id $app.Id -Force
+          Get-Process cratemate-engine -ErrorAction SilentlyContinue | Stop-Process -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CrateMate-desktop
+          path: dist-desktop/*
+
   release:
     name: Publish GitHub release
     # Tag pushes and releases published on github.com publish/attach the
     # builds. A push to main attaches them to an existing release for the
     # current VERSION, but only if the app code is identical to that tag.
     if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
-    needs: build
+    needs: [build, desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -230,6 +418,18 @@ jobs:
         with:
           name: CrateMate-windows
           path: dist
+      - uses: actions/download-artifact@v4
+        if: steps.target.outputs.tag != ''
+        with:
+          name: CrateMate-desktop
+          path: dist
+      - name: Checksums for every download
+        if: steps.target.outputs.tag != ''
+        run: |
+          cd dist
+          rm -f SHA256SUMS.txt
+          sha256sum *-Setup.exe *.msi *.zip CrateMate.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - name: Extract release notes from CHANGELOG.md
         if: steps.target.outputs.tag != ''
         env:
@@ -244,7 +444,7 @@ jobs:
         env:
           TAG: ${{ steps.target.outputs.tag }}
         run: |
-          files=(dist/*.zip dist/CrateMate.exe dist/SHA256SUMS.txt)
+          files=(dist/*-Setup.exe dist/*.msi dist/*.zip dist/CrateMate.exe dist/SHA256SUMS.txt)
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             # Release already exists (e.g. created on github.com): attach the
             # builds, and add notes only if it has none. The title is kept.
@@ -256,7 +456,7 @@ jobs:
           else
             gh release create "$TAG" "${files[@]}" \
               --repo "$GITHUB_REPOSITORY" \
-              --title "CrateMate $TAG — Windows app" \
+              --title "CrateMate $TAG" \
               --notes-file notes.md
           fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'

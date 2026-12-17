@@ -1,5 +1,27 @@
 # Changelog
 
+## v2.0.0 — CrateMate for Windows desktop
+
+CrateMate is now a real **Windows desktop app** with an installer. Download **`CrateMate-2.0.0-Setup.exe`**, run it, and you're ready to go. No admin rights, no Python, no command line. FFmpeg is included.
+
+### The new app
+- **Dashboard**: tracks in your library, the trash, undo steps and connected services at a glance, a setup checklist, and one-click access to every tool.
+- **Every feature has its own page**: Import, Clean up source folder, Fix tags, Find missing covers, Remove duplicates, Convert FLAC to MP3, Batch rename, AI genre tagging and Detect fake bitrates. Each page explains what the tool does and what's safe.
+- **Preview first**: every tool that changes files has a Preview button that shows exactly what would happen. Results appear as tables (tag changes old → new, duplicate groups with the copy that's kept, fake-bitrate verdicts with estimated real quality, genre breakdown charts).
+- **Clear confirmations**: before files are moved, renamed or deleted, a dialog lists the exact files.
+- **Live progress** with time remaining and a **Cancel** button that stops safely after the current file. Anything already done is recorded and can be undone.
+- **History & trash**: every operation can be undone, newest first. See how much space the trash uses and empty it when you're sure.
+- **Settings**: choose the library with a folder picker, add API keys (masked, stored only on your PC), and check FFmpeg status.
+- **Built-in API keys**: release builds can include Gemini/Spotify/Discogs keys from repository secrets, so the app works right after installing. Your own keys always take priority.
+- Closing the window during an operation asks first and stops it safely.
+
+### Under the hood
+- Built with **Tauri 2 (Rust) + React + TypeScript**. Small installer, native window, uses Windows' built-in WebView2.
+- The proven Python core runs as a hidden background engine, so every feature behaves exactly as in 1.5 and passes the same tests. New: engine protocol tests and UI tests that drive the real app.
+- Operations that are cancelled midway (fix tags, batch rename, AI genres) now always save their undo log.
+
+The command-line `CrateMate.exe` and its zips are still published for scripting and portable use.
+
 ## v1.5.0 — Windows app
 
 First release with a standalone **Windows app**: download the zip, unzip, double-click `CrateMate.exe`. No Python needed.
