@@ -129,6 +129,46 @@ def _tool_path(name: str) -> str:
     return shutil.which(name) or name
 
 
+# ── UI HOOKS ────────────────────────────────────────────────────────────────
+#
+# The terminal UI is the default. The desktop app (cratemate_engine.py) sets
+# these to receive progress, structured results and confirmation requests,
+# and to cancel a running operation. All are no-ops when unset.
+
+class OperationCancelled(KeyboardInterrupt):
+    """Raised at the next progress update after the user pressed Cancel.
+    Subclasses KeyboardInterrupt so every existing cleanup path (progress
+    bar, partial undo log) runs exactly as it does for Ctrl+C."""
+
+
+class _Hooks:
+    confirm = None    # callable(text) -> bool
+    progress = None   # callable(dict)
+    report = None     # callable(kind: str, data: dict)
+    cancelled = None  # callable() -> bool
+
+
+HOOKS = _Hooks()
+
+
+def _report(kind: str, **data) -> None:
+    """Send a structured result to the desktop UI (ignored in the terminal)."""
+    if HOOKS.report:
+        HOOKS.report(kind, data)
+
+
+def _hook_progress(p) -> None:
+    if HOOKS.cancelled and HOOKS.cancelled():
+        raise OperationCancelled()
+    if HOOKS.progress:
+        HOOKS.progress({"current": p.current, "total": p.total,
+                        "message": p.message, "eta": p._format_eta()})
+
+
+# Hide console windows of ffmpeg/ffprobe when running inside the desktop app.
+_SUBPROCESS_FLAGS = {"creationflags": 0x08000000} if IS_WINDOWS else {}  # CREATE_NO_WINDOW
+
+
 def _clean_path_input(raw: str) -> str:
     """Normalise a typed/pasted path: trims whitespace and surrounding quotes
     (Windows Explorer's "Copy as path" wraps paths in double quotes, and
@@ -1433,6 +1473,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
         print("    Skipping: couldn't parse title")
         if stats:
             stats.skipped_parse_fail += 1
+        _report("import_file", file=filepath.name, status="unparsed")
         return None
 
     # Quick check before any online lookups: if the file is already in the
@@ -1448,6 +1489,8 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
         print("    Already exists — skipping")
         if stats:
             stats.skipped_existing += 1
+        _report("import_file", file=filepath.name, status="exists",
+                artist=artist, title=title, mix=mix)
         return None
 
     # ── 2. iTunes lookup (primary) ──────────────────────────────────────────
@@ -1557,6 +1600,9 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
         if stats:
             stats.imported += 1
             stats.genres[genre] = stats.genres.get(genre, 0) + 1
+        _report("import_file", file=filepath.name, status="preview",
+                artist=artist, title=title, mix=mix, genre=genre,
+                art=bool(art_data), dest=str(final_path))
         return None
 
     # ── 6. Copy file (never touch original) ─────────────────────────────────
@@ -1564,6 +1610,8 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
         print("    Already exists — skipping")
         if stats:
             stats.skipped_existing += 1
+        _report("import_file", file=filepath.name, status="exists",
+                artist=artist, title=title, mix=mix)
         return None
     dest_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(filepath, dest_path)
@@ -1613,6 +1661,9 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
         print(f"    Warning: couldn't write tags: {e}")
         if stats:
             stats.errors += 1
+    _report("import_file", file=filepath.name, status="imported",
+            artist=artist, title=title, mix=mix, genre=genre,
+            art=bool(art_data), dest=str(dest_path))
     return dest_path
 
 
@@ -1664,12 +1715,19 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
                 # not abort the whole import.
                 print(f"    {C_RED}Error: {e}{C_RESET}")
                 stats.errors += 1
+                _report("import_file", file=f.name, status="error", error=str(e))
             progress.update(i)
     finally:
         _end_progress(progress)
         if not dry_run:
             _save_undo("Import", undo_actions)
     print_import_summary(stats)
+    _report("import_summary", total=stats.total_files, imported=stats.imported,
+            existing=stats.skipped_existing, unparsed=stats.skipped_parse_fail,
+            errors=stats.errors, bytes=stats.total_bytes_copied,
+            genres=dict(stats.genres), dry_run=dry_run,
+            covers={"itunes": stats.cover_itunes, "spotify": stats.cover_spotify,
+                    "discogs": stats.cover_discogs, "none": stats.cover_none})
     if undo_actions:
         print(f"  {C_DIM}Undo with 'u' in the menu or --undo (removes the imported copies){C_RESET}")
     print(f"Library: {library_dir}")
@@ -1713,12 +1771,14 @@ def fix_covers(library_dir: str | Path, dry_run: bool = False) -> None:
             art_data, source = search_cover_art(artist, title)
             if not art_data:
                 print(f"    Still no cover found")
+                _report("cover", file=filepath.name, source=None, status="not_found")
                 progress.update(i)
                 continue
             print(f"    Cover art: {source}")
 
             if dry_run:
                 print(f"    (dry run — not writing)")
+                _report("cover", file=filepath.name, source=source, status="preview")
                 progress.update(i)
                 continue
 
@@ -1728,8 +1788,11 @@ def fix_covers(library_dir: str | Path, dry_run: bool = False) -> None:
                 mf.art = art_data
                 mf.save()
                 print(f"    Cover embedded!")
+                _report("cover", file=filepath.name, source=source, status="embedded")
             except Exception as e:
                 print(f"    Warning: couldn't write art: {e}")
+                _report("cover", file=filepath.name, source=source, status="error",
+                        error=str(e))
             progress.update(i)
     finally:
         _end_progress(progress)
@@ -1760,170 +1823,174 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
     undo_actions: list[dict] = []
 
     progress = _start_progress(len(files), "Fixing tags")
-    for i, filepath in enumerate(files, 1):
-        progress.set_message(f"Fixing {filepath.name[:40]}")
-        artist, title_clean, mix = parse_library_filename(filepath)
-        # Normalize an all-lower/all-upper mix to title case (matches the import
-        # parser); mixed-case mixes like "TMU Extended Mix" are left untouched.
-        if mix and (mix == mix.lower() or mix == mix.upper()):
-            mix = smart_title(mix)
+    try:
+        for i, filepath in enumerate(files, 1):
+            progress.set_message(f"Fixing {filepath.name[:40]}")
+            artist, title_clean, mix = parse_library_filename(filepath)
+            # Normalize an all-lower/all-upper mix to title case (matches the import
+            # parser); mixed-case mixes like "TMU Extended Mix" are left untouched.
+            if mix and (mix == mix.lower() or mix == mix.upper()):
+                mix = smart_title(mix)
 
-        print(f"\n  {filepath.name}")
+            print(f"\n  {filepath.name}")
 
-        try:
-            mf = mediafile.MediaFile(str(filepath))
-        except Exception as e:
-            print(f"    Error reading file: {e}")
-            skipped += 1
-            progress.update(i)
-            continue
-
-        # Accumulate candidate values from each source
-        new_album = new_albumartist = new_genre = new_art_url = new_year = None
-
-        # ── iTunes (primary) ────────────────────────────────────────────────
-        itunes = itunes_search(artist, title_clean)
-        if itunes:
-            if itunes.get("album_name"):
-                new_album = itunes["album_name"]
-            if itunes.get("album_artist"):
-                new_albumartist = itunes["album_artist"]
-            if itunes.get("year"):
-                new_year = itunes["year"]
-            if itunes.get("genre"):
-                new_genre = itunes["genre"]
-            if itunes.get("art_url"):
-                new_art_url = itunes["art_url"]
-
-        # Canonical artist + title — adopt iTunes' clean catalog values at high
-        # confidence. The mix is parsed from the filename and re-appended, so
-        # Extended/Remix info is preserved.
-        new_base_title = canonical_base_title(title_clean, itunes)
-        new_artist = canonical_artist_name(artist, itunes)
-        title_changed = new_base_title != title_clean
-        artist_changed = bool(new_artist) and new_artist != artist
-        final_artist = new_artist if artist_changed else artist
-
-        # ── Spotify (genre override when iTunes genre too broad) ─────────────
-        if not itunes or not new_genre or new_genre.lower() in _ITUNES_BROAD_GENRES:
-            search_artist = artist  # empty is fine: the searchers fall back to title-only queries
-            spotify = spotify_search(search_artist, title_clean)
-            if spotify:
-                if spotify.get("genre"):
-                    new_genre = spotify["genre"]
-                # Spotify art fallback
-                if not new_art_url and spotify.get("art_url"):
-                    new_art_url = spotify["art_url"]
-                # Fill remaining fields Spotify has that iTunes didn't
-                if not new_album and spotify.get("album_name"):
-                    new_album = spotify["album_name"]
-                if not new_albumartist and spotify.get("album_artist"):
-                    new_albumartist = spotify["album_artist"]
-                if not new_year and spotify.get("year") and spotify["year"] != "0000":
-                    new_year = spotify["year"]
-
-        if not any([new_album, new_albumartist, new_genre, new_art_url, new_year,
-                    title_changed, artist_changed]):
-            print(f"    No match found — skipping")
-            skipped += 1
-            progress.update(i)
-            continue
-
-        # Determine what actually needs changing
-        changes = []
-
-        if artist_changed:
-            changes.append(("artist", artist, new_artist))
-
-        if title_changed:
-            changes.append(("title", title_clean, new_base_title))
-
-        if new_album and mf.album != new_album:
-            changes.append(("album", mf.album, new_album))
-
-        if new_albumartist and mf.albumartist != new_albumartist:
-            changes.append(("album artist", mf.albumartist, new_albumartist))
-
-        if new_year:
             try:
-                year_int = int(new_year)
-                if mf.year != year_int:
-                    changes.append(("year", mf.year, year_int))
-            except (ValueError, TypeError):
-                pass
+                mf = mediafile.MediaFile(str(filepath))
+            except Exception as e:
+                print(f"    Error reading file: {e}")
+                skipped += 1
+                progress.update(i)
+                continue
 
-        if new_genre and mf.genre != new_genre:
-            changes.append(("genre", mf.genre, new_genre))
+            # Accumulate candidate values from each source
+            new_album = new_albumartist = new_genre = new_art_url = new_year = None
 
-        art_data = None
-        if new_art_url:
-            needs_art = not mf.art or (mf.art and len(mf.art) < ART_JUNK_THRESHOLD)
-            if needs_art:
-                label = f"replacing junk ({len(mf.art)} bytes)" if mf.art else "missing"
-                changes.append(("art", label, "fetching"))
-                art_data = fetch_art(new_art_url)
+            # ── iTunes (primary) ────────────────────────────────────────────────
+            itunes = itunes_search(artist, title_clean)
+            if itunes:
+                if itunes.get("album_name"):
+                    new_album = itunes["album_name"]
+                if itunes.get("album_artist"):
+                    new_albumartist = itunes["album_artist"]
+                if itunes.get("year"):
+                    new_year = itunes["year"]
+                if itunes.get("genre"):
+                    new_genre = itunes["genre"]
+                if itunes.get("art_url"):
+                    new_art_url = itunes["art_url"]
 
-        if not changes:
-            print(f"    Tags already good")
-            progress.update(i)
-            continue
+            # Canonical artist + title — adopt iTunes' clean catalog values at high
+            # confidence. The mix is parsed from the filename and re-appended, so
+            # Extended/Remix info is preserved.
+            new_base_title = canonical_base_title(title_clean, itunes)
+            new_artist = canonical_artist_name(artist, itunes)
+            title_changed = new_base_title != title_clean
+            artist_changed = bool(new_artist) and new_artist != artist
+            final_artist = new_artist if artist_changed else artist
 
-        for field, old, new in changes:
-            print(f"    {field}: {old or '(empty)'} → {new}")
+            # ── Spotify (genre override when iTunes genre too broad) ─────────────
+            if not itunes or not new_genre or new_genre.lower() in _ITUNES_BROAD_GENRES:
+                search_artist = artist  # empty is fine: the searchers fall back to title-only queries
+                spotify = spotify_search(search_artist, title_clean)
+                if spotify:
+                    if spotify.get("genre"):
+                        new_genre = spotify["genre"]
+                    # Spotify art fallback
+                    if not new_art_url and spotify.get("art_url"):
+                        new_art_url = spotify["art_url"]
+                    # Fill remaining fields Spotify has that iTunes didn't
+                    if not new_album and spotify.get("album_name"):
+                        new_album = spotify["album_name"]
+                    if not new_albumartist and spotify.get("album_artist"):
+                        new_albumartist = spotify["album_artist"]
+                    if not new_year and spotify.get("year") and spotify["year"] != "0000":
+                        new_year = spotify["year"]
 
-        if dry_run:
-            print(f"    (dry run — not writing)")
-            progress.update(i)
-            continue
+            if not any([new_album, new_albumartist, new_genre, new_art_url, new_year,
+                        title_changed, artist_changed]):
+                print(f"    No match found — skipping")
+                skipped += 1
+                progress.update(i)
+                continue
 
-        snapshot = tag_snapshot(mf, with_art=bool(art_data))
-        try:
+            # Determine what actually needs changing
+            changes = []
+
             if artist_changed:
-                mf.artist = new_artist
+                changes.append(("artist", artist, new_artist))
+
             if title_changed:
-                mf.title = new_base_title + (f" ({mix})" if mix else "")
-            if new_album:
-                mf.album = new_album
-            if new_albumartist:
-                mf.albumartist = new_albumartist
+                changes.append(("title", title_clean, new_base_title))
+
+            if new_album and mf.album != new_album:
+                changes.append(("album", mf.album, new_album))
+
+            if new_albumartist and mf.albumartist != new_albumartist:
+                changes.append(("album artist", mf.albumartist, new_albumartist))
+
             if new_year:
                 try:
-                    mf.year = int(new_year)
+                    year_int = int(new_year)
+                    if mf.year != year_int:
+                        changes.append(("year", mf.year, year_int))
                 except (ValueError, TypeError):
                     pass
-            if new_genre:
-                mf.genre = new_genre
-            if art_data:
-                mf.art = art_data
-            mf.save()
-        except Exception as e:
-            print(f"    Warning: couldn't write tags: {e}")
-            skipped += 1
-            progress.update(i)
-            continue
-        print(f"    Tags updated!")
-        updated += 1
-        undo_actions.append({"type": "tags", "path": str(filepath), **snapshot})
-        # Rename the file to match the corrected artist/title (mix preserved).
-        if (artist_changed or title_changed) and final_artist:
-            ext = filepath.suffix
-            new_name = _library_filename(final_artist, new_base_title, mix, ext,
-                                         filepath.parent)
-            try:
-                renamed_to = _safe_rename(filepath, new_name)
-                if renamed_to is None:
-                    print(f"    {C_YELLOW}tags fixed; rename skipped "
-                          f"(a different file named {new_name} exists){C_RESET}")
-                elif not _same_name(renamed_to, filepath):
-                    undo_actions.append({"type": "rename", "src": str(filepath),
-                                         "dest": str(renamed_to)})
-            except OSError as e:
-                # e.g. the file is open in Rekordbox/Serato on Windows
-                print(f"    {C_YELLOW}tags fixed; rename failed: {e}{C_RESET}")
-        progress.update(i)
 
-    _end_progress(progress)
-    _save_undo("Fix tags", undo_actions)
+            if new_genre and mf.genre != new_genre:
+                changes.append(("genre", mf.genre, new_genre))
+
+            art_data = None
+            if new_art_url:
+                needs_art = not mf.art or (mf.art and len(mf.art) < ART_JUNK_THRESHOLD)
+                if needs_art:
+                    label = f"replacing junk ({len(mf.art)} bytes)" if mf.art else "missing"
+                    changes.append(("art", label, "fetching"))
+                    art_data = fetch_art(new_art_url)
+
+            if not changes:
+                print(f"    Tags already good")
+                progress.update(i)
+                continue
+
+            for field, old, new in changes:
+                print(f"    {field}: {old or '(empty)'} → {new}")
+            _report("tag_change", file=filepath.name, dry_run=dry_run,
+                    changes=[{"field": f_, "old": "" if o is None else str(o),
+                              "new": str(n)} for f_, o, n in changes])
+
+            if dry_run:
+                print(f"    (dry run — not writing)")
+                progress.update(i)
+                continue
+
+            snapshot = tag_snapshot(mf, with_art=bool(art_data))
+            try:
+                if artist_changed:
+                    mf.artist = new_artist
+                if title_changed:
+                    mf.title = new_base_title + (f" ({mix})" if mix else "")
+                if new_album:
+                    mf.album = new_album
+                if new_albumartist:
+                    mf.albumartist = new_albumartist
+                if new_year:
+                    try:
+                        mf.year = int(new_year)
+                    except (ValueError, TypeError):
+                        pass
+                if new_genre:
+                    mf.genre = new_genre
+                if art_data:
+                    mf.art = art_data
+                mf.save()
+            except Exception as e:
+                print(f"    Warning: couldn't write tags: {e}")
+                skipped += 1
+                progress.update(i)
+                continue
+            print(f"    Tags updated!")
+            updated += 1
+            undo_actions.append({"type": "tags", "path": str(filepath), **snapshot})
+            # Rename the file to match the corrected artist/title (mix preserved).
+            if (artist_changed or title_changed) and final_artist:
+                ext = filepath.suffix
+                new_name = _library_filename(final_artist, new_base_title, mix, ext,
+                                             filepath.parent)
+                try:
+                    renamed_to = _safe_rename(filepath, new_name)
+                    if renamed_to is None:
+                        print(f"    {C_YELLOW}tags fixed; rename skipped "
+                              f"(a different file named {new_name} exists){C_RESET}")
+                    elif not _same_name(renamed_to, filepath):
+                        undo_actions.append({"type": "rename", "src": str(filepath),
+                                             "dest": str(renamed_to)})
+                except OSError as e:
+                    # e.g. the file is open in Rekordbox/Serato on Windows
+                    print(f"    {C_YELLOW}tags fixed; rename failed: {e}{C_RESET}")
+            progress.update(i)
+    finally:
+        _end_progress(progress)
+        _save_undo("Fix tags", undo_actions)
     print(f"\nDone! Updated {updated} file(s), skipped {skipped}. Library: {library_dir}")
 
 
@@ -2076,6 +2143,12 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
         _show_group(group, label)
         freed += sum(f.stat().st_size for f in group[1:])
         print()
+    _report("dedup_plan", dry_run=dry_run, bytes=freed, groups=[
+        {"label": label,
+         "keep": str(g[0].relative_to(library_dir)),
+         "remove": [{"path": str(f.relative_to(library_dir)),
+                     "size": f.stat().st_size} for f in g[1:]]}
+        for g, label in all_groups])
 
     if not dry_run:
         if not _confirm(f"  {C_YELLOW}Type YES to move {total_dupes} duplicate(s) "
@@ -2202,6 +2275,9 @@ def clean_source_folder(source_dir: str | Path, library_dir: str | Path,
         size_kb = sf.stat().st_size // 1024
         print(f"    {C_DIM}{sf.name}{C_RESET}  →  matches: {match_desc}  {C_DIM}({size_kb} KB){C_RESET}")
     print()
+    _report("clean_plan", dry_run=dry_run, bytes=total_bytes, matches=[
+        {"path": str(sf.relative_to(source_dir)), "match": desc,
+         "size": sf.stat().st_size} for sf, desc in matches])
 
     if dry_run:
         print(f"  {C_DIM}DRY RUN — would move {len(matches)} files ({size_str}) to the trash{C_RESET}")
@@ -2245,7 +2321,7 @@ def check_ffmpeg() -> bool:
     """Return True if FFmpeg is installed and accessible."""
     try:
         result = subprocess.run([_tool_path("ffmpeg"), "-version"],
-                                capture_output=True, timeout=10)
+                                capture_output=True, **_SUBPROCESS_FLAGS, timeout=10)
         return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -2266,7 +2342,7 @@ def convert_flac_to_mp3(src: Path, dest: Path) -> bool:
                 "-y",
                 str(dest),
             ],
-            capture_output=True, timeout=300,
+            capture_output=True, **_SUBPROCESS_FLAGS, timeout=300,
         )
         if result.returncode != 0:
             return False
@@ -2323,6 +2399,7 @@ def batch_convert_flac(library_dir: str | Path, dry_run: bool = False,
 
             if mp3_path.exists():
                 print(f"  {i}/{total}  {C_DIM}{flac_path.name} → MP3 already exists, skipping{C_RESET}")
+                _report("convert", file=flac_path.name, status="exists", before=flac_size)
                 skipped += 1
                 progress.update(i)
                 continue
@@ -2332,6 +2409,8 @@ def batch_convert_flac(library_dir: str | Path, dry_run: bool = False,
                 print(f"  {i}/{total}  {flac_path.name} → .mp3  {C_DIM}[{flac_mb:.1f} MB → ~{est_mp3_mb:.1f} MB]{C_RESET}")
                 converted += 1
                 total_saved += int(flac_size * 0.72)
+                _report("convert", file=flac_path.name, status="preview",
+                        before=flac_size, after=int(flac_size * 0.28))
                 progress.update(i)
                 continue
 
@@ -2341,6 +2420,8 @@ def batch_convert_flac(library_dir: str | Path, dry_run: bool = False,
                 mp3_size = mp3_path.stat().st_size
                 print(f"  {i}/{total}  {flac_path.name} → .mp3  "
                       f"{C_DIM}[{flac_mb:.1f} MB → {mp3_size / (1024*1024):.1f} MB]{C_RESET}  {C_GREEN}✓{C_RESET}")
+                _report("convert", file=flac_path.name, status="converted",
+                        before=flac_size, after=mp3_size)
                 if session is not None:
                     try:
                         trashed = move_to_trash(flac_path, library_dir, session)
@@ -2352,6 +2433,7 @@ def batch_convert_flac(library_dir: str | Path, dry_run: bool = False,
                 converted += 1
             else:
                 print(f"  {i}/{total}  {flac_path.name} → .mp3  {C_RED}✗ failed{C_RESET}")
+                _report("convert", file=flac_path.name, status="failed", before=flac_size)
                 mp3_path.unlink(missing_ok=True)
                 skipped += 1
             progress.update(i)
@@ -2574,91 +2656,98 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
         bar = "█" * min(count, 40)
         print(f"    {genre:<22} {count:>4}  {C_DIM}{bar}{C_RESET}")
 
-    # Write genre tags
-    tag_undo: list[dict] = []
-    if dry_run:
-        print(f"\n  {C_DIM}DRY RUN — no files will be modified{C_RESET}")
-    else:
-        print(f"\n  Writing genre tags...")
-        tagged = 0
-        write_progress = _start_progress(len(files), "Writing genre tags")
-        for i, (filepath, genre) in enumerate(zip(files, genres), 1):
-            write_progress.set_message(f"Tagging {filepath.name[:40]}")
-            if genre is None:
-                write_progress.update(i)
-                continue
-            try:
-                mf = mediafile.MediaFile(str(filepath))
-                if mf.genre != genre:
-                    snapshot = tag_snapshot(mf, fields=("genre",))
-                    mf.genre = genre
-                    mf.save()
-                    tag_undo.append({"type": "tags", "path": str(filepath), **snapshot})
-                    tagged += 1
-            except Exception as e:
-                print(f"    {C_RED}Error tagging {filepath.name}: {e}{C_RESET}")
-            write_progress.update(i)
-        _end_progress(write_progress)
-        print(f"  Updated {tagged} file(s)")
-        if not organize:
-            _save_undo("AI genre tagging", tag_undo)
+    _report("genres", dry_run=dry_run, counts=genre_counts, tracks=[
+        {"file": f.name, "genre": g} for f, g in zip(files, genres)])
 
-    # Organize into genre subfolders
-    if not organize:
-        return
-
-    if dry_run:
-        print(f"\n  {C_DIM}DRY RUN — would organize into genre folders:{C_RESET}")
-    else:
-        print(f"\n  Organizing into genre folders...")
-
-    moved = 0
-    skipped = 0
-    # Tag changes first so undo (newest-first) moves files back before
+    # Write genre tags. Undo is saved even if the run is cancelled midway;
+    # tag changes come first so undo (newest-first) moves files back before
     # restoring their genres at the original paths.
-    undo_actions: list[dict] = list(tag_undo)
-    organize_progress = _start_progress(len(files), "Organizing into genre folders")
-    for i, (filepath, genre) in enumerate(zip(files, genres), 1):
-        organize_progress.set_message(f"Moving {filepath.name[:40]}")
-        if genre is None:  # unclassified — leave where it is
-            organize_progress.update(i)
-            continue
-        genre_dir = library_dir / safe_component(genre)
-        dest = genre_dir / filepath.name
+    tag_undo: list[dict] = []
+    try:
+        if dry_run:
+            print(f"\n  {C_DIM}DRY RUN — no files will be modified{C_RESET}")
+        else:
+            print(f"\n  Writing genre tags...")
+            tagged = 0
+            write_progress = _start_progress(len(files), "Writing genre tags")
+            for i, (filepath, genre) in enumerate(zip(files, genres), 1):
+                write_progress.set_message(f"Tagging {filepath.name[:40]}")
+                if genre is None:
+                    write_progress.update(i)
+                    continue
+                try:
+                    mf = mediafile.MediaFile(str(filepath))
+                    if mf.genre != genre:
+                        snapshot = tag_snapshot(mf, fields=("genre",))
+                        mf.genre = genre
+                        mf.save()
+                        tag_undo.append({"type": "tags", "path": str(filepath), **snapshot})
+                        tagged += 1
+                except Exception as e:
+                    print(f"    {C_RED}Error tagging {filepath.name}: {e}{C_RESET}")
+                write_progress.update(i)
+            _end_progress(write_progress)
+            print(f"  Updated {tagged} file(s)")
 
-        # Already in the correct genre folder
-        if filepath.parent == genre_dir:
-            organize_progress.update(i)
-            continue
-
-        # Name collision at destination
-        if dest.exists():
-            print(f"    {C_YELLOW}skip{C_RESET} {filepath.name} — already exists in {genre}/")
-            skipped += 1
-            organize_progress.update(i)
-            continue
+        # Organize into genre subfolders
+        if not organize:
+            return
 
         if dry_run:
-            print(f"    {C_DIM}{filepath.name} → {genre}/{C_RESET}")
-            moved += 1
+            print(f"\n  {C_DIM}DRY RUN — would organize into genre folders:{C_RESET}")
         else:
-            try:
-                genre_dir.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(filepath), str(dest))
-                undo_actions.append({"type": "move", "src": str(filepath), "dest": str(dest)})
-                moved += 1
-            except OSError as e:
-                print(f"    {C_RED}Couldn't move {filepath.name}: {e}{C_RESET}")
+            print(f"\n  Organizing into genre folders...")
+
+        moved = 0
+        skipped = 0
+        # Tag changes first so undo (newest-first) moves files back before
+        # restoring their genres at the original paths.
+        undo_actions = tag_undo
+        organize_progress = _start_progress(len(files), "Organizing into genre folders")
+        for i, (filepath, genre) in enumerate(zip(files, genres), 1):
+            organize_progress.set_message(f"Moving {filepath.name[:40]}")
+            if genre is None:  # unclassified — leave where it is
+                organize_progress.update(i)
+                continue
+            genre_dir = library_dir / safe_component(genre)
+            dest = genre_dir / filepath.name
+
+            # Already in the correct genre folder
+            if filepath.parent == genre_dir:
+                organize_progress.update(i)
+                continue
+
+            # Name collision at destination
+            if dest.exists():
+                print(f"    {C_YELLOW}skip{C_RESET} {filepath.name} — already exists in {genre}/")
                 skipped += 1
-        organize_progress.update(i)
+                organize_progress.update(i)
+                continue
 
-    _end_progress(organize_progress)
+            if dry_run:
+                print(f"    {C_DIM}{filepath.name} → {genre}/{C_RESET}")
+                moved += 1
+            else:
+                try:
+                    genre_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(filepath), str(dest))
+                    undo_actions.append({"type": "move", "src": str(filepath), "dest": str(dest)})
+                    moved += 1
+                except OSError as e:
+                    print(f"    {C_RED}Couldn't move {filepath.name}: {e}{C_RESET}")
+                    skipped += 1
+            organize_progress.update(i)
 
-    if dry_run:
-        print(f"\n  Would move {moved} file(s) into genre folders")
-    else:
-        _save_undo("AI genre tagging + organize", undo_actions)
-        print(f"  Moved {moved} file(s), skipped {skipped}")
+        _end_progress(organize_progress)
+
+        if dry_run:
+            print(f"\n  Would move {moved} file(s) into genre folders")
+        else:
+            print(f"  Moved {moved} file(s), skipped {skipped}")
+    finally:
+        if not dry_run:
+            _save_undo("AI genre tagging + organize" if organize else "AI genre tagging",
+                       tag_undo)
 
 
 # ── FAKE BITRATE DETECTION ─────────────────────────────────────────────────
@@ -2710,7 +2799,7 @@ def _get_duration_secs(filepath: Path) -> float | None:
         result = subprocess.run(
             [_tool_path("ffprobe"), "-v", "quiet", "-show_entries", "format=duration",
              "-of", "csv=p=0", str(filepath)],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, timeout=15, **_SUBPROCESS_FLAGS,
         )
         return float(result.stdout.strip())
     except (subprocess.TimeoutExpired, OSError, ValueError):
@@ -2724,7 +2813,7 @@ def _get_sample_rate(filepath: Path) -> int | None:
             [_tool_path("ffprobe"), "-v", "quiet", "-select_streams", "a:0",
              "-show_entries", "stream=sample_rate",
              "-of", "csv=p=0", str(filepath)],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, timeout=15, **_SUBPROCESS_FLAGS,
         )
         return int(result.stdout.strip())
     except (subprocess.TimeoutExpired, OSError, ValueError):
@@ -2744,7 +2833,7 @@ def decode_to_pcm(filepath: Path, offset_secs: float, duration_secs: float,
              "-f", "f32le", "-acodec", "pcm_f32le",
              "-ac", "1", "-ar", str(sample_rate),
              "-v", "quiet", "pipe:1"],
-            capture_output=True, timeout=30,
+            capture_output=True, **_SUBPROCESS_FLAGS, timeout=30,
         )
         if result.returncode != 0 or len(result.stdout) == 0:
             return None
@@ -3037,6 +3126,8 @@ def analyze_bitrate_quality(library_dir: str | Path,
 
         if result is None:
             _print(f"  {C_DIM}{i:>4}/{total}  {name:<50} {bitrate_label:<10} skipped (too short or unreadable){C_RESET}")
+            _report("bitrate", file=name, path=str(filepath), claimed=bitrate_label,
+                    verdict="SKIPPED")
             skipped += 1
             progress.update(i)
             continue
@@ -3067,10 +3158,15 @@ def analyze_bitrate_quality(library_dir: str | Path,
         max_name = 45
         display_name = name if len(name) <= max_name else name[:max_name - 2] + ".."
         _print(f"  {color}{i:>4}/{total}  {display_name:<{max_name}}  {bitrate_label:<10} cutoff: {cutoff_str:<9} {verdict_str}{C_RESET}")
+        _report("bitrate", file=name, path=str(filepath), claimed=bitrate_label,
+                cutoff_khz=round(cutoff_khz, 2), confidence=confidence,
+                verdict=verdict, true_bitrate=true_br, lossless=is_lossless)
         progress.update(i)
 
     _end_progress(progress)
     elapsed = time.time() - start_time
+    _report("bitrate_summary", ok=len(results_ok), suspect=len(results_suspect),
+            fake=len(results_fake), skipped=skipped, seconds=round(elapsed, 1))
 
     # Summary
     print(f"\n  {'─' * 60}")
@@ -3205,6 +3301,8 @@ def empty_trash(library_dir: Path, dry_run: bool = False) -> None:
         print(f"  {C_DIM}Trash is empty.{C_RESET}")
         return
     print(f"\n  {total_files} file(s), {_fmt_size(total_bytes)} in the trash.")
+    _report("trash_plan", files=total_files, bytes=total_bytes,
+            roots=[str(r) for r in roots])
     if dry_run:
         print(f"  {C_DIM}DRY RUN — nothing deleted{C_RESET}")
         return
@@ -3405,6 +3503,8 @@ def undo_last_operation() -> None:
     if len(actions) > 10:
         print(f"    {C_DIM}... and {len(actions) - 10} more{C_RESET}")
     print()
+    _report("undo_plan", operation=op, timestamp=ts, count=len(actions),
+            actions=[_describe_action(a) for a in list(reversed(actions))[:200]])
 
     if not _confirm(f"  {C_YELLOW}Type YES to undo: {C_RESET}"):
         print(f"  {C_DIM}Cancelled.{C_RESET}")
@@ -3513,6 +3613,10 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
     if len(renames) > 20:
         print(f"    {C_DIM}... and {len(renames) - 20} more{C_RESET}")
     print()
+    _report("rename_plan", dry_run=dry_run, conflicts=skipped_conflict,
+            unchanged=skipped_same,
+            renames=[{"old": str(o.relative_to(library_dir)), "new": n.name}
+                     for o, n in renames])
 
     if dry_run:
         print(f"  {C_DIM}DRY RUN — no files will be renamed{C_RESET}")
@@ -3526,40 +3630,41 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
     undo_actions: list[dict] = []
     renamed = 0
     progress = _start_progress(len(renames), "Renaming")
-    for i, (old_path, new_path) in enumerate(renames, 1):
-        progress.update(i - 1, f"Renaming {old_path.name[:40]}")
-        try:
-            # Also update tags to match new filename
-            artist, title, mix = gemini_names[str(old_path)]
-            if _safe_rename(old_path, new_path.name) is None:
-                print(f"    {C_YELLOW}skip{C_RESET} {old_path.name} — {new_path.name} already exists")
-                progress.update(i)
-                continue
-            undo_actions.append({"type": "rename", "src": str(old_path), "dest": str(new_path)})
-            renamed += 1
-
-            # Update tags on the renamed file — title tag includes mix so it
-            # matches what's encoded in the filename: "Title (Mix)"
+    try:
+        for i, (old_path, new_path) in enumerate(renames, 1):
+            progress.update(i - 1, f"Renaming {old_path.name[:40]}")
             try:
-                mf = mediafile.MediaFile(str(new_path))
-                snapshot = tag_snapshot(mf, fields=("artist", "title"))
-                if artist:
-                    mf.artist = artist
-                if title:
-                    mf.title = title + (f" ({mix})" if mix else "")
-                mf.save()
-                # recorded with the *new* path: undo (newest-first) restores
-                # these tags, then renames the file back
-                undo_actions.append({"type": "tags", "path": str(new_path), **snapshot})
-            except Exception:
-                pass  # tag update is best-effort
+                # Also update tags to match new filename
+                artist, title, mix = gemini_names[str(old_path)]
+                if _safe_rename(old_path, new_path.name) is None:
+                    print(f"    {C_YELLOW}skip{C_RESET} {old_path.name} — {new_path.name} already exists")
+                    progress.update(i)
+                    continue
+                undo_actions.append({"type": "rename", "src": str(old_path), "dest": str(new_path)})
+                renamed += 1
 
-        except Exception as e:
-            print(f"    {C_RED}Error renaming {old_path.name}: {e}{C_RESET}")
-        progress.update(i)
+                # Update tags on the renamed file — title tag includes mix so it
+                # matches what's encoded in the filename: "Title (Mix)"
+                try:
+                    mf = mediafile.MediaFile(str(new_path))
+                    snapshot = tag_snapshot(mf, fields=("artist", "title"))
+                    if artist:
+                        mf.artist = artist
+                    if title:
+                        mf.title = title + (f" ({mix})" if mix else "")
+                    mf.save()
+                    # recorded with the *new* path: undo (newest-first) restores
+                    # these tags, then renames the file back
+                    undo_actions.append({"type": "tags", "path": str(new_path), **snapshot})
+                except Exception:
+                    pass  # tag update is best-effort
 
-    _end_progress(progress)
-    _save_undo("Batch rename (Gemini)", undo_actions)
+            except Exception as e:
+                print(f"    {C_RED}Error renaming {old_path.name}: {e}{C_RESET}")
+            progress.update(i)
+    finally:
+        _end_progress(progress)
+        _save_undo("Batch rename (Gemini)", undo_actions)
     print(f"\n  {C_GREEN}Renamed {renamed} file(s){C_RESET}")
     if skipped_same:
         print(f"  {C_DIM}{skipped_same} already had clean names{C_RESET}")
@@ -3783,11 +3888,13 @@ class InlineProgress:
         self.current = current
         if message is not None:
             self.message = message
+        _hook_progress(self)
         self._render()
 
     def set_message(self, message: str) -> None:
         """Update the displayed message without changing the counter."""
         self.message = message
+        _hook_progress(self)
         self._render()
 
     def clear(self) -> None:
@@ -3837,6 +3944,7 @@ def _start_progress(total: int, message: str) -> InlineProgress:
     p = InlineProgress(total, message)
     p.start()
     _active_progress = p
+    _hook_progress(p)
     return p
 
 
@@ -3846,6 +3954,8 @@ def _end_progress(p: InlineProgress) -> None:
     p.finish()
     if _active_progress is p:
         _active_progress = None
+    if HOOKS.progress:
+        HOOKS.progress({"done": True, "message": p.message})
 
 
 def _progress(current: int, total: int, message: str | None = None) -> None:
@@ -3874,6 +3984,10 @@ def _confirm(text: str) -> bool:
     """Ask the user to type YES before a destructive step."""
     if _ASSUME_YES:
         return True
+    if HOOKS.confirm:  # desktop app: show a dialog instead of a text prompt
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", text).strip().rstrip(":")
+        plain = re.sub(r"^Type YES to ", "", plain)
+        return bool(HOOKS.confirm(plain[:1].upper() + plain[1:] + "?"))
     return _prompt(text).strip() == "YES"
 
 

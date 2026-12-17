@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""CrateMate engine: the desktop app's bridge to the CrateMate core.
+
+The Windows app (Tauri + React) starts this as a background process and talks
+to it with one JSON object per line:
+
+  UI → engine   {"id": 1, "method": "get_state", "params": {}}
+  engine → UI   {"id": 1, "result": {...}}            or {"id": 1, "error": "..."}
+                {"event": "log", "text": "..."}        printed output
+                {"event": "progress", "current": 3, "total": 9, "message": "...", "eta": "..."}
+                {"event": "report", "kind": "...", "data": {...}}   structured results
+                {"event": "confirm", "cid": 1, "text": "..."}       answer with confirm_reply
+                {"event": "task_started"|"task_finished", ...}
+
+Only one task (import, fix tags, ...) runs at a time, on a worker thread;
+everything in cratemate.py stays exactly as tested for the terminal version.
+
+Run `cratemate_engine.py --serve` (the app does this). `--version` prints the
+version and exits.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+import cratemate as cm
+
+PROTOCOL = 1
+
+
+class Channel:
+    """Thread-safe writer of JSON lines to the real stdout."""
+
+    def __init__(self, stream):
+        self._stream = stream
+        self._lock = threading.Lock()
+
+    def send(self, obj: dict) -> None:
+        line = json.dumps(obj, ensure_ascii=False, default=str)
+        with self._lock:
+            try:
+                self._stream.write(line + "\n")
+                self._stream.flush()
+            except (OSError, ValueError):
+                pass  # the app went away; the stdin loop will notice and exit
+
+
+class LogStream(io.TextIOBase):
+    """Replacement sys.stdout: turns print() output into log events."""
+
+    def __init__(self, channel: Channel):
+        self._channel = channel
+        self._buf = ""
+        self._lock = threading.Lock()
+
+    def writable(self) -> bool:
+        return True
+
+    def isatty(self) -> bool:
+        return False
+
+    def write(self, text: str) -> int:
+        with self._lock:
+            self._buf += text.replace("\r\n", "\n")
+            while "\n" in self._buf:
+                line, self._buf = self._buf.split("\n", 1)
+                self._emit(line)
+        return len(text)
+
+    def flush(self) -> None:
+        with self._lock:
+            if self._buf:
+                line, self._buf = self._buf, ""
+                self._emit(line)
+
+    def _emit(self, line: str) -> None:
+        line = line.split("\r")[-1].rstrip()  # keep only the final \r-overwrite
+        self._channel.send({"event": "log", "text": line})
+
+
+# ── tasks ────────────────────────────────────────────────────────────────────
+
+def _dir(value, what: str) -> Path:
+    if not value:
+        raise ValueError(f"Choose a {what} first.")
+    p = Path(os.path.expanduser(cm._clean_path_input(str(value))))
+    if not p.is_dir():
+        raise ValueError(f"{what.capitalize()} not found: {p}")
+    return p
+
+
+def _library(opts: dict) -> Path:
+    return Path(opts["library"]) if opts.get("library") else cm.get_library_dir()
+
+
+def _task_import(o):
+    cm.process_folder(_dir(o.get("folder"), "folder to import"), _library(o),
+                      bool(o.get("dry_run")), bool(o.get("gemini")),
+                      convert_flac=bool(o.get("mp3")))
+
+
+def _task_detect_fakes(o):
+    paths = [Path(p) for p in (o.get("paths") or []) if p]
+    cm.analyze_bitrate_quality(_library(o), include_lossless=bool(o.get("lossless")),
+                               target_paths=paths or None)
+
+
+TASKS = {
+    "import": (_task_import, "Import"),
+    "fix_covers": (lambda o: cm.fix_covers(_library(o), bool(o.get("dry_run"))), "Fix covers"),
+    "fix_tags": (lambda o: cm.fix_tags(_library(o), bool(o.get("dry_run"))), "Fix tags"),
+    "dedup": (lambda o: cm.remove_duplicates(_library(o), bool(o.get("dry_run"))),
+              "Remove duplicates"),
+    "clean_source": (lambda o: cm.clean_source_folder(
+        _dir(o.get("folder"), "source folder"), _library(o), bool(o.get("dry_run"))),
+        "Clean up source folder"),
+    "convert_flac": (lambda o: cm.batch_convert_flac(
+        _library(o), bool(o.get("dry_run")), keep_original=bool(o.get("keep"))),
+        "Convert FLAC to MP3"),
+    "ai_genres": (lambda o: cm.ai_genre_tag(
+        _library(o), bool(o.get("dry_run")), organize=bool(o.get("organize"))),
+        "AI genre tagging"),
+    "batch_rename": (lambda o: cm.batch_rename_library(_library(o), bool(o.get("dry_run"))),
+                     "Batch rename"),
+    "detect_fakes": (_task_detect_fakes, "Detect fake bitrates"),
+    "undo": (lambda o: cm.undo_last_operation(), "Undo"),
+    "empty_trash": (lambda o: cm.empty_trash(_library(o), bool(o.get("dry_run"))),
+                    "Empty trash"),
+}
+
+# Reversing half an undo / half a trash wipe helps nobody: these run to the end.
+UNCANCELLABLE = {"undo", "empty_trash"}
+
+
+class Engine:
+    def __init__(self, channel: Channel):
+        self.ch = channel
+        self._task_lock = threading.Lock()
+        self.task: dict | None = None
+        self._cancel = threading.Event()
+        self._confirms: dict[int, dict] = {}
+        self._confirm_seq = 0
+        self._confirm_lock = threading.Lock()
+        self._last_progress = 0.0
+        self._task_seq = 0
+
+        cm.HOOKS.confirm = self._ask_confirm
+        cm.HOOKS.progress = self._progress
+        cm.HOOKS.report = lambda kind, data: self.ch.send(
+            {"event": "report", "kind": kind, "data": data,
+             "task": self.task["tid"] if self.task else None})
+        cm.HOOKS.cancelled = self._cancel_requested
+
+    # hooks (called on the worker thread) ------------------------------------
+
+    def _cancel_requested(self) -> bool:
+        return self._cancel.is_set() and bool(self.task) and \
+            self.task["name"] not in UNCANCELLABLE
+
+    def _progress(self, data: dict) -> None:
+        now = time.monotonic()
+        final = data.get("done") or data.get("current") in (0, data.get("total"))
+        if not final and now - self._last_progress < 0.08:
+            return  # ~12 updates a second is plenty for a progress bar
+        self._last_progress = now
+        self.ch.send({"event": "progress", **data})
+
+    def _ask_confirm(self, text: str) -> bool:
+        with self._confirm_lock:
+            self._confirm_seq += 1
+            cid = self._confirm_seq
+            slot = {"event": threading.Event(), "ok": False}
+            self._confirms[cid] = slot
+        sys.stdout.flush()  # the plan printed so far shows before the dialog
+        self.ch.send({"event": "confirm", "cid": cid, "text": text})
+        while not slot["event"].wait(0.2):
+            if self._cancel.is_set():
+                break
+        with self._confirm_lock:
+            self._confirms.pop(cid, None)
+        return bool(slot["ok"]) and not self._cancel.is_set()
+
+    # methods ------------------------------------------------------------------
+
+    def m_ping(self, p):
+        return {"pong": True, "version": cm.VERSION, "protocol": PROTOCOL}
+
+    def m_get_state(self, p):
+        lib = cm.get_library_dir()
+        count = cm._count_library(lib) if lib.is_dir() else 0
+        keys = {}
+        for name in cm._API_KEY_NAMES:
+            v = getattr(cm, name, "") or ""
+            keys[name] = {"set": bool(v),
+                          "masked": (v[:4] + "…" + v[-4:]) if len(v) > 12 else
+                                    ("•" * min(len(v), 8))}
+        trash_files = trash_bytes = 0
+        for r in cm._trash_roots(lib):
+            if r.is_dir():
+                n, size = cm._dir_size(r)
+                trash_files += n
+                trash_bytes += size
+        return {
+            "version": cm.VERSION,
+            "library_dir": str(lib),
+            "library_exists": lib.is_dir(),
+            "track_count": count,
+            "config_dir": str(cm.CONFIG_DIR),
+            "keys": keys,
+            "ffmpeg": cm.check_ffmpeg(),
+            "ffmpeg_hint": cm.ffmpeg_install_hint(),
+            "numpy": cm._check_numpy() is not None,
+            "history": [{"operation": e.get("operation", "?"),
+                         "timestamp": e.get("timestamp", ""),
+                         "count": len(e.get("actions", []))}
+                        for e in reversed(cm._load_history())],
+            "trash": {"files": trash_files, "bytes": trash_bytes},
+            "task": self._task_info(),
+        }
+
+    def m_set_library_dir(self, p):
+        path = p.get("path")
+        if not path:
+            raise ValueError("No folder given.")
+        new = cm.set_library_dir(path)
+        new.mkdir(parents=True, exist_ok=True)
+        return {"library_dir": str(new)}
+
+    def m_set_api_key(self, p):
+        name = p.get("name")
+        if name not in cm._API_KEY_NAMES:
+            raise ValueError(f"Unknown key: {name}")
+        cm._save_api_keys({name: (p.get("value") or "").strip()})
+        return {"ok": True}
+
+    def m_open_path(self, p):
+        target = Path(p.get("path") or cm.get_library_dir())
+        if p.get("create"):
+            target.mkdir(parents=True, exist_ok=True)
+        cm.open_folder(target)
+        return {"ok": target.exists()}
+
+    def m_cancel(self, p):
+        if not self.task:
+            return {"ok": False}
+        self._cancel.set()
+        return {"ok": self.task["name"] not in UNCANCELLABLE}
+
+    def m_confirm_reply(self, p):
+        with self._confirm_lock:
+            slot = self._confirms.get(int(p.get("cid", -1)))
+        if slot:
+            slot["ok"] = bool(p.get("ok"))
+            slot["event"].set()
+        return {"ok": bool(slot)}
+
+    def m_run_task(self, p):
+        name = p.get("task")
+        if name not in TASKS:
+            raise ValueError(f"Unknown task: {name}")
+        opts = p.get("options") or {}
+        with self._task_lock:
+            if self.task:
+                raise RuntimeError(f"{self.task['title']} is still running.")
+            self._task_seq += 1
+            self.task = {"tid": self._task_seq, "name": name,
+                         "title": TASKS[name][1], "options": opts,
+                         "started": time.time()}
+            self._cancel.clear()
+        threading.Thread(target=self._run, args=(name, opts), daemon=True).start()
+        return self._task_info()
+
+    def _task_info(self):
+        t = self.task
+        if not t:
+            return None
+        return {"tid": t["tid"], "name": t["name"], "title": t["title"],
+                "options": t["options"], "cancellable": t["name"] not in UNCANCELLABLE}
+
+    def _run(self, name: str, opts: dict) -> None:
+        info = self._task_info()
+        self.ch.send({"event": "task_started", **info})
+        status, error = "done", None
+        try:
+            TASKS[name][0](opts)
+        except KeyboardInterrupt:  # includes cm.OperationCancelled
+            status = "cancelled"
+            print("Cancelled — anything already done can be reverted from History.")
+        except Exception as e:  # noqa: BLE001 — report every failure to the UI
+            status, error = "error", str(e) or e.__class__.__name__
+            if not isinstance(e, ValueError):
+                traceback.print_exc(file=sys.stderr)
+            print(f"Error: {error}")
+        finally:
+            if cm._active_progress is not None:
+                cm._end_progress(cm._active_progress)
+            sys.stdout.flush()
+            elapsed = round(time.time() - self.task["started"], 1)
+            with self._task_lock:
+                self.task = None
+            self.ch.send({"event": "progress", "done": True})
+            self.ch.send({"event": "task_finished", **info, "status": status,
+                          "error": error, "seconds": elapsed})
+
+    # dispatch -----------------------------------------------------------------
+
+    def handle(self, raw: str) -> None:
+        try:
+            req = json.loads(raw)
+        except ValueError:
+            self.ch.send({"event": "log", "text": f"engine: bad request {raw[:80]!r}"})
+            return
+        rid = req.get("id")
+        fn = getattr(self, "m_" + str(req.get("method")), None)
+        if fn is None:
+            self.ch.send({"id": rid, "error": f"Unknown method: {req.get('method')}"})
+            return
+
+        def call():
+            try:
+                self.ch.send({"id": rid, "result": fn(req.get("params") or {})})
+            except Exception as e:  # noqa: BLE001
+                self.ch.send({"id": rid, "error": str(e) or e.__class__.__name__})
+
+        # Quick replies (confirm, cancel) must never wait behind a slow
+        # get_state scan of a big library, so each request gets a thread.
+        threading.Thread(target=call, daemon=True).start()
+
+
+def serve() -> None:
+    for s in (sys.stdin, sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    channel = Channel(sys.stdout)
+    sys.stdout = LogStream(channel)
+    cm._disable_colors()
+    engine = Engine(channel)
+    channel.send({"event": "ready", "version": cm.VERSION, "protocol": PROTOCOL})
+    for line in sys.stdin:
+        line = line.strip()
+        if line:
+            engine.handle(line)
+    # The app closed: stop at the next safe point and let the task save its
+    # undo log before the process exits.
+    engine._cancel.set()
+    deadline = time.time() + 30
+    while engine.task and time.time() < deadline:
+        time.sleep(0.05)
+
+
+def main(argv: list[str] | None = None) -> None:
+    argv = sys.argv[1:] if argv is None else argv
+    if "--version" in argv:
+        print(f"CrateMate engine {cm.VERSION}")
+        return
+    if "--serve" in argv:
+        serve()
+        return
+    print(__doc__)
+
+
+if __name__ == "__main__":
+    main()
