@@ -1237,3 +1237,62 @@ td.num {
   background: var(--accent);
   transition: width 0.3s;
 }
+
+.google-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: -4px 0 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+}
+.google-mode .segmented {
+  align-self: flex-start;
+  background: var(--surface);
+}
+.google-mode .segmented button.on {
+  background: var(--accent-soft, var(--bg-2));
+  color: var(--accent-hover, var(--text));
+}
+.small {
+  font-size: 12.5px;
+}
+.genre-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+.genre-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 4px 0 11px;
+  border-radius: 999px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 500;
+}
+.genre-chip button {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.genre-chip button:hover:not(:disabled) {
+  background: var(--red-soft, var(--border));
+  color: var(--red, var(--text));
+}
+.genre-chip button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}

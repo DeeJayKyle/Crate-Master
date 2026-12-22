@@ -2,6 +2,11 @@
 
 ## v2.1.1 — Missing tags are fetched from Google
 
+- **Choose when Google is used** (Settings → Tag sources): **Every track — fastest** (Google races YouTube on every track and searches ahead), or **Only when YouTube falls short**. In the second mode, YouTube goes first and Google is asked only for the genres and years YouTube can't find, using far fewer Google searches.
+- **Your own genre list** (Settings → Genres): tracks are only ever tagged with a genre from the list. Google, YouTube and AI genre tagging all pick from it, and other spellings are mapped onto it (dnb → Drum & Bass, Afro-Pop → Afrobeats, Melodic Techno → Techno if only Techno is listed). A genre that isn't listed is left blank rather than guessed. The default list adds Afrobeats, Amapiano, Gqom, Bongo Flava, Hip Hop, R&B, Dancehall, Reggae and Reggaeton to the electronic genres.
+- **Strict answer format for Google:** Gemini fills in a fixed form (found, artist, title, genre, year), so answers can't be lost to a formatting slip. If a model doesn't support this alongside Google Search, CrateMate switches to reading plain answers automatically.
+- A release year in the future is never written.
+
 - **Google follow-up search:** when a track still has no genre or year after the sources race, Google searches again, harder: Beatport, Traxsource, Discogs, Apple Music, Bandcamp, SoundCloud and other spellings of the names. Its answer fills only the gaps, and tags already found are kept. The Tag sources summary shows how many tracks it filled.
 - **Google no longer gives up on a busy moment:** "too many requests" and Google server errors are retried after a short wait (honouring Google's Retry-After). Google is switched off for the run only when the key is refused or the quota is still exhausted after retrying. A track hit by a server error isn't remembered as "not found", so the next run asks again.
 

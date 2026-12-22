@@ -322,10 +322,17 @@ ELECTRONIC_GENRES = [
 ]
 _GENRE_LOOKUP = {g.lower(): g for g in ELECTRONIC_GENRES}
 
+# The genres tracks are filed under by default (editable in Settings → Genres):
+# the electronic genres plus genres DJs often play alongside them.
+DEFAULT_GENRES = [g for g in ELECTRONIC_GENRES if g != "Other"] + [
+    "Afrobeats", "Amapiano", "Gqom", "Bongo Flava", "Hip Hop", "R&B",
+    "Dancehall", "Reggae", "Reggaeton",
+]
+
 USER_AGENT = "CrateMate/2.0 (+https://github.com/deejaykyle/crate-master)"
 _catalog_cache: dict[str, list] = {}
 _catalog_state = {"ytmusic_disabled": False, "google_disabled": False,
-                  "ytmusic_client": None}
+                  "google_structured": True, "ytmusic_client": None}
 
 # Results are also kept on disk between runs, so "Fix tags" / "Fix covers" /
 # re-imports don't repeat lookups for tracks seen before.
@@ -728,11 +735,68 @@ _GENRE_ALIASES = {
     "r&b": "R&B", "rnb": "R&B", "r and b": "R&B",
     "dancehall": "Dancehall", "reggae": "Reggae", "reggaeton": "Reggaeton",
 }
-_GENRE_WORDS = {**{g.lower(): g for g in ELECTRONIC_GENRES if g != "Other"},
-                **_GENRE_ALIASES}
-_GENRE_WORD_RE = re.compile(
-    r"(?<![\w&'])(" + "|".join(re.escape(w) for w in sorted(_GENRE_WORDS, key=len, reverse=True))
-    + r")(?![\w&'])")
+
+
+def get_genre_list() -> list[str]:
+    """The genres tracks may be tagged with (Settings → Genres)."""
+    custom = load_config().get("genres")
+    if isinstance(custom, list):
+        names = [str(g).strip() for g in custom if str(g).strip()]
+        if names:
+            return list(dict.fromkeys(names))
+    return list(DEFAULT_GENRES)
+
+
+def set_genre_list(genres=None) -> dict:
+    """Save the genre list (None or empty: back to the default)."""
+    cfg = load_config()
+    names = [str(g).strip()[:40] for g in genres or [] if str(g).strip()]
+    names = list(dict.fromkeys(names))[:200]
+    if names and names != DEFAULT_GENRES:
+        cfg["genres"] = names
+    else:
+        cfg.pop("genres", None)
+    save_config(cfg)
+    return get_genre_settings()
+
+
+def get_genre_settings() -> dict:
+    lst = get_genre_list()
+    return {"list": lst, "default": lst == DEFAULT_GENRES}
+
+
+_genre_vocab_memo: dict = {}
+
+
+def _genre_vocab():
+    """(names by lower case, genre words → name, regex) for the genre list."""
+    genres = tuple(get_genre_list())
+    v = _genre_vocab_memo.get(genres)
+    if v is None:
+        names = {g.lower(): g for g in genres}
+        words = {**{a: names[t.lower()] for a, t in _GENRE_ALIASES.items() if t.lower() in names},
+                 **names}
+        rx = re.compile(r"(?<![\w&'])(" + "|".join(
+            re.escape(w) for w in sorted(words, key=len, reverse=True)) + r")(?![\w&'])")
+        v = _genre_vocab_memo[genres] = (names, words, rx)
+    return v
+
+
+def normalize_genre(raw: str) -> str:
+    """Map a genre name from a source onto the genre list ("" if none fits):
+    exact name, another spelling ("dnb"), or a listed genre it names
+    ("Melodic Techno" → "Techno" when only Techno is listed)."""
+    if not raw:
+        return ""
+    names, words, rx = _genre_vocab()
+    for part in re.split(r"\s*[/,;|]\s*", str(raw).strip()):
+        w = re.sub(r"[\s_\-]+", " ", part.lower()).strip()
+        if w in words:
+            return words[w]
+        found = rx.findall(w)
+        if found:
+            return words[max(found, key=len)]
+    return ""
 
 
 def genre_from_words(words) -> str:
@@ -742,14 +806,15 @@ def genre_from_words(words) -> str:
     mentions one ("best tech house 2024"); ties go to the more specific name
     ("tech house" over "house").
     """
+    _names, vocab, rx = _genre_vocab()
     votes: dict[str, int] = {}
     for w in words or []:
         w = re.sub(r"[\s_\-]+", " ", str(w).lower()).strip()
-        found = _GENRE_WORD_RE.findall(w)
+        found = rx.findall(w)
         if not found:
             continue
-        g = _GENRE_WORDS[max(found, key=len)]
-        votes[g] = votes.get(g, 0) + (2 if w in _GENRE_WORDS else 1)
+        g = vocab[max(found, key=len)]
+        votes[g] = votes.get(g, 0) + (2 if w in vocab else 1)
     if not votes:
         return ""
     return max(votes, key=lambda g: (votes[g], len(g)))
@@ -785,7 +850,7 @@ Reply with only a JSON object, no other text:
 {{"found": true, "artist": "...", "title": "...", "genre": "...", "year": "YYYY"}}
 
 - artist and title: as officially released (spelling and capitalisation); the title without remix or mix info.
-- genre: the track's main genre as listed by its label, Beatport or Discogs. Use one of these when one fits: {genres}.
+- genre: the track's main genre as listed by its label, Beatport or Discogs, given as exactly one of: {genres}. Pick the closest; use "" if none fits.
 - year: the year the track was first released (not a re-release, compilation or upload date).
 - If the search results don't clearly identify this exact track, reply {{"found": false}}. Never guess.
 """
@@ -840,6 +905,7 @@ def prefetch_google(pairs) -> None:
     """Start Google lookups for upcoming (artist, title) pairs, GOOGLE_PARALLEL
     at a time, so the answers are ready when each file is reached."""
     if (not GEMINI_API_KEY or _catalog_state["google_disabled"]
+            or get_tag_source_settings()["google_mode"] == "save"
             or "Google Search" not in [n for n, _ in _active_tag_sources()]):
         return
     from concurrent.futures import ThreadPoolExecutor
@@ -881,9 +947,28 @@ def _google_fetch(artist_q: str, title_q: str, cache_key: str, deep: bool = Fals
             _google_inflight.pop(cache_key, None)
 
 
-def _google_post(prompt: str):
+# The strict answer format (structured output) for Google Search (AI).
+GOOGLE_ANSWER_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "found": {"type": "BOOLEAN"},
+        "artist": {"type": "STRING"},
+        "title": {"type": "STRING"},
+        "genre": {"type": "STRING"},
+        "year": {"type": "STRING"},
+    },
+    "required": ["found"],
+}
+
+
+def _google_post(prompt: str, structured: bool = True):
     """POST one grounded request; retries "too many requests" (429) and
-    server errors (5xx), honouring Retry-After. Returns the response."""
+    server errors (5xx), honouring Retry-After. Returns the response.
+    `structured` asks for the strict answer format (GOOGLE_ANSWER_SCHEMA)."""
+    config = {"temperature": 0}
+    if structured:
+        config.update(responseMimeType="application/json",
+                      responseSchema=GOOGLE_ANSWER_SCHEMA)
     resp = None
     for wait in (0,) + tuple(GOOGLE_RETRY_WAITS):
         if wait:
@@ -901,7 +986,7 @@ def _google_post(prompt: str):
             headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
             json={"contents": [{"parts": [{"text": prompt}]}],
                   "tools": [{"google_search": {}}],
-                  "generationConfig": {"temperature": 0}},
+                  "generationConfig": config},
             timeout=25,
         )
         if resp.status_code != 429 and resp.status_code < 500:
@@ -915,9 +1000,15 @@ def _google_fetch_inner(artist_q: str, title_q: str, cache_key: str,
         return []
     prompt = (GOOGLE_DEEP_PROMPT if deep else GOOGLE_SEARCH_PROMPT).format(
         artist=artist_q or "(unknown)", title=title_q,
-        genres=", ".join(g for g in ELECTRONIC_GENRES if g != "Other"))
+        genres=", ".join(get_genre_list()))
     try:
-        resp = _google_post(prompt)
+        resp = _google_post(prompt, structured=_catalog_state.get("google_structured", True))
+        if resp is not None and resp.status_code == 400 \
+                and _catalog_state.get("google_structured", True):
+            # This model can't combine a strict answer format with Google
+            # Search: ask for plain JSON text from now on.
+            _catalog_state["google_structured"] = False
+            resp = _google_post(prompt, structured=False)
         if resp is None:
             return []
         if resp.status_code == 429:
@@ -958,14 +1049,14 @@ def _google_fetch_inner(artist_q: str, title_q: str, cache_key: str,
     # Only answers that came from an actual Google search are used.
     searched = bool(grounding.get("groundingChunks") or grounding.get("webSearchQueries"))
     if isinstance(data, dict) and data.get("found") and searched and data.get("title"):
-        # "Afrobeats / Afro-Pop" → the main genre only
-        raw_genre = re.split(r"\s*[/,;|]\s*", str(data.get("genre") or "").strip())[0]
         year = str(data.get("year") or "").strip()[:4]
+        if year.isdigit() and int(year) > time.localtime().tm_year:
+            year = ""  # a release year can't be in the future
         results = [{
             "trackName": str(data.get("title") or "").strip(),
             "artistName": str(data.get("artist") or "").strip(),
-            "primaryGenreName": (_GENRE_LOOKUP.get(raw_genre.lower())
-                                 or (smart_title(raw_genre) if raw_genre else "")),
+            # "Afrobeats / Afro-Pop" → "Afrobeats": always a genre from the list
+            "primaryGenreName": normalize_genre(str(data.get("genre") or "")),
             "releaseDate": year if year.isdigit() else "",
         }]
     _catalog_cache_put(cache_key, results)
@@ -1103,19 +1194,32 @@ TAG_SOURCES = (("Google Search", "google_search"),
 TAG_SOURCE_NAMES = tuple(n for n, _ in TAG_SOURCES)
 
 
+# How Google Search (AI) is used: "race" — on every track, alongside YouTube,
+# searched ahead (fastest); "save" — only for tracks YouTube Music and
+# YouTube can't finish (far fewer Google searches).
+GOOGLE_MODES = ("race", "save")
+
+
 def get_tag_source_settings() -> dict:
-    """Which tag sources are switched off: {"disabled": [names...]}."""
+    """{"disabled": [switched-off sources], "google_mode": "race" | "save"}."""
     cfg = load_config()
+    mode = cfg.get("google_mode")
     return {"disabled": [n for n in cfg.get("tag_sources_disabled") or []
-                         if n in TAG_SOURCE_NAMES]}
+                         if n in TAG_SOURCE_NAMES],
+            "google_mode": mode if mode in GOOGLE_MODES else "race"}
 
 
-def set_tag_source_settings(disabled=None) -> dict:
-    """Switch tag sources off (or back on); returns the settings now in force."""
+def set_tag_source_settings(disabled=None, google_mode=None) -> dict:
+    """Switch tag sources off (or back on) and choose the Google mode;
+    returns the settings now in force."""
     cfg = load_config()
     if disabled is not None:
         cfg["tag_sources_disabled"] = list(dict.fromkeys(
             n for n in disabled if n in TAG_SOURCE_NAMES))
+    if google_mode is not None:
+        if google_mode not in GOOGLE_MODES:
+            raise ValueError(f"google_mode must be one of {', '.join(GOOGLE_MODES)}")
+        cfg["google_mode"] = google_mode
     save_config(cfg)
     return get_tag_source_settings()
 
@@ -1219,6 +1323,10 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
     from concurrent.futures import FIRST_COMPLETED, wait
     primary = [f for f in want if f not in ("art_url", "artist", "title")] or list(want)
     sources = _active_tag_sources()
+    google_on = "Google Search" in [n for n, _ in sources]
+    if get_tag_source_settings()["google_mode"] == "save":
+        # Saving searches: Google only for what YouTube can't find (below).
+        sources = [(n, fn) for n, fn in sources if n != "Google Search"]
     order = [n for n, _ in sources]
 
     def run(name, fn):
@@ -1278,12 +1386,21 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
                     merged["from"][f] = src
                     break
 
-    # Tags still missing (genre or year): Google searches again, harder,
-    # and fills only the gaps.
-    missing = [f for f in ("genre", "year") if f in want and not (merged or {}).get(f)]
-    if missing and "Google Search" in order and GEMINI_API_KEY \
-            and not _catalog_state["google_disabled"]:
-        g = _with_corrections(artist, title, globals()["google_search_deep"](artist, title))
+    # Tags still missing (genre or year): Google fills only the gaps — a
+    # deeper search when it already took part, otherwise (saving searches)
+    # a normal search first, then the deeper one if still needed.
+    tries = ["google_search_deep"] if "Google Search" in order else \
+        ["google_search", "google_search_deep"]
+    for fn in tries:
+        missing = [f for f in ("genre", "year") if f in want and not (merged or {}).get(f)]
+        if not (missing and google_on and GEMINI_API_KEY
+                and not _catalog_state["google_disabled"]):
+            break
+        t0 = time.monotonic()
+        _stat("Google Search", asked=1)
+        g = _with_corrections(artist, title, globals()[fn](artist, title))
+        _stat("Google Search", answered=1, matched=1 if g else 0,
+              seconds=time.monotonic() - t0)
         filled = [f for f in want if g and g.get(f) and not (merged or {}).get(f)]
         if filled:
             if log:
@@ -2805,10 +2922,15 @@ def batch_convert_flac(library_dir: str | Path, dry_run: bool = False,
 # ── GENRE ORGANIZATION VIA GEMINI AI ─────────────────────────────────────────
 
 
-GEMINI_GENRE_PROMPT = f"""You are a music genre classifier for an electronic/dance music DJ library.
+def gemini_genre_prompt() -> str:
+    """The AI genre-tagging prompt, with the genre list from Settings."""
+    return GEMINI_GENRE_PROMPT.replace("{genre_list}", ", ".join(get_genre_list() + ["Other"]))
+
+
+GEMINI_GENRE_PROMPT = """You are a music genre classifier for a DJ library.
 
 Classify each track into exactly ONE genre from this list:
-{", ".join(ELECTRONIC_GENRES)}
+{genre_list}
 
 Each track has: artist, title, mix, and a "hints" field containing genre words taken from the tags of the track's YouTube videos.
 
@@ -2824,8 +2946,8 @@ Rules:
 - Return ONLY a JSON array in input order
 
 Example:
-Input: [{{"artist": "Fisher", "title": "Losing It", "mix": "", "hints": "youtube tags: Tech House"}}, {{"artist": "Leod", "title": "Vortex", "mix": "", "hints": ""}}]
-Output: [{{"genre": "Tech House"}}, {{"genre": "Techno"}}]
+Input: [{"artist": "Fisher", "title": "Losing It", "mix": "", "hints": "youtube tags: Tech House"}, {"artist": "Leod", "title": "Vortex", "mix": "", "hints": ""}]
+Output: [{"genre": "Tech House"}, {"genre": "Techno"}]
 
 Classify these tracks:
 """
@@ -2867,7 +2989,7 @@ def gemini_classify_genres(tracks: list[tuple[str, str, str]],
                 headers={"Content-Type": "application/json",
                          "x-goog-api-key": GEMINI_API_KEY},
                 json={
-                    "contents": [{"parts": [{"text": GEMINI_GENRE_PROMPT + json.dumps(batch_dicts)}]}],
+                    "contents": [{"parts": [{"text": gemini_genre_prompt() + json.dumps(batch_dicts)}]}],
                     "generationConfig": {
                         "responseMimeType": "application/json",
                         "temperature": 0.1,
@@ -2888,8 +3010,7 @@ def gemini_classify_genres(tracks: list[tuple[str, str, str]],
             for j, entry in enumerate(parsed):
                 if isinstance(entry, dict) and "genre" in entry:
                     raw = str(entry["genre"] or "").strip()
-                    canonical = _GENRE_LOOKUP.get(raw.lower())
-                    results[i + j] = canonical if canonical else "Other"
+                    results[i + j] = normalize_genre(raw) or "Other"
 
             print(f"  {C_GREEN}classified{C_RESET}")
 

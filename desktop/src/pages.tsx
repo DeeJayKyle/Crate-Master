@@ -10,6 +10,11 @@ import {
   Loader2,
   Monitor,
   Moon,
+  Plus,
+  X,
+  Zap,
+  PiggyBank,
+  ListMusic,
   Sun,
   Music2,
   Tags,
@@ -22,7 +27,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { RunResults } from "./results";
-import { AppState, formatBytes, formatSeconds, KeyName, openPath, refresh, Run, runKey, runTask, setKey, setLibrary, setTagSourcesDisabled, useStore } from "./store";
+import { AppState, formatBytes, formatSeconds, KeyName, openPath, refresh, Run, runKey, runTask, setGenres, setGoogleMode, setKey, setLibrary, setTagSourcesDisabled, useStore } from "./store";
 import { Need, ToolDef, TOOLS } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
@@ -616,6 +621,7 @@ export function SettingsPage() {
       </div>
 
       <TagSourcesCard />
+      <GenresCard />
 
       <div className="grid grid-2" style={{ marginTop: 16 }}>
         <div className="card" style={{ marginTop: 0 }}>
@@ -688,8 +694,8 @@ function TagSourcesCard() {
         const ready = sourceReady(app, s);
         const on = ready && !disabled.includes(s.name);
         return (
+          <div key={s.name}>
             <Option
-              key={s.name}
               title={s.name}
               help={s.help}
               on={on}
@@ -697,8 +703,81 @@ function TagSourcesCard() {
               onChange={(v) => toggle(s.name, v)}
               badge={!ready ? <span className="badge amber">Needs a key</span> : on ? <span className="badge green">On</span> : <span className="badge">Off</span>}
             />
+            {s.name === "Google Search" && on && <GoogleModePicker mode={app.tag_sources.google_mode ?? "race"} />}
+          </div>
         );
       })}
+    </div>
+  );
+}
+
+function GoogleModePicker({ mode }: { mode: "race" | "save" }) {
+  const opts: ["race" | "save", string, React.ReactNode, string][] = [
+    ["race", "Every track — fastest", <Zap size={14} key="z" />, "Google joins the race on every track and searches a few tracks ahead."],
+    ["save", "Only when YouTube falls short", <PiggyBank size={14} key="p" />, "YouTube goes first; Google is asked only for genres and years YouTube can't find. Far fewer Google searches."],
+  ];
+  return (
+    <div className="google-mode" data-testid="google-mode">
+      <div className="segmented" role="radiogroup" aria-label="When to use Google">
+        {opts.map(([v, label, icon]) => (
+          <button key={v} role="radio" aria-checked={mode === v} className={mode === v ? "on" : ""} data-testid={`google-mode-${v}`} onClick={() => setGoogleMode(v)}>
+            {icon} {label}
+          </button>
+        ))}
+      </div>
+      <div className="muted small">
+        {opts.find(([v]) => v === mode)?.[3]} Tracks still missing tags always get a second, deeper Google search.
+      </div>
+    </div>
+  );
+}
+
+function GenresCard() {
+  const app = useStore((s) => s.app);
+  const [value, setValue] = useState("");
+  if (!app?.genres) return null;
+  const list = app.genres.list;
+  const add = () => {
+    const names = value.split(",").map((g) => g.trim()).filter((g) => g && !list.some((x) => x.toLowerCase() === g.toLowerCase()));
+    if (names.length) setGenres([...list, ...names]);
+    setValue("");
+  };
+  return (
+    <div className="card" data-testid="genres">
+      <div className="card-title">
+        <ListMusic size={16} /> Genres
+      </div>
+      <div className="card-sub">
+        Tracks are only ever tagged with a genre from this list. Google, YouTube and AI genre tagging all pick from it, and other spellings are mapped onto it (<em>dnb</em> → Drum &amp; Bass, <em>Afro-Pop</em> → Afrobeats). A genre that isn't listed is left blank rather than guessed.
+      </div>
+      <div className="genre-chips">
+        {list.map((g) => (
+          <span className="genre-chip" key={g}>
+            {g}
+            <button aria-label={`Remove ${g}`} title={`Remove ${g}`} disabled={list.length <= 1} onClick={() => setGenres(list.filter((x) => x !== g))}>
+              <X size={12} />
+            </button>
+          </span>
+        ))}
+      </div>
+      <div className="row" style={{ marginTop: 12 }}>
+        <input
+          className="input"
+          placeholder="Add genres, separated by commas — e.g. Afro Tech, Kwaito"
+          aria-label="Add genres"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && add()}
+        />
+        <button className="btn primary" disabled={!value.trim()} onClick={add}>
+          <Plus size={14} /> Add
+        </button>
+        {!app.genres.default && (
+          <button className="btn ghost" onClick={() => setGenres(null)} title="Go back to the built-in genre list">
+            <RotateCcw size={14} /> Reset
+          </button>
+        )}
+      </div>
     </div>
   );
 }

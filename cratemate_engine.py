@@ -233,6 +233,7 @@ class Engine:
             "config_dir": str(cm.CONFIG_DIR),
             "keys": keys,
             "tag_sources": cm.get_tag_source_settings(),
+            "genres": cm.get_genre_settings(),
             "ffmpeg": cm.check_ffmpeg(),
             "ffmpeg_hint": cm.ffmpeg_install_hint(),
             "numpy": cm._check_numpy() is not None,
@@ -260,11 +261,22 @@ class Engine:
         return {"ok": True}
 
     def m_set_tag_sources(self, p):
-        """Switch tag sources on or off: {"disabled": [names...]}."""
+        """Switch tag sources on or off and choose how Google is used:
+        {"disabled": [names...], "google_mode": "race" | "save"} (either)."""
         disabled = p.get("disabled")
-        if not (isinstance(disabled, list) and all(isinstance(x, str) for x in disabled)):
+        if disabled is not None and not (
+                isinstance(disabled, list) and all(isinstance(x, str) for x in disabled)):
             raise ValueError("disabled must be a list of source names")
-        return cm.set_tag_source_settings(disabled=disabled)
+        return cm.set_tag_source_settings(disabled=disabled, google_mode=p.get("google_mode"))
+
+    def m_set_genres(self, p):
+        """Save the genre list: {"genres": [names...]}; an empty list or
+        {"reset": true} goes back to the default."""
+        genres = None if p.get("reset") else p.get("genres")
+        if genres is not None and not (
+                isinstance(genres, list) and all(isinstance(x, str) for x in genres)):
+            raise ValueError("genres must be a list of genre names")
+        return cm.set_genre_list(genres)
 
     def m_open_path(self, p):
         target = Path(p.get("path") or cm.get_library_dir())

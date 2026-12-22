@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { engine, EngineMessage, isTauri } from "./engine";
 
 export type KeyName = "GEMINI_API_KEY";
+export type GoogleMode = "race" | "save";
 
 export interface AppState {
   version: string;
@@ -10,7 +11,8 @@ export interface AppState {
   track_count: number;
   config_dir: string;
   keys: Record<KeyName, { set: boolean; masked: string; builtin?: boolean }>;
-  tag_sources: { disabled: string[] };
+  tag_sources: { disabled: string[]; google_mode: GoogleMode };
+  genres: { list: string[]; default: boolean };
   ffmpeg: boolean;
   ffmpeg_hint: string;
   numpy: boolean;
@@ -285,6 +287,24 @@ export async function setTagSourcesDisabled(disabled: string[]) {
     await refresh();
   } catch (e) {
     toast({ tone: "error", title: "Couldn't save that", body: (e as Error).message });
+  }
+}
+
+export async function setGoogleMode(google_mode: GoogleMode) {
+  try {
+    await engine.call("set_tag_sources", { google_mode });
+    await refresh();
+  } catch (e) {
+    toast({ tone: "error", title: "Couldn't save that", body: (e as Error).message });
+  }
+}
+
+export async function setGenres(genres: string[] | null) {
+  try {
+    await engine.call("set_genres", genres ? { genres } : { reset: true });
+    await refresh();
+  } catch (e) {
+    toast({ tone: "error", title: "Couldn't save the genres", body: (e as Error).message });
   }
 }
 

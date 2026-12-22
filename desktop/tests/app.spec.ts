@@ -149,3 +149,34 @@ test("tag sources can be switched off and back on", async ({ page }) => {
   await page.getByTestId("tag-sources").getByRole("switch", { name: "YouTube", exact: true }).click();
   await expect(page.getByTestId("tag-sources").getByRole("switch", { name: "YouTube", exact: true })).toHaveAttribute("aria-checked", "true");
 });
+
+test("genres can be added, removed and reset", async ({ page }) => {
+  await open(page, "settings");
+  const card = page.getByTestId("genres");
+  await expect(card).toContainText("Afrobeats");
+  await card.getByLabel("Add genres").fill("Afro Tech, Kwaito");
+  await card.getByRole("button", { name: "Add" }).click();
+  await expect(card).toContainText("Kwaito");
+  await card.getByRole("button", { name: "Remove Afrobeats" }).click();
+  await expect(card.getByRole("button", { name: "Remove Afrobeats" })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId("genres")).toContainText("Afro Tech");
+  await page.getByTestId("genres").getByRole("button", { name: "Reset" }).click();
+  await expect(page.getByTestId("genres")).toContainText("Afrobeats");
+  await expect(page.getByTestId("genres")).not.toContainText("Kwaito");
+});
+
+test("Google can be limited to tracks YouTube can't finish", async ({ page }) => {
+  await open(page, "settings");
+  const row = page.getByTestId("key-GEMINI_API_KEY");
+  await row.getByRole("textbox").fill("AIzaTEST-not-a-real-key-123");
+  await row.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByTestId("google-mode-race")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("google-mode-save").click();
+  await page.reload();
+  await expect(page.getByTestId("google-mode-save")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("google-mode-race").click();
+  await expect(page.getByTestId("google-mode-race")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("key-GEMINI_API_KEY").getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByTestId("google-mode")).toHaveCount(0);
+});

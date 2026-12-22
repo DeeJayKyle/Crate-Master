@@ -92,10 +92,22 @@ def test_ping_and_state(engine, tmp_path):
 
 
 def test_tag_source_settings(engine):
-    assert engine.call("get_state")["tag_sources"] == {"disabled": []}
+    assert engine.call("get_state")["tag_sources"] == {"disabled": [], "google_mode": "race"}
     st = engine.call("set_tag_sources", disabled=["YouTube Music"])
-    assert st == {"disabled": ["YouTube Music"]}
-    assert engine.call("get_state")["tag_sources"]["disabled"] == ["YouTube Music"]
+    assert st == {"disabled": ["YouTube Music"], "google_mode": "race"}
+    st = engine.call("set_tag_sources", google_mode="save")
+    assert st == {"disabled": ["YouTube Music"], "google_mode": "save"}
+    assert engine.call("get_state")["tag_sources"]["google_mode"] == "save"
+    with pytest.raises(RuntimeError):
+        engine.call("set_tag_sources", google_mode="always")
+
+
+def test_genre_list(engine):
+    g = engine.call("get_state")["genres"]
+    assert g["default"] and "Afrobeats" in g["list"] and "Tech House" in g["list"]
+    st = engine.call("set_genres", genres=["Amapiano", "Gqom"])
+    assert st == {"list": ["Amapiano", "Gqom"], "default": False}
+    assert engine.call("set_genres", reset=True)["default"] is True
 
 
 def test_api_key_is_saved_masked(engine, tmp_path):

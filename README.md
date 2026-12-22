@@ -94,6 +94,10 @@ The core import flow: parse filenames, fetch metadata, copy to library with clea
 
 The first source to answer with both **genre and year** tags the file; the others don't hold it up and move on to the next one. If no source has both, the first answer with either one wins and the others fill the gap. Google is also searched a few tracks **ahead**, several at once (`CRATEMATE_GOOGLE_PARALLEL`, default 4), so its answer is often ready before the file comes up; files already in the library are never searched. Every answer is cached. Each source can be switched off in Settings, and after each run a **Tag sources** summary shows how often each source tagged a file first and how fast it answered.
 
+**When to use Google** (Settings → Tag sources): *Every track — fastest* (the race above), or *Only when YouTube falls short*. In the second mode, YouTube goes first and Google is asked only for what it can't find, which means far fewer Google searches. In both modes, a track still missing genre or year gets a second, deeper Google search, and Google's "too many requests" and server errors are retried.
+
+**Genres** (Settings → Genres): tracks are only tagged with a genre from your list. Every source and AI genre tagging pick from it, and other spellings are mapped onto it (dnb → Drum & Bass, Afro-Pop → Afrobeats). Google answers in a strict format (found, artist, title, genre, year), and a future year is never written.
+
 **Artist and title** change only on a sure match: the source must agree with the filename (≥ 80%), the change must be a close variant (casing, punctuation, full collaboration credits), and it may never drop a co-artist or a subtitle. Names from someone else's YouTube upload are never used. The **mix** (Extended Mix, a remixer's name…) always comes from the filename. A match counts only when both artist and title agree with the filename, so a same-titled track by someone else never tags your file.
 
 **Not taken from the internet:** BPM, key, cues and beatgrids — Serato, Rekordbox or Traktor analyse those from the audio.

@@ -837,7 +837,7 @@ def test_switched_off_sources_are_not_asked(cm, monkeypatch):
     finished = _racers(cm, monkeypatch, {"YouTube": _src("YouTube", genre="House")},
                        order=["YouTube"])
     st = cm.set_tag_source_settings(disabled=["Google Search", "Spotify"])
-    assert st == {"disabled": ["Google Search"]}         # unknown names are dropped
+    assert st == {"disabled": ["Google Search"], "google_mode": "race"}   # unknown names dropped
     cm.lookup_tags("A", "B")
     import time
     time.sleep(0.5)
@@ -910,3 +910,106 @@ def test_no_follow_up_when_tags_are_complete_or_google_is_off(cm, monkeypatch):
     cm.set_tag_source_settings(disabled=["Google Search"])
     _racers(cm, monkeypatch, {}, order=[])
     assert cm.lookup_tags("A", "B") is None
+
+
+# ── Strict answer format, genre list, "save Google searches" ────────────────
+
+def test_google_asks_for_the_strict_answer_format(cm, monkeypatch):
+    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
+    sent = []
+    monkeypatch.setattr(cm.requests, "post", lambda url, json=None, **k: sent.append(json) or _Resp(
+        _gemini_answer('{"found": true, "artist": "A", "title": "B", "genre": "House", "year": "2020"}')))
+    cm._google_query("A", "B")
+    cfg = sent[0]["generationConfig"]
+    assert cfg["responseMimeType"] == "application/json"
+    assert cfg["responseSchema"]["properties"]["genre"] == {"type": "STRING"}
+    assert sent[0]["tools"] == [{"google_search": {}}]
+
+
+def test_google_falls_back_when_the_strict_format_is_refused(cm, monkeypatch):
+    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
+    sent = []
+
+    def post(url, json=None, **k):
+        sent.append(json)
+        if "responseSchema" in json["generationConfig"]:
+            return _Resp({"error": {"message": "tool use with a response mime type is unsupported"}}, 400)
+        return _Resp(_gemini_answer('{"found": true, "artist": "A", "title": "B", "genre": "House", "year": "2020"}'))
+
+    monkeypatch.setattr(cm.requests, "post", post)
+    assert cm._google_query("A", "B")[0]["primaryGenreName"] == "House"
+    assert cm._google_query("C", "D")                        # plain from now on
+    assert len(sent) == 3 and not cm._catalog_state["google_disabled"]
+
+
+def test_google_never_writes_a_future_year(cm, monkeypatch):
+    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
+    monkeypatch.setattr(cm.requests, "post", lambda *a, **k: _Resp(_gemini_answer(
+        '{"found": true, "artist": "A", "title": "B", "genre": "House", "year": "2999"}')))
+    assert not cm._google_query("A", "B")[0].get("releaseDate")
+
+
+@pytest.mark.parametrize("raw, genre", [
+    ("Afrobeats / Afro-Pop", "Afrobeats"),
+    ("tech house", "Tech House"),
+    ("Melodic Techno", "Techno"),
+    ("DnB", "Drum & Bass"),
+    ("Polka", ""),
+])
+def test_genres_always_come_from_the_list(cm, raw, genre):
+    assert cm.normalize_genre(raw) == genre
+
+
+def test_custom_genre_list(cm, monkeypatch):
+    assert cm.get_genre_settings() == {"list": cm.DEFAULT_GENRES, "default": True}
+    st = cm.set_genre_list(["Amapiano", "Gqom", "Techno", "Techno", " "])
+    assert st == {"list": ["Amapiano", "Gqom", "Techno"], "default": False}
+    assert cm.normalize_genre("Tech House") == ""            # not on my list
+    assert cm.normalize_genre("Minimal Techno") == "Techno"
+    assert cm.genre_from_words(["amapiano", "log drum"]) == "Amapiano"
+    assert "Amapiano, Gqom, Techno, Other" in cm.gemini_genre_prompt()
+    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
+    sent = []
+    monkeypatch.setattr(cm.requests, "post", lambda url, json=None, **k: sent.append(json) or _Resp(
+        _gemini_answer('{"found": false}')))
+    cm._google_query("A", "B")
+    assert "exactly one of: Amapiano, Gqom, Techno." in sent[0]["contents"][0]["parts"][0]["text"]
+    assert cm.set_genre_list([])["default"] is True             # reset
+
+
+def test_save_mode_asks_google_only_when_youtube_falls_short(cm, monkeypatch):
+    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
+    assert cm.set_tag_source_settings(google_mode="save")["google_mode"] == "save"
+    finished = _racers(cm, monkeypatch, {
+        "Google Search": _src("Google Search", genre="House", year="2020"),
+        "YouTube": _src("YouTube", genre="Techno", year="2017"),
+    }, order=["Google Search", "YouTube Music", "YouTube"])
+    m = cm.lookup_tags("A", "B")
+    import time
+    time.sleep(0.3)
+    assert m["from"]["names"] == "YouTube" and "Google Search" not in finished
+
+    asked = []
+    _racers(cm, monkeypatch, {}, order=[])                       # YouTube found nothing
+    monkeypatch.setattr(cm, "google_search", lambda a, t: asked.append("normal") or _src(
+        "Google Search", year="2017"))
+    monkeypatch.setattr(cm, "google_search_deep", lambda a, t: asked.append("deep") or _src(
+        "Google Search", genre="Gqom"))
+    m = cm.lookup_tags("A", "B")
+    assert asked == ["normal", "deep"]                           # deep only for what's left
+    assert (m["genre"], m["year"]) == ("Gqom", "2017")
+
+    asked.clear()
+    _racers(cm, monkeypatch, {"YouTube": _src("YouTube", genre="House")}, order=["YouTube"])
+    monkeypatch.setattr(cm, "google_search", lambda a, t: asked.append("normal") or _src(
+        "Google Search", genre="House", year="2017"))
+    assert cm.lookup_tags("A", "B")["year"] == "2017" and asked == ["normal"]
+
+
+def test_save_mode_does_not_search_ahead(cm, monkeypatch):
+    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
+    cm.set_tag_source_settings(google_mode="save")
+    monkeypatch.setattr(cm.requests, "post", lambda *a, **k: pytest.fail("searched ahead"))
+    cm.prefetch_google([("A", "B")])
+    with pytest.raises(ValueError):
+        cm.set_tag_source_settings(google_mode="always")
