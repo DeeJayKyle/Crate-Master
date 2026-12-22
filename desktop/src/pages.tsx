@@ -305,8 +305,7 @@ export function Dashboard({ nav }: { nav: Nav }) {
   const checklist: { ok: boolean; title: string; help: string; go: string; action: string }[] = [
     { ok: !!app?.library_exists, title: "Library folder", help: app?.library_dir ?? "", go: "settings", action: "Choose" },
     { ok: (app?.track_count ?? 0) > 0, title: "Import your first tracks", help: "Bring in a folder of downloads.", go: "import", action: "Import" },
-    { ok: !!keys?.GEMINI_API_KEY.set, title: "Gemini key (free)", help: "AI name fixing, batch rename and genre tagging.", go: "settings", action: "Add key" },
-    { ok: !!(keys?.SPOTIFY_CLIENT_ID.set && keys?.SPOTIFY_CLIENT_SECRET.set), title: "Spotify (optional)", help: "Better genres and artwork.", go: "settings", action: "Add key" },
+    { ok: !!keys?.GEMINI_API_KEY.set, title: "Gemini key", help: "Google Search (AI) tags, AI name fixing, batch rename and genre tagging.", go: "settings", action: "Add key" },
     { ok: !!app?.ffmpeg, title: "FFmpeg", help: "FLAC conversion and fake-bitrate detection.", go: "settings", action: "Details" },
   ];
   const doneCount = checklist.filter((c) => c.ok).length;
@@ -335,7 +334,7 @@ export function Dashboard({ nav }: { nav: Nav }) {
         <Stat label="Tracks in library" value={app ? app.track_count.toLocaleString() : "…"} tone="accent" testId="stat-tracks" icon={<Music2 size={14} />} />
         <Stat label="In the trash" value={app ? formatBytes(app.trash.bytes) : "…"} foot={app ? `${app.trash.files} file(s) — restorable` : ""} icon={<Trash2 size={14} />} />
         <Stat label="Undo steps" value={app ? app.history.length : "…"} foot={app?.history[0] ? `Last: ${app.history[0].operation}` : "Nothing to undo"} icon={<Undo2 size={14} />} />
-        <Stat label="Tag sources" value={`${sources}/5`} foot={missing ? `Add keys for ${missing} in Settings` : active.map((s) => s.short).join(" · ")} icon={<KeyRound size={14} />} />
+        <Stat label="Tag sources" value={`${sources}/${TAG_SOURCES.length}`} foot={missing ? `Add keys for ${missing} in Settings` : active.map((s) => s.short).join(" · ")} icon={<KeyRound size={14} />} />
       </div>
 
       <div className="cols">
@@ -503,10 +502,7 @@ export function HistoryPage() {
 // ── settings ────────────────────────────────────────────────────────────────
 
 const KEYS: { name: KeyName; label: string; help: string; url: string }[] = [
-  { name: "GEMINI_API_KEY", label: "Gemini API key", help: "Free. Powers AI name fixing, batch rename and genre tagging.", url: "https://aistudio.google.com/apikey" },
-  { name: "SPOTIFY_CLIENT_ID", label: "Spotify client ID", help: "Free developer app. Spotify is the second tag source, after Deezer.", url: "https://developer.spotify.com/dashboard" },
-  { name: "SPOTIFY_CLIENT_SECRET", label: "Spotify client secret", help: "From the same Spotify app.", url: "https://developer.spotify.com/dashboard" },
-  { name: "DISCOGS_USER_TOKEN", label: "Discogs token", help: "Free personal token. Tags and styles for underground and vinyl releases.", url: "https://www.discogs.com/settings/developers" },
+  { name: "GEMINI_API_KEY", label: "Gemini API key", help: "Powers Google Search (AI) tags, AI name fixing, batch rename and genre tagging.", url: "https://aistudio.google.com/apikey" },
 ];
 
 async function openUrl(url: string) {
@@ -613,7 +609,7 @@ export function SettingsPage() {
         <div className="card-title">
           <KeyRound size={16} /> Online services
         </div>
-        <div className="card-sub">Keys for Gemini, Spotify and Discogs. Deezer, YouTube Music and MusicBrainz need no key. Keys are stored only on this PC, in {app?.config_dir ?? "your profile"}.</div>
+        <div className="card-sub">The Gemini key runs Google Search (AI) and the AI tools. YouTube Music and YouTube need no key. Keys are stored only on this PC, in {app?.config_dir ?? "your profile"}.</div>
         {KEYS.map((k) => (
           <KeyRow key={k.name} k={k} state={app?.keys[k.name]} />
         ))}
@@ -665,11 +661,9 @@ export function SettingsPage() {
 }
 
 export const TAG_SOURCES: { name: string; short: string; help: string; needs?: KeyName[] }[] = [
-  { name: "Deezer", short: "Deezer", help: "No key needed. Large catalog with release years and genres." },
-  { name: "Spotify", short: "Spotify", help: "Artist-level genres, often the most specific.", needs: ["SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET"] },
-  { name: "YouTube Music", short: "YouTube", help: "No key needed. Uses official YouTube music videos where song search is empty." },
-  { name: "Discogs", short: "Discogs", help: "Release styles such as Tech House or Tribal — strong for underground and vinyl releases.", needs: ["DISCOGS_USER_TOKEN"] },
-  { name: "MusicBrainz", short: "MusicBrainz", help: "No key needed. Open music database; artwork from the Cover Art Archive." },
+  { name: "Google Search", short: "Google", help: "Google Search (AI): Gemini searches Google for each track, like AI Mode. Genre, year, artist and title for almost anything — searched a few tracks ahead, several at once.", needs: ["GEMINI_API_KEY"] },
+  { name: "YouTube Music", short: "YT Music", help: "No key needed. Official artist and title, the album's release year and cover art." },
+  { name: "YouTube", short: "YouTube", help: "No key needed. Genre from the words in video tags; names and year from official videos only." },
 ];
 
 function sourceReady(app: AppState, s: (typeof TAG_SOURCES)[number]) {
@@ -688,7 +682,7 @@ function TagSourcesCard() {
         <Tags size={16} /> Tag sources
       </div>
       <div className="card-sub">
-        Every switched-on source is asked at the same time. The first one to answer with both <strong>genre and year</strong> tags the file (and its artwork); the others move on to the next file. Sources without their keys are skipped.
+        Every switched-on source works on each track at the same time, as a team. The first to answer with both <strong>genre and year</strong> tags the file — with <strong>artist and title</strong> fixed when it's sure — and the others move on to the next file. BPM, key and cues are left to Serato or Rekordbox.
       </div>
       {TAG_SOURCES.map((s) => {
         const ready = sourceReady(app, s);

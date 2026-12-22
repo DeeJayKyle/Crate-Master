@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { engine, EngineMessage, isTauri } from "./engine";
 
-export type KeyName = "GEMINI_API_KEY" | "SPOTIFY_CLIENT_ID" | "SPOTIFY_CLIENT_SECRET" | "DISCOGS_USER_TOKEN";
+export type KeyName = "GEMINI_API_KEY";
 
 export interface AppState {
   version: string;

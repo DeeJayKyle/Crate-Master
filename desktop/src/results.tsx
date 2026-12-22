@@ -4,11 +4,7 @@ import { formatBytes, Report, Run } from "./store";
 import { Bars, Empty, Stat } from "./ui";
 
 const COVER_SOURCES: [string, string][] = [
-  ["deezer", "Deezer"],
-  ["spotify", "Spotify"],
   ["youtube", "YouTube"],
-  ["discogs", "Discogs"],
-  ["musicbrainz", "MusicBrainz"],
 ];
 
 const LIMIT = 500; // rows rendered per table; the log has everything

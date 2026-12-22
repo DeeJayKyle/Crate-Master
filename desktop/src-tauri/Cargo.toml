@@ -1,6 +1,6 @@
 [package]
 name = "cratemate"
-version = "2.0.0"
+version = "2.1.0"
 description = "CrateMate — DJ library manager"
 authors = ["CrateMate"]
 license = "MIT"

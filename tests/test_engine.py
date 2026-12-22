@@ -22,7 +22,7 @@ class EngineClient:
     def __init__(self, config_dir: Path):
         env = dict(os.environ, CRATEMATE_CONFIG_DIR=str(config_dir), NO_COLOR="1",
                    PYTHONIOENCODING="utf-8")
-        for key in ("SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "GEMINI_API_KEY"):
+        for key in ("GEMINI_API_KEY",):
             env.pop(key, None)
         self.proc = subprocess.Popen(
             [sys.executable, str(ROOT / "cratemate_engine.py"), "--serve"],

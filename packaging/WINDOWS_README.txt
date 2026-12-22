@@ -26,11 +26,11 @@ NOTHING IS DELETED OUTRIGHT
   or t to empty the trash and free the space for good.
 
 OPTIONAL: API KEYS
-  Genre, year and artwork come from Deezer, Spotify, YouTube Music, Discogs
-  and MusicBrainz, all asked at once: the first to answer tags the file.
-  Deezer, YouTube Music and MusicBrainz need no key. Spotify, Discogs and
-  Gemini (AI filename parsing, genre tagging) are optional — add their keys
-  in Settings (s) inside the app.
+  Genre, year, artist and title come from Google Search (AI), YouTube Music
+  and YouTube, all asked at once: the first to answer tags the file. BPM and
+  key are left to Serato / Rekordbox. YouTube Music and YouTube need no key.
+  Google Search (AI) runs through Gemini: it uses the built-in key, or your
+  own Gemini key from Settings (s), which also powers the AI tools.
 
   Keys and settings are stored in %APPDATA%\CrateMate\. For a portable setup
   you can instead put a .env file (see .env.example) next to CrateMate.exe.

@@ -77,18 +77,15 @@ jobs:
           fi
 
       - name: Built-in API keys (release builds only, from repository secrets)
-        # Repository secrets GEMINI_API_KEY, SPOTIFY_CLIENT_ID,
-        # SPOTIFY_CLIENT_SECRET and DISCOGS_USER_TOKEN, if set, are sealed into
-        # the app so it works without setup. Users can still use their own.
+        # Repository secret GEMINI_API_KEY, if set, is sealed into the app so
+        # Google Search (AI) tags and the AI tools work without setup. Users
+        # can still use their own key.
         if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           K_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          K_SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFY_CLIENT_ID }}
-          K_SPOTIFY_CLIENT_SECRET: ${{ secrets.SPOTIFY_CLIENT_SECRET }}
-          K_DISCOGS_USER_TOKEN: ${{ secrets.DISCOGS_USER_TOKEN }}
         run: |
-          $lines = foreach ($n in 'GEMINI_API_KEY','SPOTIFY_CLIENT_ID','SPOTIFY_CLIENT_SECRET','DISCOGS_USER_TOKEN') {
+          $lines = foreach ($n in @('GEMINI_API_KEY')) {
             $v = [Environment]::GetEnvironmentVariable("K_$n")
             if ($v) { "$n=$($v.Trim())" }
           }
@@ -255,18 +252,15 @@ jobs:
           conf=$(python -c "import json;print(json.load(open('desktop/src-tauri/tauri.conf.json'))['version'])")
           if [ "$app" != "$conf" ]; then echo "::error::tauri.conf.json $conf != cratemate.py $app"; exit 1; fi
       - name: Built-in API keys (release builds only, from repository secrets)
-        # Repository secrets GEMINI_API_KEY, SPOTIFY_CLIENT_ID,
-        # SPOTIFY_CLIENT_SECRET and DISCOGS_USER_TOKEN, if set, are sealed into
-        # the app so it works without setup. Users can still use their own.
+        # Repository secret GEMINI_API_KEY, if set, is sealed into the app so
+        # Google Search (AI) tags and the AI tools work without setup. Users
+        # can still use their own key.
         if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           K_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          K_SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFY_CLIENT_ID }}
-          K_SPOTIFY_CLIENT_SECRET: ${{ secrets.SPOTIFY_CLIENT_SECRET }}
-          K_DISCOGS_USER_TOKEN: ${{ secrets.DISCOGS_USER_TOKEN }}
         run: |
-          $lines = foreach ($n in 'GEMINI_API_KEY','SPOTIFY_CLIENT_ID','SPOTIFY_CLIENT_SECRET','DISCOGS_USER_TOKEN') {
+          $lines = foreach ($n in @('GEMINI_API_KEY')) {
             $v = [Environment]::GetEnvironmentVariable("K_$n")
             if ($v) { "$n=$($v.Trim())" }
           }

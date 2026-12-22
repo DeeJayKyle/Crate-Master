@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.1.0 — Tags from Google Search (AI) and YouTube
+
+### Tag sources: Google Search (AI), YouTube Music and YouTube
+- **Three sources, working as a team.** Every track is looked up by **Google Search (AI)**, **YouTube Music** and **YouTube** at the same time. The first to answer with both **genre and year** tags the file, and the others move on to the next file.
+- **Google Search (AI)**: Gemini runs a live Google search for each track (the same engine as Google's AI Mode) and reads the genre, release year, artist and title from the results. Answers that didn't come from a search are ignored. It uses the built-in Gemini key, or your own.
+- **Faster**: Google is searched a few tracks **ahead**, 4 at a time, so its answer is usually waiting when the file comes up. Files already in the library are never searched, and every answer is cached.
+- **YouTube Music** gives the official artist and title, the album's release year and cover art. **YouTube** reads the genre from the words in video tags (Techno, Tech House, Afrobeats, Amapiano…), and names and year only from official videos.
+- **Artist and title are fixed again**, on import and in Fix tags, but only on a sure match: casing and punctuation, or a full collaboration credit, never dropping a co-artist or a subtitle. Your mix (Extended Mix, a remixer's name) is always kept, and Fix tags renames the file to match. All of it can be undone.
+- **BPM, key and cues are left to your DJ software** (Serato, Rekordbox, Traktor). CrateMate doesn't fetch them.
+- **Removed:** Deezer, Spotify, Discogs and MusicBrainz, along with the Spotify and Discogs keys. Gemini is the only key left.
+- AI genre tagging now takes its hints from YouTube video tags.
+- When the Gemini quota runs out, CrateMate says so once and carries on with YouTube for the rest of the run.
+
 ## v2.0.0 — CrateMate for Windows desktop
 
 CrateMate is now a real **Windows desktop app** with an installer. Download **`CrateMate-2.0.0-Setup.exe`**, run it, and you're ready to go. No admin rights, no Python, no command line. FFmpeg is included.

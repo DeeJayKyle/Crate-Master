@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB.svg)](https://python.org)
 
-A Windows desktop app (and command-line tool) that cleans up downloaded music files and organizes them into a DJ-ready library. Parses filenames, fetches cover art and metadata from Deezer, Spotify, YouTube Music, Discogs and MusicBrainz, optionally uses Gemini AI for intelligent tagging, and copies everything to your library with clean names and embedded tags. Windows users get a full desktop app with an installer; the command-line version runs on Windows, macOS and Linux.
+A Windows desktop app (and command-line tool) that cleans up downloaded music files and organizes them into a DJ-ready library. Parses filenames, gets genre, year, artist and title from Google Search (AI), YouTube Music and YouTube, optionally uses Gemini AI for intelligent tagging, and copies everything to your library with clean names and embedded tags. Windows users get a full desktop app with an installer; the command-line version runs on Windows, macOS and Linux.
 
 <p align="center">
   <img src="docs/screenshot-dashboard.png" alt="CrateMate desktop app" width="860">
@@ -73,7 +73,7 @@ For each music file in a source folder:
 1. **Parses the filename** to extract artist, title, and mix info (Extended Mix, Remix, etc.)
 2. **(Optional) Gemini AI fixing** - sends filenames to Gemini to handle names that regex can't parse
 3. **Falls back to existing ID3/FLAC tags** if the filename is missing info
-4. **Asks Deezer, Spotify, YouTube Music, Discogs and MusicBrainz at the same time.** The first source to answer with both **genre and year** tags the file (cover art too); the others move on to the next file
+4. **Asks Google Search (AI), YouTube Music and YouTube at the same time, as a team.** The first source to answer with both **genre and year** tags the file, fixing **artist and title** when it's sure (cover art too); the others move on to the next file. BPM, key and cues are left to Serato / Rekordbox
 5. **Replaces junk album art** (tiny promo/placeholder images); real artwork is kept if no better art is found
 6. **Copies** the file to `~/Music/DJ_Library/Artist - Title (Mix).ext`
 7. **Writes clean tags** (artist, title, genre, album, year) and embeds high-quality cover art
@@ -84,12 +84,22 @@ Imports are undoable (`u` in the menu / `--undo` removes the copies). Files alre
 ## Features
 
 ### Import pipeline
-The core import flow: parse filenames, fetch metadata, copy to library with clean names and full tags. Tag sources: **Deezer** (no key), **Spotify** (needs keys), **YouTube Music** (no key; official YouTube videos where song search is empty), **Discogs** (needs a free token) and **MusicBrainz** (no key; art from the Cover Art Archive). All are asked at once, and the first to answer with both **genre and year** tags the file (plus cover art). The others don't hold the file up: they move on to the next one. If no source has both, the first answer with either one wins and the others fill the gap. Sources whose keys aren't set are skipped, and each source can be switched off in Settings. After each import, Fix tags or Find covers run, a **Tag sources** summary shows how often each source tagged a file first and how fast it answered on average. Works with regex or Gemini AI for filename parsing.
+The core import flow: parse filenames, fetch metadata, copy to library with clean names and full tags. Three tag sources work on every track at once, as a team:
 
-Artist, title and mix (Extended Mix, Original Mix, a remixer's name, etc.) always come from the filename; the online sources only supply genre, year and cover art. A source's match counts only when both the artist and the title agree with the filename, so a same-titled track by someone else never tags your file.
+| Source | Key | What it gives |
+|--------|-----|---------------|
+| **Google Search (AI)** | Gemini (built in) | Gemini runs a live Google search for the track (the engine behind Google's AI Mode) and reads genre, release year, artist and title from the results. Answers that didn't come from a search are ignored. |
+| **YouTube Music** | none | Official artist and title, the album's release year, cover art |
+| **YouTube** | none | Genre from the words in video tags ("tech house", "afrobeats"…); names and year from official videos only |
+
+The first source to answer with both **genre and year** tags the file; the others don't hold it up and move on to the next one. If no source has both, the first answer with either one wins and the others fill the gap. Google is also searched a few tracks **ahead**, several at once (`CRATEMATE_GOOGLE_PARALLEL`, default 4), so its answer is often ready before the file comes up; files already in the library are never searched. Every answer is cached. Each source can be switched off in Settings, and after each run a **Tag sources** summary shows how often each source tagged a file first and how fast it answered.
+
+**Artist and title** change only on a sure match: the source must agree with the filename (≥ 80%), the change must be a close variant (casing, punctuation, full collaboration credits), and it may never drop a co-artist or a subtitle. Names from someone else's YouTube upload are never used. The **mix** (Extended Mix, a remixer's name…) always comes from the filename. A match counts only when both artist and title agree with the filename, so a same-titled track by someone else never tags your file.
+
+**Not taken from the internet:** BPM, key, cues and beatgrids — Serato, Rekordbox or Traktor analyse those from the audio.
 
 ### Fix missing covers
-Re-scans the library and fetches album art for any files missing cover images. Uses the same lookup: all sources at once, the first cover found wins.
+Re-scans the library and fetches album art for any files missing cover images, from YouTube Music (release covers) and YouTube art tracks.
 
 ### Fix tags
 Updates **genre and year** (and adds cover art where it's missing) for existing library files, using the same race between all sources. Artist, title, album and filenames are never changed, nor are duration, BPM or key. Changes are undoable.
@@ -130,7 +140,7 @@ Long-running operations show a single-line progress indicator with counter, ETA,
 
   Library
   3  Fix missing covers
-  4  Fix tags (Deezer, Spotify, YouTube, Discogs, MusicBrainz)
+  4  Fix tags (YouTube Music, YouTube, Google)
   5  Remove duplicates
   6  Convert FLACs to MP3
   7  Batch rename files (Gemini)
@@ -207,29 +217,29 @@ On first run, a setup wizard walks through everything. Change settings anytime v
 
 ### API keys
 
-All keys are optional - CrateMate degrades gracefully if any are missing. Deezer, YouTube Music and MusicBrainz need no key; without Spotify keys or a Discogs token, that source is simply skipped in the lookup order. In the desktop app, add them under **Settings → Online services**.
+There is one key, and it's optional: YouTube Music and YouTube need none. Without a Gemini key, Google Search (AI) and the AI tools are skipped. In the desktop app, add it under **Settings → Online services**.
 
 | Key | Purpose | Get it |
 |-----|---------|--------|
-| `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | Second tag source (after Deezer) | [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) |
-| `DISCOGS_USER_TOKEN` | Fourth tag source; styles for underground releases | [Discogs Developer Settings](https://www.discogs.com/settings/developers) |
-| `GEMINI_API_KEY` | AI filename parsing, genre tagging | [Google AI Studio](https://aistudio.google.com/apikey) |
+| `GEMINI_API_KEY` | Google Search (AI) tags, AI filename parsing, batch rename, genre tagging | [Google AI Studio](https://aistudio.google.com/apikey) |
+
+> **Google Search (AI) has limits and can cost money.** Grounding with Google Search is a Gemini API feature with a free allowance and then a per-search price ([pricing](https://ai.google.dev/gemini-api/docs/pricing)); every track is one search, cached afterwards. When the key's quota runs out, CrateMate says so once and carries on with YouTube for the rest of the run. Scraping google.com or AI Mode directly isn't supported by Google and would be blocked, so CrateMate doesn't do it.
 
 Copy `.env.example` to `.env` in the config folder and fill in your keys, or use the built-in setup wizard / Settings menu (enter `-` to clear a key). For a portable Windows install, a `.env` next to `CrateMate.exe` also works.
 
 #### Keys built into a release
 
-So that the app works right after installing, a release can come with keys already included. Add any of these as **repository secrets** (GitHub → Settings → Secrets and variables → Actions): `GEMINI_API_KEY`, `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `DISCOGS_USER_TOKEN`. Release builds (tags and `main`) put them inside the app. They are never committed to the repository or included in branch or pull-request builds. Settings shows them as **Built in**. A key the user saves replaces the built-in one, and removing it switches back.
+So that the app works right after installing, a release can come with keys already included. Add `GEMINI_API_KEY` as a **repository secret** (GitHub → Settings → Secrets and variables → Actions). Release builds (tags and `main`) put them inside the app. They are never committed to the repository or included in branch or pull-request builds. Settings shows them as **Built in**. A key the user saves replaces the built-in one, and removing it switches back.
 
-> **Built-in keys can be extracted.** Anyone who downloads a public release can pull them out of the program, so treat them as shared. Use keys with no billing attached (Gemini's free tier, a Spotify app with client-credentials access only), watch their usage, and rotate them if they're abused: update the secret and publish a new release.
+> **Built-in keys can be extracted.** Anyone who downloads a public release can pull them out of the program, so treat them as shared. Every user's Google searches count against it: set a spending cap in Google Cloud (or use a free-tier key), watch its usage, and rotate them if they're abused: update the secret and publish a new release.
 
 ## Dependencies
 
 | Package | Purpose |
 |---------|---------|
 | [mediafile](https://pypi.org/project/mediafile/) | Read/write audio metadata (ID3, FLAC, Vorbis tags) |
-| [requests](https://pypi.org/project/requests/) | HTTP client for Deezer, Spotify, Discogs, MusicBrainz and Gemini APIs |
-| [ytmusicapi](https://pypi.org/project/ytmusicapi/) | YouTube Music search (no account needed) |
+| [requests](https://pypi.org/project/requests/) | HTTP client for Gemini (Google Search grounding) and artwork |
+| [ytmusicapi](https://pypi.org/project/ytmusicapi/) | YouTube Music and YouTube search, video tags (no account needed) |
 | [Pillow](https://pypi.org/project/pillow/) | Resize album art before embedding |
 | [python-dotenv](https://pypi.org/project/python-dotenv/) | Load API keys from `.env` files |
 
