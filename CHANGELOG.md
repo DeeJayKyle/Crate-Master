@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.1.1 — Missing tags are fetched from Google
+
+- **Google follow-up search:** when a track still has no genre or year after the sources race, Google searches again, harder: Beatport, Traxsource, Discogs, Apple Music, Bandcamp, SoundCloud and other spellings of the names. Its answer fills only the gaps, and tags already found are kept. The Tag sources summary shows how many tracks it filled.
+- **Google no longer gives up on a busy moment:** "too many requests" and Google server errors are retried after a short wait (honouring Google's Retry-After). Google is switched off for the run only when the key is refused or the quota is still exhausted after retrying. A track hit by a server error isn't remembered as "not found", so the next run asks again.
+
 ## v2.1.0 — Tags from Google Search (AI) and YouTube
 
 ### Tag sources: Google Search (AI), YouTube Music and YouTube

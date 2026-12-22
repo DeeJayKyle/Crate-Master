@@ -34,8 +34,9 @@ def cm(tmp_path, monkeypatch):
     import cratemate
     mod = importlib.reload(cratemate)
     monkeypatch.setattr(mod, "GEMINI_API_KEY", "")
-    for name in ("google_search", "ytmusic_search", "youtube_search"):
+    for name in ("google_search", "google_search_deep", "ytmusic_search", "youtube_search"):
         monkeypatch.setattr(mod, name, lambda *a, **k: None)
+    monkeypatch.setattr(mod, "GOOGLE_RETRY_WAITS", (0, 0, 0))
     monkeypatch.setattr(mod, "fetch_art", lambda *a, **k: None)
     mod._disable_colors()
     return mod
@@ -544,7 +545,24 @@ def test_google_quota_stops_google_for_the_run(cm, monkeypatch):
     monkeypatch.setattr(cm.requests, "post",
                         lambda *a, **k: calls.append(1) or _Resp({}, status=429))
     assert cm._google_query("A", "B") == [] and cm._google_query("C", "D") == []
-    assert len(calls) == 1
+    assert len(calls) == 4                          # retried 3 times, then stopped
+
+
+def test_a_brief_google_rate_limit_is_retried(cm, monkeypatch):
+    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
+    replies = [_Resp({}, status=429), _Resp({}, status=503), _Resp(_gemini_answer(
+        '{"found": true, "artist": "A", "title": "B", "genre": "House", "year": "2020"}'))]
+    monkeypatch.setattr(cm.requests, "post", lambda *a, **k: replies.pop(0))
+    assert cm._google_query("A", "B")[0]["primaryGenreName"] == "House"
+    assert not cm._catalog_state["google_disabled"]
+
+
+def test_google_server_errors_skip_the_track_but_keep_google_on(cm, monkeypatch):
+    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
+    monkeypatch.setattr(cm.requests, "post", lambda *a, **k: _Resp({}, status=503))
+    assert cm._google_query("A", "B") == []
+    assert not cm._catalog_state["google_disabled"]
+    assert cm._catalog_cache_get(cm._google_key("A", "B")) is None   # asked again next time
 
 
 def test_google_needs_the_gemini_key(cm, monkeypatch):
@@ -574,7 +592,7 @@ def test_google_is_searched_ahead_several_at_a_time(cm, monkeypatch):
     calls = []
     real = cm._google_fetch_inner
     monkeypatch.setattr(cm, "_google_fetch_inner",
-                        lambda a, t, k: calls.append(t) or real(a, t, k))
+                        lambda a, t, k, *rest: calls.append(t) or real(a, t, k, *rest))
     pairs = [("A", f"T{i}") for i in range(8)]
     t0 = time.monotonic()
     cm.prefetch_google(pairs)
@@ -855,3 +873,40 @@ def test_import_searches_google_ahead_but_not_for_files_already_in_the_library(
     monkeypatch.setattr(cm, "prefetch_google", lambda pairs: asked.extend(pairs))
     cm.process_folder(src, lib)
     assert ("A", "Old") not in asked and ("A", "New 1") in asked and ("A", "New 2") in asked
+
+
+def test_missing_tags_are_fetched_again_from_google(cm, monkeypatch):
+    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
+    _racers(cm, monkeypatch, {"YouTube": _src("YouTube", genre="Techno")},   # no year anywhere
+            order=["Google Search", "YouTube Music", "YouTube"])
+    asked = []
+    monkeypatch.setattr(cm, "google_search_deep", lambda a, t: asked.append((a, t)) or _src(
+        "Google Search", genre="Minimal Techno", year="2017"))
+    cm.reset_source_stats()
+    m = cm.lookup_tags("Ben Klock", "Subzero")
+    assert asked == [("Ben Klock", "Subzero")]
+    assert (m["genre"], m["from"]["genre"]) == ("Techno", "YouTube")     # kept
+    assert (m["year"], m["from"]["year"]) == ("2017", "Google Search")    # gap filled
+    assert {r["source"]: r for r in cm.source_stats()}["Google Search"]["rescued"] == 1
+
+
+def test_google_follow_up_tags_a_track_nobody_found(cm, monkeypatch):
+    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
+    _racers(cm, monkeypatch, {}, order=[])
+    monkeypatch.setattr(cm, "google_search_deep", lambda a, t: _src(
+        "Google Search", genre="Afrobeats", year="2026", canonical_artist="Joshua Baraka",
+        canonical_title="YoYo"))
+    m = cm.lookup_tags("joshua baraka", "yoyo")
+    assert (m["genre"], m["year"], m["title"], m["from"]["names"]) == (
+        "Afrobeats", "2026", "YoYo", "Google Search")
+
+
+def test_no_follow_up_when_tags_are_complete_or_google_is_off(cm, monkeypatch):
+    monkeypatch.setattr(cm, "google_search_deep", lambda a, t: pytest.fail("asked again"))
+    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
+    _racers(cm, monkeypatch, {"YouTube": _src("YouTube", genre="Techno", year="2017")},
+            order=["YouTube"])
+    assert cm.lookup_tags("A", "B")["year"] == "2017"
+    cm.set_tag_source_settings(disabled=["Google Search"])
+    _racers(cm, monkeypatch, {}, order=[])
+    assert cm.lookup_tags("A", "B") is None

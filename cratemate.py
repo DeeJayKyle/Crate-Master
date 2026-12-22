@@ -799,16 +799,30 @@ _google_lock = threading.Lock()
 _google_prefetch = {"pool": None}
 
 
-def _google_key(artist_q: str, title_q: str) -> str:
-    return f"google:{artist_q} {title_q}".strip().lower()
+# The follow-up search for tracks still missing tags: searches harder.
+GOOGLE_DEEP_PROMPT = GOOGLE_SEARCH_PROMPT.replace(
+    "Search Google for this music track and report its details.",
+    "Search Google thoroughly for this music track and report its details. The first "
+    "search didn't settle it, so try several searches: Beatport, Traxsource, Discogs, "
+    "Apple Music, Spotify, Bandcamp, SoundCloud, the label's and the artist's own pages, "
+    "and other spellings of the artist and title (without 'feat.', with '&' or 'x', "
+    "accents removed).")
+
+# Waits (seconds) before retrying Google after "too many requests" or a server error.
+GOOGLE_RETRY_WAITS = (2, 6, 15)
 
 
-def _google_query(artist_q: str, title_q: str) -> list:
+def _google_key(artist_q: str, title_q: str, deep: bool = False) -> str:
+    return f"google{'-deep' if deep else ''}:{artist_q} {title_q}".strip().lower()
+
+
+def _google_query(artist_q: str, title_q: str, deep: bool = False) -> list:
     """Gemini with Google Search grounding: Gemini searches Google for the
-    track and answers from the results. Uses the Gemini API key."""
+    track and answers from the results. Uses the Gemini API key. `deep` is
+    the harder follow-up search for tracks still missing tags."""
     if not GEMINI_API_KEY or _catalog_state["google_disabled"]:
         return []
-    cache_key = _google_key(artist_q, title_q)
+    cache_key = _google_key(artist_q, title_q, deep)
     cached = _catalog_cache_get(cache_key)
     if cached is not None:
         return cached
@@ -819,7 +833,7 @@ def _google_query(artist_q: str, title_q: str) -> list:
             return fut.result(timeout=60) or []
         except Exception:
             return []
-    return _google_fetch(artist_q, title_q, cache_key)
+    return _google_fetch(artist_q, title_q, cache_key, deep)
 
 
 def prefetch_google(pairs) -> None:
@@ -859,21 +873,28 @@ def stop_google_prefetch() -> None:
             del _google_inflight[k]
 
 
-def _google_fetch(artist_q: str, title_q: str, cache_key: str) -> list:
+def _google_fetch(artist_q: str, title_q: str, cache_key: str, deep: bool = False) -> list:
     try:
-        return _google_fetch_inner(artist_q, title_q, cache_key)
+        return _google_fetch_inner(artist_q, title_q, cache_key, deep)
     finally:
         with _google_lock:
             _google_inflight.pop(cache_key, None)
 
 
-def _google_fetch_inner(artist_q: str, title_q: str, cache_key: str) -> list:
-    if _catalog_state["google_disabled"]:
-        return []
-    prompt = GOOGLE_SEARCH_PROMPT.format(
-        artist=artist_q or "(unknown)", title=title_q,
-        genres=", ".join(g for g in ELECTRONIC_GENRES if g != "Other"))
-    try:
+def _google_post(prompt: str):
+    """POST one grounded request; retries "too many requests" (429) and
+    server errors (5xx), honouring Retry-After. Returns the response."""
+    resp = None
+    for wait in (0,) + tuple(GOOGLE_RETRY_WAITS):
+        if wait:
+            if resp is not None:
+                try:
+                    wait = max(wait, min(30, int(resp.headers.get("Retry-After", 0))))
+                except (TypeError, ValueError, AttributeError):
+                    pass
+            time.sleep(wait)
+        if _catalog_state["google_disabled"]:
+            return None
         resp = requests.post(
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{GEMINI_MODEL}:generateContent",
@@ -883,15 +904,36 @@ def _google_fetch_inner(artist_q: str, title_q: str, cache_key: str) -> list:
                   "generationConfig": {"temperature": 0}},
             timeout=25,
         )
-        if resp.status_code == 429:
-            if _catalog_state["google_disabled"]:
-                return []
-            _catalog_state["google_disabled"] = True
-            print("    Google Search (AI): Gemini quota reached — skipping it for the rest of this run")
+        if resp.status_code != 429 and resp.status_code < 500:
+            return resp
+    return resp
+
+
+def _google_fetch_inner(artist_q: str, title_q: str, cache_key: str,
+                        deep: bool = False) -> list:
+    if _catalog_state["google_disabled"]:
+        return []
+    prompt = (GOOGLE_DEEP_PROMPT if deep else GOOGLE_SEARCH_PROMPT).format(
+        artist=artist_q or "(unknown)", title=title_q,
+        genres=", ".join(g for g in ELECTRONIC_GENRES if g != "Other"))
+    try:
+        resp = _google_post(prompt)
+        if resp is None:
             return []
+        if resp.status_code == 429:
+            # Still refused after the retries: the quota is used up.
+            if not _catalog_state["google_disabled"]:
+                _catalog_state["google_disabled"] = True
+                print("    Google Search (AI): Gemini quota reached — skipping it for the rest of this run")
+            return []
+        if resp.status_code >= 500:
+            print(f"    Google Search (AI) is having problems (HTTP {resp.status_code}) — "
+                  f"this track will be retried next time")
+            return []  # not cached: a later run asks again
         resp.raise_for_status()
         cand = (resp.json().get("candidates") or [{}])[0]
     except requests.exceptions.HTTPError as e:
+        # The key or model was refused: every request would fail the same way.
         if _catalog_state["google_disabled"]:
             return []
         _catalog_state["google_disabled"] = True
@@ -934,6 +976,12 @@ def google_search(artist: str, title: str) -> dict | None:
     """Look a track up with Google Search (AI) — Gemini grounded in Google
     Search results. See _catalog_lookup."""
     return _catalog_lookup("Google Search", _google_query, artist, title)
+
+
+def google_search_deep(artist: str, title: str) -> dict | None:
+    """The follow-up Google Search (AI) for a track still missing tags."""
+    return _catalog_lookup("Google Search",
+                           lambda a, t: _google_query(a, t, deep=True), artist, title)
 
 
 # Confidence threshold for trusting a source's artist/title over the
@@ -1118,7 +1166,7 @@ def reset_source_stats() -> None:
 def _stat(name: str, **inc) -> None:
     with _source_stats_lock:
         st = _source_stats.setdefault(name, {"asked": 0, "answered": 0, "matched": 0,
-                                             "won": 0, "seconds": 0.0})
+                                             "won": 0, "rescued": 0, "seconds": 0.0})
         for k, v in inc.items():
             st[k] += v
 
@@ -1134,6 +1182,7 @@ def source_stats() -> list[dict]:
             avg = st["seconds"] / st["answered"] if st["answered"] else None
             rows.append({"source": name, "asked": st["asked"], "answered": st["answered"],
                          "matched": st["matched"], "won": st["won"],
+                         "rescued": st["rescued"],
                          "avg_seconds": round(avg, 2) if avg is not None else None})
         return rows
 
@@ -1147,7 +1196,8 @@ def report_source_stats() -> None:
     for r in sorted(rows, key=lambda r: -r["won"]):
         avg = f"{r['avg_seconds']:.1f}s" if r["avg_seconds"] is not None else "—"
         print(f"  {r['source']:<14} won {r['won']:>4}  matched {r['matched']:>4}/"
-              f"{r['answered']:<4}  avg answer {avg}")
+              f"{r['answered']:<4}  avg answer {avg}"
+              + (f"  filled missing tags for {r['rescued']}" if r["rescued"] else ""))
     _report("source_stats", sources=rows)
 
 
@@ -1161,8 +1211,10 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
     started are dropped). Cover art, artist and title corrections come from
     the winner, or from answers that already arrived. When no source has
     every wanted tag, all answers are awaited and the first with any of them
-    wins, the rest filled from the others. The result's `from` maps each tag
-    to its source; None when no source matches.
+    wins, the rest filled from the others. If genre or year is still missing
+    after that, Google searches again, harder (google_search_deep), and fills
+    the gaps. The result's `from` maps each tag to its source; None when no
+    source matches.
     """
     from concurrent.futures import FIRST_COMPLETED, wait
     primary = [f for f in want if f not in ("art_url", "artist", "title")] or list(want)
@@ -1176,12 +1228,7 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
         except Exception as e:
             print(f"    lookup failed: {str(e)[:120]}")
             found = None
-        if found:
-            # Artist/title only when the source would correct them (safely).
-            new_artist = canonical_artist_name(artist, found)
-            new_title = canonical_base_title(title, found)
-            found = {**found, "artist": new_artist if new_artist != artist else "",
-                     "title": new_title if new_title != title else ""}
+        found = _with_corrections(artist, title, found)
         # Counted even when the file was already tagged by another source.
         _stat(name, answered=1, matched=1 if found else 0, seconds=time.monotonic() - t0)
         return found
@@ -1214,23 +1261,54 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
             _stat(futures[fut], asked=-1)
         # running: finishes in the background into the cache
 
+    merged = None
     if winner is None:
         # Nobody had everything: the first answer with any wanted tag wins.
         winner = next(((n, f) for n, f in arrived if any(f.get(x) for x in primary)),
                       arrived[0] if arrived else None)
-        if winner is None:
-            return None
-    name, found = winner
-    _stat(name, won=1)
-    merged = {k: v for k, v in found.items() if k not in TAG_FIELDS}
-    merged["from"] = {"names": name}
-    for f in want:
-        for src, res in [winner] + arrived:
-            if res.get(f):
-                merged[f] = res[f]
-                merged["from"][f] = src
-                break
+    if winner is not None:
+        name, found = winner
+        _stat(name, won=1)
+        merged = {k: v for k, v in found.items() if k not in TAG_FIELDS}
+        merged["from"] = {"names": name}
+        for f in want:
+            for src, res in [winner] + arrived:
+                if res.get(f):
+                    merged[f] = res[f]
+                    merged["from"][f] = src
+                    break
+
+    # Tags still missing (genre or year): Google searches again, harder,
+    # and fills only the gaps.
+    missing = [f for f in ("genre", "year") if f in want and not (merged or {}).get(f)]
+    if missing and "Google Search" in order and GEMINI_API_KEY \
+            and not _catalog_state["google_disabled"]:
+        g = _with_corrections(artist, title, globals()["google_search_deep"](artist, title))
+        filled = [f for f in want if g and g.get(f) and not (merged or {}).get(f)]
+        if filled:
+            if log:
+                log("Google Search (follow-up)", g)
+            if merged is None:
+                _stat("Google Search", won=1)
+                merged = {k: v for k, v in g.items() if k not in TAG_FIELDS}
+                merged["from"] = {"names": "Google Search"}
+            for f in filled:
+                merged[f] = g[f]
+                merged["from"][f] = "Google Search"
+            if any(f in filled for f in missing):
+                _stat("Google Search", rescued=1)
     return merged
+
+
+def _with_corrections(artist: str, title: str, found):
+    """A source's match with its artist/title corrections: set only when the
+    source would correct the parsed names (safely, see canonical_*)."""
+    if not found:
+        return found
+    new_artist = canonical_artist_name(artist, found)
+    new_title = canonical_base_title(title, found)
+    return {**found, "artist": new_artist if new_artist != artist else "",
+            "title": new_title if new_title != title else ""}
 
 
 # ── GEMINI AI NAME FIXING ──────────────────────────────────────────────────
@@ -3930,7 +4008,7 @@ C_GRAY = "\033[38;5;244m"
 C_BLUE = "\033[38;5;69m"
 C_BLUE_LT = "\033[38;5;111m"
 
-VERSION = "v2.1.0"
+VERSION = "v2.1.1"
 
 # ── SPLASH LOGO ────────────────────────────────────────────────────────────
 

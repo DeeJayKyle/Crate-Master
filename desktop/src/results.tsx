@@ -428,7 +428,14 @@ function SourceStats({ rows }: { rows: any[] }) {
       <Table head={["Source", "Tagged first", "", "Found the track", "Average answer"]}>
         {sorted.map((r) => (
           <tr key={r.source}>
-            <td style={{ fontWeight: 600 }}>{r.source}</td>
+            <td style={{ fontWeight: 600 }}>
+              {r.source}
+              {r.rescued ? (
+                <div className="muted" style={{ fontWeight: 400, fontSize: 12 }} title="Tracks still missing genre or year after the race, filled by a second, deeper Google search">
+                  + filled missing tags for {r.rescued}
+                </div>
+              ) : null}
+            </td>
             <td>{r.won}</td>
             <td style={{ width: "30%" }}>
               <div className="meter">
