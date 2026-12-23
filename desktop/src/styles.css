@@ -1532,48 +1532,6 @@ td.num {
   background: var(--accent-soft, var(--bg-2));
   color: var(--accent-hover, var(--text));
 }
-.modes {
-  display: grid;
-  gap: 8px;
-}
-.mode {
-  display: flex;
-  gap: 12px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg-2);
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.mode:hover:not(:disabled) {
-  border-color: var(--accent);
-}
-.mode.on {
-  border-color: var(--accent);
-  background: var(--accent-soft, var(--bg-2));
-}
-.mode:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-.mode .small {
-  display: block;
-  margin-top: 3px;
-}
-.mode-dot {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin-top: 2px;
-  border: 2px solid var(--muted, currentColor);
-  border-radius: 50%;
-}
-.mode.on .mode-dot {
-  border: 5px solid var(--accent);
-}
 .small {
   font-size: 12.5px;
 }

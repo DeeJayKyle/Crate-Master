@@ -142,6 +142,8 @@ def test_without_a_key_nothing_is_sent(lib, google, monkeypatch, capsys):
     assert cm.tracksense_status()["using"] == "offline"
     assert cm.auto_cue(lib)["cued"] == 1
     assert not g.calls and "No Gemini key" in capsys.readouterr().out
+    monkeypatch.setattr(cm.neural, "neural_ready", lambda: True)
+    assert cm.tracksense_status()["using"] == "models"                  # as before, where they are installed
     monkeypatch.setattr(cm.core, "GEMINI_API_KEY", "test-key")          # a key later: now it listens
     assert cm.analyze_tracksense(lib / "A - B.mp3")["version"] == cm.HYBRID_VERSION
 

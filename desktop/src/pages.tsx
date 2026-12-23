@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
-  AudioLines,
   Check,
   CheckCircle2,
   Eye,
@@ -525,7 +524,7 @@ export function HistoryPage() {
 // ── settings ────────────────────────────────────────────────────────────────
 
 const KEYS: { name: KeyName; label: string; help: string; url: string }[] = [
-  { name: "GEMINI_API_KEY", label: "Gemini API key", help: "Powers Google Search (AI) tags, TrackSense, AI name fixing, batch rename and genre tagging.", url: "https://aistudio.google.com/apikey" },
+  { name: "GEMINI_API_KEY", label: "Gemini API key", help: "Powers Google Search (AI) tags, Auto-Cue, AI name fixing, batch rename and genre tagging.", url: "https://aistudio.google.com/apikey" },
 ];
 
 function KeyRow({ k, state }: { k: (typeof KEYS)[number]; state?: { set: boolean; masked: string; builtin?: boolean } }) {
@@ -648,7 +647,6 @@ export function SettingsPage({ tab }: { tab: string }) {
       )}
       {tab === "cues" && (
         <>
-          <TrackSenseCard />
           <TempoCard />
           <SectionColorsCard />
         </>
@@ -766,55 +764,13 @@ function GoogleModePicker({ mode }: { mode: "race" | "save" }) {
   );
 }
 
-const MODES: { id: TrackSenseMode; title: string; badge?: string; help: string }[] = [
-  { id: "hybrid", title: "Hybrid Gemini + Beat-Snap", badge: "Recommended", help: "Gemini listens to the whole track and names its sections, vocals, energy and mood. This PC finds the beats, and every cue lands on beat 1. Sends a small mono copy of each track to Google, once." },
-  { id: "models", title: "Offline listening models", help: "Three models on this PC separate the track into stems and find its sections. Nothing is sent. Takes minutes per track without a graphics card." },
-  { id: "offline", title: "Offline quick", help: "Finds sections from loudness, bass and changes in the mix. Takes seconds and sends nothing, but names are often wrong." },
+const LISTENING: { id: TrackSenseMode; label: string; help: string }[] = [
+  { id: "hybrid", label: "Gemini (recommended)", help: "Gemini names the sections, vocals, energy and mood; this PC puts every cue on beat 1. Sends a small mono copy of each track to Google, once." },
+  { id: "models", label: "This PC, thorough", help: "Models on this PC find the sections. Nothing is sent. Takes minutes per track without a graphics card." },
+  { id: "offline", label: "This PC, quick", help: "Takes seconds and sends nothing, but section names are often wrong." },
 ];
 
-function TrackSenseCard() {
-  const ts = useStore((s) => s.app?.tracksense);
-  if (!ts) return null;
-  const pick = async (mode: TrackSenseMode) => (await ask("set_tracksense_mode", { mode })) && refresh();
-  return (
-    <div className="card" data-testid="tracksense">
-      <div className="card-title">
-        <AudioLines size={16} /> TrackSense mode
-      </div>
-      <div className="card-sub">How Auto-Cue and Autopilot listen to your music. Each track is analysed once; changing the mode affects tracks that haven't been.</div>
-      <div role="radiogroup" aria-label="TrackSense mode" className="modes">
-        {MODES.map((m) => {
-          const off = m.id === "models" && !ts.models;
-          return (
-            <button key={m.id} role="radio" aria-checked={ts.mode === m.id} className={`mode ${ts.mode === m.id ? "on" : ""}`} disabled={off} onClick={() => pick(m.id)} data-testid={`mode-${m.id}`}>
-              <span className="mode-dot" aria-hidden />
-              <span>
-                <b>{m.title}</b> {m.badge && <span className="badge accent">{m.badge}</span>} {off && <span className="badge">Not installed</span>}
-                <span className="small muted">{m.help}</span>
-              </span>
-            </button>
-          );
-        })}
-      </div>
-      {ts.mode === "hybrid" && (
-        <div className="field-help" data-testid="mode-status">
-          {ts.hybrid_off ? (
-            <>
-              Not active: {ts.hybrid_off}. The quick analysis is used until then.{" "}
-              <a className="link" href="#/settings/tags">
-                Add a Gemini key
-              </a>
-            </>
-          ) : (
-            `Listens with ${ts.model}. Google may charge your key for it; without internet or when the quota is used up, the quick analysis is used.`
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Half or double time: the range measured tempos are brought into. */
+/** How Auto-Cue listens to tracks, and the range measured tempos are brought into. */
 function TempoCard() {
   const range = useStore((s) => s.app?.bpm_range);
   const [low, setLow] = useState("");
@@ -822,14 +778,47 @@ function TempoCard() {
   useEffect(() => {
     if (range) setLow(String(range[0])), setHigh(String(range[1]));
   }, [range?.[0], range?.[1]]);
-  if (!range) return null;
+  const ts = useStore((s) => s.app?.tracksense);
+  if (!range || !ts) return null;
   const changed = low !== String(range[0]) || high !== String(range[1]);
   const box = (v: string, set: (x: string) => void, label: string) => <input className="input" style={{ width: 80 }} inputMode="numeric" aria-label={label} value={v} onChange={(e) => set(e.target.value.replace(/\D/g, ""))} />;
   return (
     <div className="card" data-testid="tempo">
       <div className="card-title">
-        <Gauge size={16} /> Tempo range
+        <Gauge size={16} /> Listening & tempo
       </div>
+      <label className="field-label">How Auto-Cue listens</label>
+      <div className="segmented" role="radiogroup" aria-label="How Auto-Cue listens">
+        {LISTENING.map((m) => (
+          <button
+            key={m.id}
+            role="radio"
+            aria-checked={ts.mode === m.id}
+            className={ts.mode === m.id ? "on" : ""}
+            disabled={m.id === "models" && !ts.models}
+            title={m.id === "models" && !ts.models ? "Not installed" : undefined}
+            onClick={async () => (await ask("set_tracksense_mode", { mode: m.id })) && refresh()}
+            data-testid={`mode-${m.id}`}
+          >
+            {m.label}
+          </button>
+        ))}
+      </div>
+      <div className="field-help" style={{ margin: "8px 0 18px" }} data-testid="mode-status">
+        {LISTENING.find((m) => m.id === ts.mode)?.help}{" "}
+        {ts.mode === "hybrid" &&
+          (ts.hybrid_off ? (
+            <>
+              Not active ({ts.hybrid_off}), so “{LISTENING.find((m) => m.id === ts.using)?.label}” is used.{" "}
+              <a className="link" href="#/settings/tags">
+                Add a Gemini key
+              </a>
+            </>
+          ) : (
+            `Uses ${ts.model}; Google may charge your key.`
+          ))}
+      </div>
+      <label className="field-label">Tempo range</label>
       <div className="card-sub">A beat can be counted at half or double speed. Tempos CrateMate measures are brought into this range; Drum & Bass, Hardcore and Singeli keep theirs, and so does a BPM from Serato.</div>
       <div className="row wrap">
         {box(low, setLow, "Lowest BPM")}

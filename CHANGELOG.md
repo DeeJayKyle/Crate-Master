@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- **Hybrid TrackSense.** Gemini listens to each track and names its sections, vocals, energy and mood; your PC finds the beats and puts every cue on beat 1 of a real bar. Six tracks are worked on at once. It needs a Gemini key and sends a small mono copy of each track to Google, once.
-- **Choose how tracks are listened to** in Settings › TrackSense, or with `--tracksense-mode`: hybrid, the offline listening models, or a quick analysis on your PC. Without a key or internet the quick one steps in, says so, and those tracks are listened to again later. Tracks analysed by 3.1 keep their sections.
-- **Bars are found far more reliably** in the quick analysis, and half or double tempo is put into the range from Settings.
+- **Auto-Cue can listen with Gemini,** in seconds instead of minutes per track. With a Gemini key, it gets a small mono copy of each track and names the sections, vocals, energy and mood, and your PC puts every cue on beat 1 of a real bar. Autopilot, the track view, energy crates and moods use it too. Without a key your PC does it all, as before; without internet it uses the quick way, says so, and asks Gemini again later. Tracks analysed by 3.1 keep their sections.
+- **Settings › Cues & tempo** also has how Auto-Cue listens: Gemini, this PC thorough (as in 3.1) or this PC quick. On the command line: `--tracksense --tracksense-mode`.
+- **Bars are found far more reliably** in the quick way, and half or double tempo is put into the range from Settings.
 - **Post-Chorus, Groove and Break are back,** and Build-Up is called Buildup.
 - Sound analysis starts faster and no longer crashes on some PCs.
 

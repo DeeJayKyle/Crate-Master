@@ -33,7 +33,7 @@ export const PAGES: PageDef[] = [
   { id: "settings/library", title: "Library folders", short: "Where your music lives.", icon: Library },
   { id: "settings/tags", title: "Tags & AI", short: "Gemini key and tag sources.", icon: KeyRound },
   { id: "settings/genres", title: "Global genres & countries", short: "Every genre with its country, other names, and how genre crates are grouped.", icon: Globe, tasks: ["link_countries"] },
-  { id: "settings/cues", title: "TrackSense", short: "How tracks are listened to, the tempo range and section colours.", icon: SwatchBook },
+  { id: "settings/cues", title: "Cues & tempo", short: "How Auto-Cue listens, the tempo range and section colours.", icon: SwatchBook },
   { id: "settings/look", title: "Appearance", short: "Light, dark or like Windows.", icon: Palette },
   { id: "settings/about", title: "About & updates", short: "Version, updates and audio tools.", icon: Info },
 ];

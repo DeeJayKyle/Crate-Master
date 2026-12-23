@@ -446,7 +446,7 @@ function TrackCard({ track: t, edit, editable, skip, onSkip, onEdit }: { track: 
         </span>
         <span className="badge">{t.vocal_tag === "Vocal" ? "Vocal" : "Instrumental"}</span>
         {t.source === "offline" && (
-          <span className="badge amber" title="Found with the quick analysis on this PC, so names are often wrong. Settings › TrackSense has better ways.">
+          <span className="badge amber" title="Found with the quick analysis on this PC, so names are often wrong. Settings › Cues & tempo has better ways.">
             Quick analysis
           </span>
         )}

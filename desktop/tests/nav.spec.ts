@@ -130,14 +130,14 @@ test("the list is as it was after a look at another tab", async ({ page }) => {
 
 test("choose how tracks are listened to", async ({ page }) => {
   await page.goto("/#/settings/cues");
-  const card = page.getByTestId("tracksense");
+  const card = page.getByTestId("tempo");
   await expect(card.getByTestId("mode-hybrid")).toHaveAttribute("aria-checked", "true");
   await expect(card.getByTestId("mode-status")).toContainText("no Gemini key");
   await expect(card.getByTestId("mode-models")).toBeDisabled(); // the models aren't part of the tests
-  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/tracksense-mode.png` });
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/cues-tempo.png` });
   await card.getByTestId("mode-offline").click();
   await expect(card.getByTestId("mode-offline")).toHaveAttribute("aria-checked", "true");
-  await expect(card.getByTestId("mode-status")).toBeHidden();
+  await expect(card.getByTestId("mode-status")).toContainText("sends nothing");
   await page.reload();
   await expect(card.getByTestId("mode-offline")).toHaveAttribute("aria-checked", "true");
   await card.getByTestId("mode-hybrid").click();

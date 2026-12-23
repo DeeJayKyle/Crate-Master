@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import dsp, neural, structure
+from . import core, dsp, neural, structure
 from .core import (
     CONFIG_DIR, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress,
     _path_key, _report, _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint,
@@ -57,8 +57,8 @@ _KIND_OF = {"Main Drop": "Drop", "Fade Out": "Outro", "Vocal Break": "Breakdown"
 HYBRID_VERSION = 5              # Gemini listens, this PC measures
 TRACKSENSE_VERSION = 4          # the listening models
 _SIMPLE_VERSION = 6             # quick, on this PC alone
-TRACKSENSE_MODES = {"hybrid": "Hybrid Gemini + Beat-Snap", "models": "Offline listening models",
-                    "offline": "Offline quick"}
+TRACKSENSE_MODES = {"hybrid": "Gemini", "models": "this PC, thorough",
+                    "offline": "this PC, quick"}
 TRACKSENSE_MIN_SECS = 30
 TRACKSENSE_MAX_SECS = 20 * 60    # longer files are mixes, not songs
 VOCAL_SHARE = 0.2               # of a section's bars, to call it vocal
@@ -156,7 +156,7 @@ def get_tracksense_mode() -> str:
 
 def set_tracksense_mode(mode: str) -> str:
     if mode not in TRACKSENSE_MODES:
-        raise ValueError(f"Unknown TrackSense mode: {mode}")
+        raise ValueError(f"Unknown way to listen: {mode}")
     config = load_config()
     config["tracksense_mode"] = mode
     save_config(config)
@@ -164,9 +164,12 @@ def set_tracksense_mode(mode: str) -> str:
 
 
 def _usable_mode() -> str:
-    """The mode that will really be used: without a key or models it is the quick one."""
+    """The mode that will really be used. Without a key the models do it, as they did
+    before Gemini could; a lost connection doesn't turn seconds per track into minutes."""
     mode = get_tracksense_mode()
-    if mode == "hybrid" and hybrid_off() or mode == "models" and not neural.neural_ready():
+    if mode == "hybrid" and hybrid_off():
+        return "models" if not core.GEMINI_API_KEY and neural.neural_ready() else "offline"
+    if mode == "models" and not neural.neural_ready():
         return "offline"
     return mode
 
@@ -1223,7 +1226,8 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
           f" · {TRACKSENSE_MODES[mode]}{C_RESET}")
     if mode != now["mode"]:
         why = now["hybrid_off"] if now["mode"] == "hybrid" else "the listening models are not installed"
-        say(f"  {C_YELLOW}{why[0].upper() + why[1:]}: using the quick, less accurate analysis on this PC{C_RESET}")
+        say(f"  {C_YELLOW}{why[0].upper() + why[1:]}: using {TRACKSENSE_MODES[mode]}"
+            f"{' (less accurate)' if mode == 'offline' else ''}{C_RESET}")
     if not quiet:
         _report("tracksense_mode", **now)
     if dry_run:

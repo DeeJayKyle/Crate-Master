@@ -152,10 +152,10 @@ Finds each track's tempo, bars and sections, scores its energy 1–10, and write
 
 - **Cues you already have are kept** unless you turn on overwriting. Loops, track colour and existing beatgrids are always kept.
 - **Presets:** `automatic`, `mix_points` (with warnings 16 and 8 bars before mixing out), `vocal_sections`, or one learned from tracks you cued yourself.
-- **How it listens** is set in Settings › TrackSense:
-  - **Hybrid Gemini + Beat-Snap** (recommended, needs a Gemini key): Gemini listens to the whole track and names its sections, vocals, energy and mood, while your PC finds the beats. Every section and cue then starts on beat 1 of a real bar. A small mono copy of each track (about 1 MB) is sent to Google, once. Set `GEMINI_MODEL` to choose the model.
-  - **Offline listening models:** nothing leaves your PC, but it takes a few minutes per song without a graphics card.
-  - **Offline quick:** seconds per song, from loudness and bass alone; names are often wrong. It also steps in when Gemini can't be reached, and those tracks are listened to again next time.
+- **How it listens** is set in Settings › Cues & tempo:
+  - **Gemini** (recommended, needs a Gemini key): Gemini listens to the whole track and names its sections, vocals, energy and mood, while your PC finds the beats. Every section and cue then starts on beat 1 of a real bar. A small mono copy of each track (about 1 MB) is sent to Google, once. Set `GEMINI_MODEL` to choose the model.
+  - **This PC, thorough:** nothing leaves your PC, but it takes a few minutes per song without a graphics card.
+  - **This PC, quick:** seconds per song, from loudness and bass alone; names are often wrong. It also steps in when Gemini can't be reached, and those tracks are listened to again next time.
 - **The offline models:** [Demucs](https://github.com/facebookresearch/demucs) separates drums, bass, vocals and the rest, [Beat This!](https://github.com/CPJKU/beat_this) finds beats and bars, and [All-In-One](https://github.com/mir-aidj/all-in-one) names the sections.
 - **Sections:** Intro, Verse, Pre-Chorus, Chorus, Post-Chorus, Bridge, Instrumental, Breakdown, Buildup, Drop, Groove, Break and Outro, with the silence around them as Trim. The offline models also tell apart Main Drop, Solo, Vocal Break and Fade Out. Each starts on a downbeat and has its length in bars, the energy of its drums, bass, vocals and other sounds, and a vocal flag.
 - **Track view:** play a song, see its waveform, sections and vocals, watch the section meter count the bars to the next change, jump to any section or cue, and correct names or cues before saving. Corrected sections are remembered, even when the file is renamed, moved or analysed again.
