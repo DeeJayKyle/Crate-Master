@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ArrowRight, AudioLines, CheckCircle2, FolderOpen, HeartPulse, Library, PencilLine, Plus, RefreshCw, Search, Tag, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, AudioLines, CheckCircle2, FolderOpen, HeartPulse, Library, ListFilter, PencilLine, Plus, RefreshCw, Search, Tag, X } from "lucide-react";
 import { Nav, PageHead } from "./pages";
 import { browse, openPath, refresh, runTask, toast, useStore } from "./store";
-import { ask, Field, Filters, Modal, Stars, Track, TrackTable, useEngine } from "./tracks";
+import { Inspector } from "./inspector";
+import { ask, Field, Filters, Modal, Stars, Track, TrackList, useEngine, useTrackPages } from "./tracks";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
 
 interface Facets {
@@ -16,7 +17,6 @@ interface Facets {
   scanned: boolean;
   folders: { path: string; online: boolean }[];
 }
-const PAGE = 200;
 
 export const ISSUE_TOOL: Record<string, [string, string]> = {
   no_artist: ["rename", "Batch rename"],
@@ -64,10 +64,11 @@ export function LibraryPage({ nav }: { nav: Nav }) {
   const [f, setF] = useState<Filters>(start?.filters ?? {});
   const [q, setQ] = useState(String(start?.filters.q ?? ""));
   const [sort, setSort] = useState<[string, boolean]>(["artist", false]);
-  const [offset, setOffset] = useState(0);
   const [sel, setSel] = useState<Set<string>>(new Set());
-  const [edit, setEdit] = useState(false);
+  const [edit, setEdit] = useState<Track[] | null>(null);
+  const [current, setCurrent] = useState<Track | null>(null);
   const [mixes, setMixes] = useState(false);
+  const [more, setMore] = useState(false);
   useEffect(() => {
     if (!start) return;
     setF(start.filters);
@@ -78,15 +79,25 @@ export function LibraryPage({ nav }: { nav: Nav }) {
     return () => clearTimeout(t);
   }, [q]);
   useEffect(() => {
-    setOffset(0);
     setSel(new Set());
   }, [f, sort]);
   const facets = useEngine<Facets>("library_facets", {});
-  const list = useEngine<{ total: number; tracks: Track[] }>("library", { filters: f, sort: sort[0], desc: sort[1], offset, limit: PAGE });
+  const list = useTrackPages({ filters: f, sort: sort[0], desc: sort[1] });
   const crates = useEngine<{ crates: { name: string; file: string }[]; found: boolean }>("serato_crates", {});
-  const tracks = list.data?.tracks ?? [];
-  const total = list.data?.total ?? 0;
-  const chosen = tracks.filter((t) => sel.has(t.path));
+  const total = list.total ?? 0;
+  const loaded = list.loaded();
+  const chosen = loaded.filter((t) => sel.has(t.path));
+  // The open track follows edits made elsewhere.
+  const shown = current && (loaded.find((t) => t.path === current.path) ?? current);
+  const editAll = async () => {
+    if (chosen.length === sel.size) return setEdit(chosen);
+    const all = await ask<{ tracks: Track[] }>("library", { filters: { paths: [...sel] }, limit: 100000 });
+    if (all) setEdit(all.tracks);
+  };
+  const selectAll = async () => {
+    const paths = await ask<string[]>("library_paths", { filters: f });
+    if (paths) setSel(new Set(paths));
+  };
   const set = (k: string, v: string | number | string[] | undefined) => setF((x) => ({ ...x, [k]: v === "" ? undefined : v }));
   const active = Object.entries(f).filter(([k, v]) => v !== undefined && v !== "" && k !== "q").length;
 
@@ -114,13 +125,14 @@ export function LibraryPage({ nav }: { nav: Nav }) {
 
   return (
     <div className="page wide">
-      <PageHead icon={<Library size={22} />} title="Browse library" sub="Every track in your music folders, with Serato's BPM, key, colours and cues. Double-click a track to edit it." />
+      {!shown && <PageHead icon={<Library size={22} />} title="Browse library" sub="Every track in your music folders, with Serato's BPM, key, colours and cues. Click a track to hear it and check its cues." />}
       <NeedScan facets={facets.data} />
       {facets.data?.folders.some((d) => !d.online) && (
         <Callout tone="info">
           Not connected: {facets.data.folders.filter((d) => !d.online).map((d) => d.path).join(", ")}. Its tracks stay listed.
         </Callout>
       )}
+      {shown && <Inspector key={shown.path} track={shown} onClose={() => setCurrent(null)} onTags={() => setEdit([shown])} />}
       {facets.data?.scanned && (
         <div className="card">
           <div className="row">
@@ -164,18 +176,22 @@ export function LibraryPage({ nav }: { nav: Nav }) {
             {num("bpm_min", "BPM from", 98)}
             {num("bpm_max", "to", 56)}
             {num("energy_min", "Energy from", 116)}
-            {num("year_min", "Year from", 98)}
-            {num("rating_min", "Stars from", 104)}
-            {pick("mood", "All moods")}
-            {pick("label", "All labels")}
-            {pick("folder", "All folders")}
-            {(facets.data.kind.length > 1 || f.kind) && (
+            {(more || f.year_min) && num("year_min", "Year from", 98)}
+            {(more || f.rating_min) && num("rating_min", "Stars from", 104)}
+            {(more || f.mood) && pick("mood", "All moods")}
+            {(more || f.label) && pick("label", "All labels")}
+            {(more || f.folder) && pick("folder", "All folders")}
+            {((more && facets.data.kind.length > 1) || f.kind) && (
               <select className="input" value={String(f.kind ?? "")} aria-label="Audio or video" onChange={(e) => set("kind", e.target.value)}>
                 <option value="">Audio and video</option>
                 <option value="audio">Audio</option>
                 <option value="video">Music videos</option>
               </select>
             )}
+            <button className="btn ghost sm" aria-expanded={more} onClick={() => setMore(!more)} data-testid="more-filters">
+              <ListFilter size={13} /> {more ? "Fewer filters" : "More filters"}
+            </button>
+            {Array.isArray(f.paths) && <span className="badge accent">{f.paths.length === 1 ? "One track" : `These ${f.paths.length} tracks`}</span>}
             {f.issue && <span className="badge amber">Health: {String(f.issue).replace("_", " ")}</span>}
             {active > 0 && (
               <button
@@ -198,7 +214,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
             ) : (
               <>
                 <strong>{sel.size} selected</strong>
-                <button className="btn sm" onClick={() => setEdit(true)} data-testid="edit-tags">
+                <button className="btn sm" onClick={editAll} data-testid="edit-tags">
                   <PencilLine size={13} /> Edit tags
                 </button>
                 <Stars value={0} label="Rate the selected tracks" onChange={(n) => info([...sel], { rating: n })} />
@@ -241,40 +257,28 @@ export function LibraryPage({ nav }: { nav: Nav }) {
                 </button>
               </>
             )}
-            <span className="spacer" />
-            {total > PAGE && (
-              <span className="row small">
-                <button className="btn ghost sm" disabled={!offset} onClick={() => setOffset(offset - PAGE)}>
-                  Previous
-                </button>
-                {offset + 1}–{Math.min(total, offset + PAGE)}
-                <button className="btn ghost sm" disabled={offset + PAGE >= total} onClick={() => setOffset(offset + PAGE)}>
-                  Next
-                </button>
-              </span>
-            )}
           </div>
           {list.error && <Callout tone="error">{list.error}</Callout>}
-          {tracks.length ? (
-            <TrackTable
-              tracks={tracks}
+          {total > 0 ? (
+            <TrackList
+              list={list}
               selected={sel}
               onSelect={setSel}
+              selectAll={selectAll}
+              current={current?.path}
               sort={sort[0]}
               desc={sort[1]}
               onSort={(c) => setSort([c, sort[0] === c ? !sort[1] : ["rating", "energy", "year"].includes(c)])}
               onRate={(t, n) => info([t.path], { rating: n })}
-              onOpen={(t) => {
-                setSel(new Set([t.path]));
-                setEdit(true);
-              }}
+              onOpen={setCurrent}
+              onEdit={(t) => setEdit([t])}
             />
           ) : (
-            list.data && <Empty icon={<Search size={28} />} title="No tracks match">Change the search or clear the filters.</Empty>
+            list.total === 0 && <Empty icon={<Search size={28} />} title="No tracks match">Change the search or clear the filters.</Empty>
           )}
         </div>
       )}
-      {edit && chosen.length > 0 && <EditDialog tracks={chosen} onClose={() => setEdit(false)} />}
+      {edit && <EditDialog tracks={edit} onClose={() => setEdit(null)} />}
     </div>
   );
 }

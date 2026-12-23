@@ -197,7 +197,8 @@ TASKS = {
     "moods": (lambda o: cm.detect_moods(o.get("paths"), bool(o.get("again")),
                                         int(o.get("limit") or 0)), "Mood"),
     "sound": (lambda o: cm.analyze_sound(), "Listen to library"),
-    "undo": (lambda o: cm.undo_last_operation(int(o.get("keep_stages") or 0)), "Undo"),
+    "undo": (lambda o: cm.undo_last_operation(int(o.get("keep_stages") or 0),
+                                                 o.get("yes") is True), "Undo"),
     "empty_trash": (lambda o: cm.empty_trash(_library(o), bool(o.get("dry_run"))),
                     "Empty trash"),
 }
@@ -380,6 +381,30 @@ class Engine:
         """A page of tracks: {"filters", "sort", "desc", "offset", "limit"}."""
         return cm.library_query(p.get("filters"), p.get("sort") or "artist", bool(p.get("desc")),
                                 int(p.get("offset") or 0), int(p.get("limit") or 100))
+
+    def m_library_paths(self, p):
+        """The file of every track the filters let through, in the same order."""
+        got = cm.library_query(p.get("filters"), p.get("sort") or "artist", bool(p.get("desc")),
+                               0, 100000)
+        return [t["path"] for t in got["tracks"]]
+
+    def m_waveform(self, p):
+        return cm.waveform(str(p.get("path") or ""))
+
+    def m_play_url(self, p):
+        return {"url": cm.play_url(str(p.get("path") or ""))}
+
+    def m_audio_data(self, p):
+        return cm.audio_data(str(p.get("path") or ""))
+
+    def m_inspect_track(self, p):
+        """What Auto-Cue knows about a track, or null when it wasn't analysed yet."""
+        path = Path(str(p.get("path") or ""))
+        if not path.is_file():
+            raise ValueError(f"Not found: {path.name}")
+        ts = cm._tracksense_cached(path)[1]
+        track = cm.tracksense_payload(path, ts, p.get("preset"), bool(p.get("pin", True))) if ts else None
+        return {"track": track, "cues": cm.read_serato_cues(path)}
 
     def m_library_facets(self, p):
         return cm.library_facets()

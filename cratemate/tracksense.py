@@ -910,6 +910,7 @@ def tracksense_payload(filepath: Path, ts: dict, preset: str = "automatic",
         s["cue_slot"] = by_bar.get(s["start_bar"]) if s["label"] != "Trim" else None
     track["lufs"] = ts.get("lufs")
     return {"path": str(filepath), "file": Path(filepath).name, **track, "cues": cues,
+            "can_cue": Path(filepath).suffix.lower() in SERATO_CUE_EXTENSIONS,
             "comment_preview": energy_comment(track),
             "serato_crates": [c.replace("%%", " › ") for c in
                               energy_crates_for(track, _genre_of(filepath))]}

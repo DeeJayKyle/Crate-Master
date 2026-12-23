@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { History, LayoutDashboard, Music2, Search, Settings } from "lucide-react";
+import { History, House, Music2, Search, Settings } from "lucide-react";
 import { PAGES } from "./nav";
 import { browse } from "./store";
 import { TOOLS } from "./tools";
 import { Track, useEngine } from "./tracks";
 
 const ALL = [
-  { id: "dashboard", title: "Dashboard", icon: LayoutDashboard },
+  { id: "dashboard", title: "Home", icon: House },
   ...PAGES,
   ...TOOLS,
   { id: "history", title: "History & trash", icon: History },

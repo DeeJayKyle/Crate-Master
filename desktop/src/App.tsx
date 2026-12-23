@@ -5,11 +5,10 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
-  FolderDown,
   FolderOpen,
   History,
   Info,
-  LayoutDashboard,
+  House,
   Loader2,
   RefreshCw,
   Search,
@@ -21,14 +20,15 @@ import {
 } from "lucide-react";
 import { engine } from "./engine";
 import { CleanPlan, DedupPlan, RenamePlan } from "./results";
-import { answerConfirm, cancelTask, clearLogs, configureDrop, dismissToast, formatBytes, getState, openPath, runKey, setQuitAsk, stopAndQuit, useStore } from "./store";
-import { Dashboard, HistoryPage, SettingsPage, ToolPage } from "./pages";
+import { answerConfirm, cancelTask, clearLogs, dismissToast, formatBytes, getState, openPath, runKey, setQuitAsk, showAutopilot, stopAndQuit, useStore } from "./store";
+import { AutopilotPage, AutopilotWindow, DropOverlay } from "./autopilot";
+import { Dashboard, HistoryPage, SettingsPage, ToolPage, usePersisted } from "./pages";
 import { AutoCuePage } from "./autocue";
-import { TOOLS, toolById } from "./tools";
+import { toolById } from "./tools";
 import { AssistantPage, MoodPage, SimilarPage } from "./ai";
 import { BackupsPage, CratesPage, SmartPage } from "./crates";
 import { HealthPage, LibraryPage } from "./library";
-import { PAGES } from "./nav";
+import { FOOT, GROUPS, MAIN, PAGES } from "./nav";
 import { PlaylistsPage, SongsPage, WatchPage } from "./newmusic";
 import { Palette } from "./palette";
 import { dismissUpdate, installUpdate, useUpdate } from "./updater";
@@ -65,16 +65,26 @@ function Sidebar({ page, nav }: { page: string; nav: (p: string) => void }) {
   const connected = useStore((s) => s.connected);
   const task = useStore((s) => s.task);
   const version = useStore((s) => s.app?.version);
-  const groups = ["Add music", "Library", "Serato", "AI & analysis"] as const;
   const fresh = useStore((s) => s.app?.watch.new ?? 0);
-  const pages = (g: string) => PAGES.filter((p) => p.group === g).map((p) => item(p.id, p.id === "watch" && fresh ? `${p.title} (${fresh})` : p.title, p.icon, !!task && !!p.tasks?.includes(task.name)));
-  const item = (id: string, label: string, Icon: any, running = false) => (
-    <button key={id} className={`nav-item ${page === id ? "active" : ""}`} onClick={() => nav(id)} data-testid={`nav-${id}`}>
-      <Icon size={17} />
-      {label}
-      {running && <span className="nav-dot" title="Running" />}
-    </button>
-  );
+  const [open, setOpen] = usePersisted<string[]>("cm.nav.open", []);
+  const running = (id: string) => {
+    if (!task) return false;
+    if (id === "history") return task.name === "undo" || task.name === "empty_trash";
+    if (id === "auto-cue") return task.name.startsWith("tracksense");
+    return toolById(id)?.task === task.name || !!PAGES.find((p) => p.id === id)?.tasks?.includes(task.name);
+  };
+  const item = (id: string) => {
+    const def = id === "history" ? { title: "History & trash", icon: History } : id === "settings" ? { title: "Settings", icon: Settings } : id === "dashboard" ? { title: "Home", icon: House } : (toolById(id) ?? PAGES.find((p) => p.id === id)!);
+    const Icon = def.icon;
+    return (
+      <button key={id} className={`nav-item ${page === id ? "active" : ""}`} aria-current={page === id ? "page" : undefined} onClick={() => nav(id)} data-testid={`nav-${id}`}>
+        <Icon size={17} />
+        <span className="ellipsis">{id === "auto-cue" ? "Auto-Cue" : def.title}</span>
+        {id === "watch" && fresh > 0 && <span className="nav-count">{fresh}</span>}
+        {running(id) && <span className="nav-dot" title="Running" />}
+      </button>
+    );
+  };
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -86,19 +96,25 @@ function Sidebar({ page, nav }: { page: string; nav: (p: string) => void }) {
           <div className="brand-sub">DJ library manager</div>
         </div>
       </div>
-      {item("dashboard", "Dashboard", LayoutDashboard)}
-      {pages("")}
-      {groups.map((g) => (
-        <div key={g}>
-          <div className="nav-group">{g}</div>
-          {g !== "AI & analysis" && pages(g)}
-          {TOOLS.filter((t) => t.group === g).map((t) => item(t.id, t.title, t.icon, task?.name === t.task || (t.id === "auto-cue" && !!task?.name.startsWith("tracksense"))))}
-          {g === "AI & analysis" && pages(g)}
-        </div>
-      ))}
-      <div className="nav-group">Manage</div>
-      {item("history", "History & trash", History, task?.name === "undo" || task?.name === "empty_trash")}
-      {item("settings", "Settings", Settings)}
+      <nav aria-label="Pages">
+        {["dashboard", ...MAIN].map(item)}
+        <div className="nav-line" />
+        {GROUPS.map((g) => {
+          const on = open.includes(g.title) || g.items.includes(page);
+          return (
+            <div key={g.title}>
+              <button className="nav-group" aria-expanded={on} onClick={() => setOpen(open.includes(g.title) ? open.filter((x) => x !== g.title) : [...open, g.title])} data-testid={`group-${g.title}`}>
+                {g.title}
+                {!on && g.items.some(running) && <span className="nav-dot" title="Running" />}
+                {!on && fresh > 0 && g.items.includes("watch") && <span className="nav-count">{fresh}</span>}
+                <ChevronDown size={14} className={on ? "" : "shut"} />
+              </button>
+              {on && g.items.map(item)}
+            </div>
+          );
+        })}
+      </nav>
+      <div className="nav-foot">{FOOT.map(item)}</div>
       <div className="sidebar-foot">
         <span className={`status-dot ${connected ? "" : "off"}`} />
         {connected ? "Engine ready" : "Engine offline"}
@@ -187,6 +203,11 @@ function Dock() {
             <div className="small muted" style={{ whiteSpace: "nowrap", minWidth: 120, textAlign: "right" }}>
               {progress ? `${progress.current}/${progress.total}` : ""} {progress?.eta ? `· ${progress.eta}` : ""}
             </div>
+            {task.name === "autopilot" && (
+              <button className="btn sm" onClick={() => showAutopilot(true)} data-testid="dock-autopilot">
+                Show stages
+              </button>
+            )}
             <button className="btn sm" onClick={cancelTask} disabled={!task.cancellable} title={task.cancellable ? "Stop after the current file" : "This step can't be stopped halfway"} data-testid="cancel">
               <Square size={12} /> Cancel
             </button>
@@ -196,7 +217,7 @@ function Dock() {
             <CheckCircle2 size={18} color="var(--green)" />
             <div style={{ minWidth: 0, flex: 1 }}>
               <div className="dock-title">Ready</div>
-              <div className="dock-msg ellipsis">{last || "Pick a tool to get started."}</div>
+              <div className="dock-msg ellipsis">{last || "Drop music anywhere to start."}</div>
             </div>
           </>
         )}
@@ -345,28 +366,6 @@ function QuitDialog() {
   );
 }
 
-function dropTargetFor(page: string) {
-  const t = toolById(page);
-  if (t?.folder) return { page: t.id, accepts: t.folder.option === "paths" ? ("path" as const) : ("folder" as const), title: t.title };
-  const imp = toolById("import")!;
-  return { page: imp.id, accepts: "folder" as const, title: imp.title };
-}
-
-function DropOverlay({ page }: { page: string }) {
-  const dragging = useStore((s) => s.dragging);
-  if (!dragging) return null;
-  const t = dropTargetFor(page);
-  return (
-    <div className="drop-overlay" data-testid="drop-overlay">
-      <div className="drop-card">
-        <FolderDown size={34} />
-        <div style={{ fontWeight: 700, fontSize: 17 }}>Drop to use with {t.title}</div>
-        <div className="small muted">{t.accepts === "path" ? "A folder or a single track" : "A folder (or any track inside it)"}</div>
-      </div>
-    </div>
-  );
-}
-
 function Toasts() {
   const toasts = useStore((s) => s.toasts);
   return (
@@ -440,6 +439,7 @@ function EngineDown() {
 }
 
 const PAGE_VIEWS: Record<string, (nav: (p: string) => void) => React.ReactNode> = {
+  autopilot: (nav) => <AutopilotPage nav={nav} />,
   assistant: (nav) => <AssistantPage nav={nav} />,
   watch: () => <WatchPage />,
   songs: () => <SongsPage />,
@@ -456,9 +456,6 @@ const PAGE_VIEWS: Record<string, (nav: (p: string) => void) => React.ReactNode> 
 export default function App() {
   const [page, nav] = usePage();
   const tool = toolById(page);
-  const pageRef = useRef(page);
-  pageRef.current = page;
-  useEffect(() => configureDrop(() => dropTargetFor(pageRef.current), nav), [nav]);
 
   // Warn before closing the window mid-operation.
   useEffect(() => {
@@ -494,9 +491,10 @@ export default function App() {
         <Dock />
       </div>
       <Palette nav={nav} />
+      <AutopilotWindow nav={nav} />
       <ConfirmDialog />
       <QuitDialog />
-      <DropOverlay page={page} />
+      <DropOverlay />
       <Toasts />
     </div>
   );

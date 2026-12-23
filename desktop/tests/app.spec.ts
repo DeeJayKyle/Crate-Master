@@ -23,7 +23,8 @@ test("dashboard shows the library", async ({ page }) => {
   await open(page);
   await expect(page.getByTestId("library-count")).toHaveText("4 tracks");
   await expect(page.getByTestId("stat-tracks")).toContainText("4");
-  await page.getByTestId("tile-duplicates").click();
+  await page.getByTestId("group-Clean up").click();
+  await page.getByTestId("nav-duplicates").click();
   await expect(page.getByRole("heading", { name: "Remove duplicates" })).toBeVisible();
 });
 
@@ -86,6 +87,7 @@ test("settings: API key unlocks AI tools", async ({ page }) => {
   await expect(row).not.toContainText("not-a-real");
   expect(fs.readFileSync(path.join(root, "config", ".env"), "utf8")).toContain("GEMINI_API_KEY=AIzaTEST");
 
+  await page.getByTestId("group-Clean up").click();
   await page.getByTestId("nav-rename").click();
   await expect(page.locator(".callout")).toHaveCount(0);
   await expect(page.getByTestId("run")).toBeEnabled();
@@ -94,20 +96,6 @@ test("settings: API key unlocks AI tools", async ({ page }) => {
   await page.getByTestId("nav-settings").click();
   await row.getByRole("button", { name: "Remove" }).click();
   await expect(row).toContainText("Not set");
-});
-
-test("dropping a track opens Import with its folder", async ({ page }) => {
-  await open(page, "dashboard");
-  const track = path.join(root, "Downloads", "New Artist - Fresh Track (Extended Mix).mp3");
-  await page.evaluate((p) => (window as any).__cratemateDrop([p]), track);
-  await expect(page.getByRole("heading", { name: "Import music" })).toBeVisible();
-  await expect(page.getByTestId("import-folder")).toHaveValue(path.join(root, "Downloads"));
-  await expect(page.getByTestId("run")).toBeEnabled();
-
-  // On the fake-bitrate page a single track is used as-is
-  await page.getByTestId("nav-fakes").click();
-  await page.evaluate((p) => (window as any).__cratemateDrop([p]), track);
-  await expect(page.getByTestId("fakes-folder")).toHaveValue(track);
 });
 
 test("theme can follow the system or be forced", async ({ page }) => {

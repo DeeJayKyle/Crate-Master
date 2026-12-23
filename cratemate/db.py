@@ -496,7 +496,7 @@ _SORTS = {"artist", "title", "album", "genre", "year", "bpm", "camelot", "energy
 
 def _track_where(f: dict) -> tuple[str, list]:
     """SQL for the browser's filters: q, issue, genre, folder, kind, label,
-    mood, camelot, vocal, and min/max of year, bpm, energy, rating, intro."""
+    mood, camelot, vocal, paths, and min/max of year, bpm, energy, rating, intro."""
     where, args = [], []
     issue = f.get("issue")
     if issue:
@@ -514,6 +514,9 @@ def _track_where(f: dict) -> tuple[str, list]:
             v = v if isinstance(v, list) else [v]
             where.append(f"coalesce({col},'') COLLATE NOCASE IN ({','.join('?' * len(v))})")
             args += [str(x) for x in v]
+    if isinstance(f.get("paths"), list):
+        where.append("pkey IN (SELECT value FROM json_each(?))")
+        args.append(json.dumps([_path_key(str(p)) for p in f["paths"]]))
     if f.get("label"):
         where.append("EXISTS(SELECT 1 FROM json_each(labels) WHERE value=? COLLATE NOCASE)")
         args.append(str(f["label"]))

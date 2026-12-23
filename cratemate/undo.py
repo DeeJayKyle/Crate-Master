@@ -325,9 +325,9 @@ def _remove_if_empty(d: Path) -> None:
         pass
 
 
-def undo_last_operation(keep_stages: int = 0) -> None:
+def undo_last_operation(keep_stages: int = 0, yes: bool = False) -> None:
     """Reverse the most recent undoable operation. Of an Autopilot run, the
-    first ``keep_stages`` stages can stay as they are."""
+    first ``keep_stages`` stages can stay as they are. ``yes``: don't ask first."""
     history = _load_history()
     if not history:
         print(f"  {C_DIM}Nothing to undo.{C_RESET}")
@@ -361,7 +361,7 @@ def undo_last_operation(keep_stages: int = 0) -> None:
     if any(a.get("type") == "crate" for a in actions) and serato_running():
         raise ValueError("Close Serato DJ first: this undo changes Serato's crates.")
 
-    if not _confirm(f"  {C_YELLOW}Type YES to undo: {C_RESET}"):
+    if not yes and not _confirm(f"  {C_YELLOW}Type YES to undo: {C_RESET}"):
         print(f"  {C_DIM}Cancelled.{C_RESET}")
         return
 

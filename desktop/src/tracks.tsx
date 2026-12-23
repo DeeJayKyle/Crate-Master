@@ -1,4 +1,5 @@
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, Star } from "lucide-react";
 import { engine } from "./engine";
 import { toast, useStore } from "./store";
@@ -204,6 +205,229 @@ export function TrackTable(props: {
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+const PAGE = 200;
+
+/** Tracks read in pages as they scroll into view, however many there are. */
+export function useTrackPages(params: { filters: Filters; sort: string; desc: boolean }) {
+  const rev = useStore((s) => s.rev);
+  const connected = useStore((s) => s.connected);
+  const key = JSON.stringify(params);
+  const pages = useRef(new Map<number, Track[]>());
+  const asked = useRef(new Set<number>());
+  const seq = useRef(0);
+  const [total, setTotal] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const [, redraw] = useState(0);
+  const seen = useRef<[number, number]>([0, 0]);
+
+  const load = useCallback(
+    (page: number) => {
+      if (asked.current.has(page)) return;
+      asked.current.add(page);
+      const n = seq.current;
+      engine
+        .call<{ total: number; tracks: Track[] }>("library", { ...JSON.parse(key), offset: page * PAGE, limit: PAGE })
+        .then((d) => {
+          if (n !== seq.current) return;
+          pages.current.set(page, d.tracks);
+          setTotal(d.total);
+          setError("");
+          redraw((x) => x + 1);
+        })
+        .catch((e) => n === seq.current && setError((e as Error).message));
+    },
+    [key],
+  );
+  const reload = useCallback(() => {
+    seq.current++;
+    asked.current = new Set(); // rows on screen stay until the new ones are here
+    for (let p = seen.current[0]; p <= seen.current[1]; p++) load(p);
+    for (const p of [...pages.current.keys()]) if (p < seen.current[0] || p > seen.current[1]) pages.current.delete(p);
+  }, [load]);
+  useEffect(() => {
+    seen.current = [0, 0];
+  }, [key]);
+  useEffect(() => {
+    if (connected) reload();
+  }, [reload, rev, connected]);
+
+  const show = useCallback(
+    (from: number, to: number) => {
+      seen.current = [Math.floor(from / PAGE), Math.floor(to / PAGE)];
+      for (let p = seen.current[0]; p <= seen.current[1]; p++) load(p);
+    },
+    [load],
+  );
+  const row = useCallback((i: number): Track | undefined => pages.current.get(Math.floor(i / PAGE))?.[i % PAGE], []);
+  const loaded = useCallback(() => [...pages.current.values()].flat(), []);
+  return { total, error, row, show, reload, loaded, key };
+}
+
+const GRID: [string, string, string][] = [
+  ["title", "Title", "minmax(200px, 3fr)"],
+  ["artist", "Artist", "minmax(120px, 1.6fr)"],
+  ["genre", "Genre", "minmax(80px, 1fr)"],
+  ["year", "Year", "56px"],
+  ["bpm", "BPM", "58px"],
+  ["camelot", "Key", "50px"],
+  ["energy", "Energy", "66px"],
+  ["rating", "Rating", "92px"],
+];
+const ROW = 46;
+
+/** The whole library in one smoothly scrolling list: only rows on screen exist. */
+export function TrackList(props: {
+  list: ReturnType<typeof useTrackPages>;
+  selected: Set<string>;
+  onSelect: (s: Set<string>) => void;
+  selectAll: () => void;
+  current?: string;
+  sort: string;
+  desc: boolean;
+  onSort: (col: string) => void;
+  onRate: (t: Track, n: number) => void;
+  onOpen: (t: Track) => void;
+  onEdit: (t: Track) => void;
+}) {
+  const { list, selected, onSelect } = props;
+  const total = list.total ?? 0;
+  const box = useRef<HTMLDivElement>(null);
+  const last = useRef(-1);
+  const v = useVirtualizer({ count: total, getScrollElement: () => box.current, estimateSize: () => ROW, overscan: 12 });
+  const items = v.getVirtualItems();
+  const [first, end] = items.length ? [items[0].index, items[items.length - 1].index] : [0, 0];
+  const { show, key } = list;
+  useEffect(() => show(first, end), [show, first, end]);
+  useEffect(() => {
+    box.current?.scrollTo({ top: 0 });
+  }, [key]);
+
+  const pick = (i: number, shift: boolean) => {
+    const t = list.row(i);
+    if (!t) return;
+    const next = new Set(selected);
+    const on = !next.has(t.path);
+    const [a, b] = shift && last.current >= 0 ? [Math.min(last.current, i), Math.max(last.current, i)] : [i, i];
+    for (let k = a; k <= b; k++) {
+      const p = list.row(k)?.path;
+      if (p) on ? next.add(p) : next.delete(p);
+    }
+    last.current = i;
+    onSelect(next);
+  };
+  const go = (e: React.KeyboardEvent) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    if ((e.target as HTMLElement).tagName === "INPUT") return;
+    e.preventDefault();
+    let now = -1;
+    for (let i = first; i <= end; i++) if (list.row(i)?.path === props.current) now = i;
+    const to = Math.max(0, Math.min(total - 1, now + (e.key === "ArrowDown" ? 1 : -1)));
+    const t = list.row(to);
+    if (t) {
+      props.onOpen(t);
+      v.scrollToIndex(to);
+    }
+  };
+  const all = total > 0 && selected.size >= total;
+  return (
+    <div className="vt" ref={box} role="table" aria-rowcount={total} aria-label="Tracks" tabIndex={0} onKeyDown={go} data-testid="track-list">
+      <div className="vt-row vt-head" role="row">
+        <span role="columnheader">
+          <input type="checkbox" aria-label="Select all" checked={all} onChange={() => (all ? onSelect(new Set()) : props.selectAll())} />
+        </span>
+        {GRID.map(([k, label]) => (
+          <span key={k} role="columnheader" aria-sort={props.sort === k ? (props.desc ? "descending" : "ascending") : undefined}>
+            <button className="th-sort" onClick={() => props.onSort(k)}>
+              {label} {props.sort === k && (props.desc ? <ArrowDown size={11} /> : <ArrowUp size={11} />)}
+            </button>
+          </span>
+        ))}
+      </div>
+      <div role="rowgroup" style={{ height: v.getTotalSize(), position: "relative" }} data-testid="tracks">
+        {items.map((it) => {
+          const t = list.row(it.index);
+          const place = { transform: `translateY(${it.start}px)`, height: ROW };
+          if (!t) return <div key={it.key} className="vt-row vt-wait" role="row" style={place} />;
+          return (
+            <div
+              key={it.key}
+              className={`vt-row ${selected.has(t.path) ? "picked" : ""} ${props.current === t.path ? "current" : ""}`}
+              role="row"
+              aria-rowindex={it.index + 1}
+              style={place}
+              onClick={() => props.onOpen(t)}
+              onDoubleClick={() => props.onEdit(t)}
+              data-testid="track-row"
+            >
+              <span role="cell">
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${t.name}`}
+                  checked={selected.has(t.path)}
+                  onChange={() => undefined}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    pick(it.index, e.shiftKey);
+                  }}
+                />
+              </span>
+              <span role="cell" className="vt-title" title={t.path}>
+                {t.color && <span className="track-color" style={{ background: t.color }} title="Serato colour" />}
+                <strong className="ellipsis">{t.title || t.name}</strong>
+                {t.exists === false && <span className="badge red">File missing</span>}
+                {t.error && (
+                  <span className="badge red" title={t.error}>
+                    Can't be read
+                  </span>
+                )}
+                {t.kind === "video" && <span className="badge">Video</span>}
+                {t.cues?.length > 0 && (
+                  <span className="cue-dots" title={t.cues.map((c) => `${c.slot}: ${c.name || "Cue"}`).join("\n")}>
+                    {t.cues.map((c) => (
+                      <i key={c.slot} style={{ background: c.color }} />
+                    ))}
+                  </span>
+                )}
+                {t.mood && <span className="badge accent">{t.mood}</span>}
+                {t.labels?.map((l) => (
+                  <span key={l} className="badge">
+                    {l}
+                  </span>
+                ))}
+              </span>
+              <span role="cell" className="ellipsis" title={t.artist}>
+                {t.artist}
+              </span>
+              <span role="cell" className="ellipsis muted">
+                {t.genre}
+              </span>
+              <span role="cell" className="muted">
+                {t.year ?? ""}
+              </span>
+              <span role="cell">{t.bpm ? Math.round(t.bpm * 10) / 10 : ""}</span>
+              <span role="cell" title={t.key}>
+                {t.camelot}
+              </span>
+              <span role="cell">
+                {t.energy ? (
+                  <span className="badge energy" style={{ "--e": t.energy } as React.CSSProperties}>
+                    E{t.energy}
+                  </span>
+                ) : (
+                  ""
+                )}
+              </span>
+              <span role="cell">
+                <Stars value={t.rating} label={`Rating of ${t.title}`} onChange={(n) => props.onRate(t, n)} />
+              </span>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

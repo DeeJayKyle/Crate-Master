@@ -29,13 +29,21 @@ export interface AppState {
   cue_presets: { builtin: Record<string, string>; custom: Record<string, { slots: CueRule[] }> };
   section_colors: Record<string, string>;
   section_defaults: Record<string, string>;
-  history: { operation: string; timestamp: string; count: number }[];
+  history: { operation: string; timestamp: string; count: number; stages?: { stage: string; count: number }[] }[];
+  autopilot: AutopilotSettings;
+  failed_tags: number;
   trash: { files: number; bytes: number };
   serato: { found: boolean; follow: boolean; waiting: number };
   music_folders: { path: string; online: boolean }[];
   watch: { folder: string; on: boolean; autopilot: boolean; gemini: boolean; mp3: boolean; new: number };
   spotify: boolean;
   task: TaskInfo | null;
+}
+
+export interface AutopilotSettings {
+  preview: boolean;
+  rekordbox: boolean;
+  traktor: boolean;
 }
 
 export interface TaskInfo {
@@ -49,6 +57,7 @@ export interface TaskInfo {
 export interface Report {
   kind: string;
   data: any;
+  at: number;
 }
 
 export interface Run extends TaskInfo {
@@ -90,6 +99,12 @@ export interface Store {
   toasts: Toast[];
   quitAsk: boolean;
   dragging: boolean;
+  /** The field under the pointer that takes a dropped folder, if any. */
+  dragField: string | null;
+  /** The Autopilot window is open. */
+  autopilot: boolean;
+  /** Dropped while something else was running; starts after it. */
+  waiting: string[] | null;
   drop: { page: string; value: string; seq: number } | null;
   /** Goes up when files or crates may have changed; pages then read again. */
   rev: number;
@@ -117,6 +132,9 @@ let state: Store = {
   toasts: [],
   quitAsk: false,
   dragging: false,
+  dragField: null,
+  autopilot: false,
+  waiting: null,
   drop: null,
   rev: 0,
   browse: null,
@@ -202,7 +220,7 @@ function onMessage(msg: EngineMessage) {
       set((s) => {
         const run = s.runs[key];
         if (!run) return {};
-        return { runs: { ...s.runs, [key]: { ...run, reports: [...run.reports, { kind: String(msg.kind), data: msg.data }] } } };
+        return { runs: { ...s.runs, [key]: { ...run, reports: [...run.reports, { kind: String(msg.kind), data: msg.data, at: Date.now() }] } } };
       });
       break;
     }
@@ -231,6 +249,14 @@ function onMessage(msg: EngineMessage) {
           runs: run ? { ...s.runs, [key!]: { ...run, status, error: msg.error as string | null, seconds: Number(msg.seconds) } } : s.runs,
         };
       });
+      refresh();
+      if (state.waiting) {
+        const next = state.waiting;
+        set({ waiting: null });
+        startAutopilot(next);
+      }
+      // The Autopilot window says how it went itself.
+      if (state.autopilot && (msg.name === "autopilot" || msg.name === "undo") && status !== "error") break;
       const title = String(msg.title);
       const preview = !!(msg.options as Record<string, unknown> | undefined)?.dry_run;
       if (status === "done" && msg.declined) toast({ tone: "info", title: "Nothing was changed", body: `${title} was cancelled before any files were touched.` });
@@ -242,7 +268,6 @@ function onMessage(msg: EngineMessage) {
         );
       else if (status === "cancelled") toast({ tone: "warning", title: `${title} cancelled`, body: "Anything already done can be reverted from History." });
       else toast({ tone: "error", title: `${title} failed`, body: String(msg.error ?? "") });
-      refresh();
       break;
     }
   }
@@ -289,6 +314,31 @@ export async function runTask(name: string, options: Record<string, unknown> = {
     await engine.call("run_task", { task: name, options });
   } catch (e) {
     toast({ tone: "error", title: "Couldn't start", body: (e as Error).message });
+  }
+}
+
+/** Everything, on whatever was dropped: no questions, one undo. */
+export async function startAutopilot(targets: string[], preview?: boolean) {
+  if (!targets.length) return;
+  set({ autopilot: true });
+  if (state.task) {
+    set((s) => ({ waiting: [...(s.waiting ?? []), ...targets] }));
+    toast({ tone: "info", title: "Autopilot is next", body: `It starts as soon as “${state.task.title}” is done.` });
+    return;
+  }
+  await runTask("autopilot", { targets, dry_run: preview ?? !!state.app?.autopilot.preview });
+}
+
+export function showAutopilot(autopilot: boolean) {
+  set({ autopilot });
+}
+
+export async function setAutopilot(change: Partial<AutopilotSettings>) {
+  try {
+    await engine.call("set_autopilot", change);
+    await refresh();
+  } catch (e) {
+    toast({ tone: "error", title: "Couldn't save that", body: (e as Error).message });
   }
 }
 
@@ -432,59 +482,51 @@ if (isTauri) {
   );
 }
 
-// ── drag & drop of folders/files onto the window ──────────────────────────
+// ── drag & drop onto the window ───────────────────────────────────────────
 
-interface DropTarget {
-  page: string;
-  /** "folder": needs a directory (a dropped file means its folder); "path": file or folder */
-  accepts: "folder" | "path";
-}
-let dropTarget: () => DropTarget = () => ({ page: "import", accepts: "folder" });
-let navigate: (page: string) => void = () => undefined;
+// Anything dropped starts Autopilot, wherever it lands. The one exception is a
+// folder field ([data-drop="page"]): a drop right on it only fills it in.
 let dropSeq = 0;
+type Point = { x: number; y: number };
 
-/** App tells the store where a drop should go on the current page. */
-export function configureDrop(target: () => DropTarget, nav: (page: string) => void) {
-  dropTarget = target;
-  navigate = nav;
+function fieldAt(at?: Point): HTMLElement | null {
+  if (!at) return null;
+  for (const el of document.elementsFromPoint(at.x, at.y)) {
+    const field = el.closest<HTMLElement>("[data-drop]");
+    if (field) return field;
+  }
+  return null;
 }
 
-export function setDragging(v: boolean) {
-  if (state.dragging !== v) set({ dragging: v });
+export function setDragging(v: boolean, at?: Point) {
+  const dragField = v ? (fieldAt(at)?.dataset.dropLabel ?? null) : null;
+  if (state.dragging !== v || state.dragField !== dragField) set({ dragging: v, dragField });
 }
 
-export async function handleDrop(paths: string[]) {
-  set({ dragging: false });
+export async function handleDrop(paths: string[], at?: Point) {
+  const field = fieldAt(at);
+  setDragging(false);
   if (!paths.length || !state.connected) return;
   const info = await engine.call<{ path: string; exists: boolean; is_dir: boolean; parent: string }[]>("inspect_paths", { paths });
-  const target = dropTarget();
   const existing = info.filter((i) => i.exists);
-  if (!existing.length) return;
-  const value =
-    target.accepts === "path"
-      ? existing[0].path
-      : (existing.find((i) => i.is_dir)?.path ?? existing[0].parent);
-  try {
-    localStorage.setItem(`cm.${target.page}.folder`, JSON.stringify(value));
-  } catch {
-    /* ignore */
-  }
-  set({ drop: { page: target.page, value, seq: ++dropSeq } });
-  navigate(target.page);
-  toast({ tone: "info", title: "Folder added", body: value });
+  if (!existing.length) return toast({ tone: "warning", title: "Nothing to read there", body: paths[0] });
+  if (!field) return startAutopilot(paths.length > 50 ? paths : existing.map((i) => i.path));
+  const value = field.dataset.dropFiles ? existing[0].path : (existing.find((i) => i.is_dir)?.path ?? existing[0].parent);
+  set({ drop: { page: field.dataset.drop!, value, seq: ++dropSeq } });
 }
 
 if (isTauri) {
   import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
     getCurrentWebview().onDragDropEvent((e) => {
       const p = e.payload;
-      if (p.type === "enter" || p.type === "over") setDragging(true);
-      else if (p.type === "leave") setDragging(false);
-      else if (p.type === "drop") handleDrop(p.paths);
+      if (p.type === "leave") return setDragging(false);
+      const at = { x: p.position.x / window.devicePixelRatio, y: p.position.y / window.devicePixelRatio };
+      if (p.type === "drop") handleDrop(p.paths, at);
+      else setDragging(true, at);
     }),
   );
 } else {
   // Browser development / UI tests have no real file paths; tests can
   // simulate a drop with window.__cratemateDrop(["C:/Music/New"]).
-  (window as unknown as { __cratemateDrop: (p: string[]) => Promise<void> }).__cratemateDrop = handleDrop;
+  Object.assign(window, { __cratemateDrop: handleDrop, __cratemateDrag: setDragging });
 }

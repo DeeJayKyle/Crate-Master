@@ -7,7 +7,7 @@ import { Nav, PageHead, RunStatus, usePersisted } from "./pages";
 import { refresh, Run, runKey, runTask, setSectionColors, toast, useStore } from "./store";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
 
-interface Section {
+export interface Section {
   label: string;
   start_sec: number;
   end_sec: number;
@@ -17,14 +17,14 @@ interface Section {
   has_vocals: boolean;
   color: string;
 }
-interface Cue {
+export interface Cue {
   slot: number;
   name: string;
   bar: number;
   sec: number;
   color: string;
 }
-interface Track {
+export interface Track {
   path: string;
   file: string;
   status: string;
@@ -49,7 +49,7 @@ interface Mark {
   bar: number;
   energy?: number;
 }
-interface Edit {
+export interface Edit {
   sections?: Mark[];
   cues?: { slot: number; bar: number; name?: string }[];
 }
@@ -61,14 +61,14 @@ interface Crate {
 type Source = "library" | "crates" | "crate" | "path";
 
 const PAGE = 25;
-const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+export const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const plural = (n: number, one: string, many = one + "s") => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
 // Changes made in the preview, kept while you visit other pages.
 const kept: { tid: number; edits: Record<string, Edit>; tracks: Record<string, Track>; skip: Record<string, boolean> } = { tid: 0, edits: {}, tracks: {}, skip: {} };
 
 /** Black or white, whichever reads better on a colour. */
-function ink(hex: string) {
+export function ink(hex: string) {
   const [r, g, b] = [1, 3, 5].map((i) => {
     const c = parseInt(hex.slice(i, i + 2), 16) / 255;
     return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
@@ -144,7 +144,7 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
       )}
 
       <div className="cols">
-        <div className="card">
+        <div className="card" data-drop="auto-cue" data-drop-label="Auto-Cue" data-drop-files>
           <label className="field-label">Which tracks?</label>
           <div className="segmented" role="radiogroup" aria-label="Which tracks">
             {(
@@ -479,7 +479,7 @@ function TrackCard({ track: t, edit, editable, skip, onSkip, onEdit }: { track: 
   );
 }
 
-function SectionEditor({ track: t, section: s, edit, onEdit, move }: { track: Track; section: Section; edit?: Edit; onEdit: (e: Edit | null) => void; move: (bar: number | null) => void }) {
+export function SectionEditor({ track: t, section: s, edit, onEdit, move }: { track: Track; section: Section; edit?: Edit; onEdit: (e: Edit | null) => void; move: (bar: number | null) => void }) {
   const colors = useStore((st) => st.app?.section_defaults) ?? {};
   const [bar, setBar] = useState(0); // offset inside the section
   const marks: Mark[] = edit?.sections ?? t.sections.filter((x) => x.bar_count > 0).map((x) => ({ label: x.label, bar: x.start_bar }));

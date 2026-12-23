@@ -24,16 +24,16 @@ import {
   ShieldCheck,
   Trash2,
   Undo2,
-  Wrench,
 } from "lucide-react";
 import { RunResults } from "./results";
-import { AppState, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setGenres, setFingerprintAll, setGoogleMode, setKey, setLibrary, setTagSourcesDisabled, useStore } from "./store";
-import { Need, ToolDef, TOOLS } from "./tools";
+import { AppState, browse, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setGenres, setFingerprintAll, setGoogleMode, setKey, setLibrary, setTagSourcesDisabled, useStore } from "./store";
+import { Need, ToolDef } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
 import { SectionColorsCard } from "./autocue";
-import { MusicFoldersCard } from "./library";
-import { PAGES } from "./nav";
+import { DropHere } from "./autopilot";
+import { ISSUE_TOOL, MusicFoldersCard } from "./library";
+import { useEngine } from "./tracks";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
 
 export type Nav = (page: string) => void;
@@ -176,7 +176,7 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
           {tool.folder && (
             <div style={{ marginBottom: tool.options?.length ? 18 : 6 }}>
               <label className="field-label">{tool.folder.label}</label>
-              <div className={`dropzone ${folder ? "has-value" : ""}`}>
+              <div className={`dropzone ${folder ? "has-value" : ""}`} data-drop={tool.id} data-drop-label={tool.title} data-drop-files={tool.folder.option === "paths" || undefined}>
                 <PathField
                   value={folder}
                   onChange={setFolder}
@@ -184,7 +184,7 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
                   dialogTitle={tool.folder.label}
                   testId={`${tool.id}-folder`}
                 />
-                <div className="field-help">{tool.folder.help} You can also drag a folder onto the window.</div>
+                <div className="field-help">{tool.folder.help} You can also drop a folder right here.</div>
               </div>
             </div>
           )}
@@ -316,29 +316,14 @@ export function Dashboard({ nav }: { nav: Nav }) {
     { ok: !!keys?.GEMINI_API_KEY.set, title: "Gemini key", help: "Google Search (AI) tags, AI name fixing, batch rename and genre tagging.", go: "settings", action: "Add key" },
     { ok: !!app?.ffmpeg, title: "FFmpeg", help: "FLAC conversion and fake-bitrate detection.", go: "settings", action: "Details" },
   ];
+  const health = useEngine<{ total: number; issues: { id: string; title: string; count: number }[] }>("library_health", {}).data;
+  const todo = (health?.issues ?? []).filter((i) => i.count > 0).slice(0, 6);
   const doneCount = checklist.filter((c) => c.ok).length;
 
   return (
     <div className="page">
-      <div className="hero">
-        <h1>Your crate, sorted.</h1>
-        <p>Import downloads with clean names, full tags and artwork — then keep the whole library tidy with one click.</p>
-        <div className="row">
-          <button className="btn primary lg" onClick={() => nav("import")} data-testid="hero-import">
-            <Music2 size={16} /> Import music
-          </button>
-          <button className="btn lg" onClick={() => nav("fix-tags")}>
-            <Wrench size={16} /> Tidy my library
-          </button>
-        </div>
-        <div className="hero-wave" aria-hidden>
-          {[38, 62, 46, 80, 54, 70, 34, 58, 76, 44, 64, 30].map((h, i) => (
-            <span key={i} style={{ height: h, animationDelay: `${i * 0.11}s` }} />
-          ))}
-        </div>
-      </div>
-
-      <div className="grid grid-4" style={{ marginBottom: 16 }}>
+      <DropHere />
+      <div className="grid grid-4" style={{ margin: "16px 0" }}>
         <Stat label="Tracks in library" value={app ? app.track_count.toLocaleString() : "…"} tone="accent" testId="stat-tracks" icon={<Music2 size={14} />} />
         <Stat label="In the trash" value={app ? formatBytes(app.trash.bytes) : "…"} foot={app ? `${app.trash.files} file(s) — restorable` : ""} icon={<Trash2 size={14} />} />
         <Stat label="Undo steps" value={app ? app.history.length : "…"} foot={app?.history[0] ? `Last: ${app.history[0].operation}` : "Nothing to undo"} icon={<Undo2 size={14} />} />
@@ -346,28 +331,68 @@ export function Dashboard({ nav }: { nav: Nav }) {
       </div>
 
       <div className="cols">
-        <div>
-          <div className="row" style={{ marginBottom: 10 }}>
+        <div className="card">
+          <div className="row">
             <div className="card-title" style={{ margin: 0 }}>
-              Tools
+              Worth a look
             </div>
+            <span className="spacer" />
+            <button className="btn ghost sm" onClick={() => nav("health")}>
+              Library health <ArrowRight size={13} />
+            </button>
           </div>
-          <div className="grid grid-3">
-            {[...TOOLS, ...PAGES].map((t) => {
-              const I = t.icon;
-              return (
-                <button key={t.id} className="tile" onClick={() => nav(t.id)} data-testid={`tile-${t.id}`}>
-                  <div className="tile-icon">
-                    <I size={19} />
-                  </div>
-                  <div className="tile-title">{t.title}</div>
-                  <div className="tile-sub">{t.short}</div>
+          {!health ? (
+            <p className="small muted">Checked after your library was scanned.</p>
+          ) : todo.length ? (
+            todo.map((i) => (
+              <div className="checklist-item" key={i.id}>
+                <span className="todo-count">{i.count.toLocaleString()}</span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 600 }}>{i.title}</div>
+                </div>
+                <button
+                  className="btn ghost sm"
+                  onClick={() => {
+                    browse({ filters: { issue: i.id } });
+                    nav("library");
+                  }}
+                >
+                  Show
                 </button>
-              );
-            })}
-          </div>
+                {ISSUE_TOOL[i.id] && (
+                  <button className="btn sm" onClick={() => nav(ISSUE_TOOL[i.id][0])}>
+                    {ISSUE_TOOL[i.id][1]}
+                  </button>
+                )}
+              </div>
+            ))
+          ) : (
+            <p className="small muted">{health.total ? "Nothing is missing. Your library is in good shape." : "Your library is empty. Drop some music to start."}</p>
+          )}
         </div>
         <div>
+          <div className="card">
+            <div className="card-title">Recent activity</div>
+            {recent.length === 0 ? (
+              <div className="small muted">Nothing yet this session.</div>
+            ) : (
+              recent.map((r) => (
+                <div key={r.tid} className="checklist-item">
+                  <div className={`check ${r.status === "done" ? "ok" : "todo"}`}>
+                    {r.status === "running" ? <Loader2 size={13} className="spin" /> : <CheckCircle2 size={14} />}
+                  </div>
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontWeight: 600 }}>
+                      {r.title}
+                      {r.options.dry_run ? <span className="muted"> · preview</span> : null}
+                    </div>
+                    <div className="small muted">{r.status === "done" ? `Finished in ${formatSeconds(r.seconds ?? 0)}` : r.status}</div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          {doneCount < checklist.length && (
           <div className="card">
             <div className="row">
               <div className="card-title" style={{ margin: 0 }}>
@@ -397,27 +422,7 @@ export function Dashboard({ nav }: { nav: Nav }) {
               ))}
             </div>
           </div>
-          <div className="card">
-            <div className="card-title">Recent activity</div>
-            {recent.length === 0 ? (
-              <div className="small muted">Nothing yet this session.</div>
-            ) : (
-              recent.map((r) => (
-                <div key={r.tid} className="checklist-item">
-                  <div className={`check ${r.status === "done" ? "ok" : "todo"}`}>
-                    {r.status === "running" ? <Loader2 size={13} className="spin" /> : <CheckCircle2 size={14} />}
-                  </div>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontWeight: 600 }}>
-                      {r.title}
-                      {r.options.dry_run ? <span className="muted"> · preview</span> : null}
-                    </div>
-                    <div className="small muted">{r.status === "done" ? `Finished in ${formatSeconds(r.seconds ?? 0)}` : r.status}</div>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
+          )}
         </div>
       </div>
     </div>
@@ -448,6 +453,16 @@ export function HistoryPage() {
               Undo history
             </div>
             <span className="spacer" />
+            {(app?.history[0]?.stages?.length ?? 0) > 1 && (
+              <select className="input sm" value="" disabled={!!task} aria-label="Undo only the later stages" onChange={(e) => runTask("undo", { keep_stages: Number(e.target.value) })}>
+                <option value="">Go back to…</option>
+                {app!.history[0].stages!.slice(0, -1).map((c, i) => (
+                  <option key={i} value={i + 1}>
+                    after “{c.stage}”
+                  </option>
+                ))}
+              </select>
+            )}
             <button className="btn primary" disabled={!app?.history.length || !!task} onClick={() => runTask("undo")} data-testid="undo">
               <RotateCcw size={15} /> Undo latest
             </button>
