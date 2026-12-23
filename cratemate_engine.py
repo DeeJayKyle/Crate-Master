@@ -125,7 +125,7 @@ def _task_detect_fakes(o):
 
 
 def _task_tracksense(o, dry_run: bool):
-    cm.tracksense(
+    cm.auto_cue(
         _library(o), dry_run, [t for t in (o.get("targets") or []) if t] or None,
         o.get("preset"), bool(o.get("pin", True)),
         write_cues=bool(o.get("cues", True)), overwrite_cues=bool(o.get("overwrite")),
@@ -537,8 +537,8 @@ class Engine:
                 traceback.print_exc(file=sys.stderr)
             print(f"Error: {error}")
         finally:
-            if cm._active_progress is not None:
-                cm._end_progress(cm._active_progress)
+            if cm.core._active_progress is not None:
+                cm._end_progress(cm.core._active_progress)
             sys.stdout.flush()
             elapsed = round(time.time() - self.task["started"], 1)
             self.ch.send({"event": "progress", "done": True})

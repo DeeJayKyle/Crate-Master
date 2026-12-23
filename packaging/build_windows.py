@@ -39,7 +39,7 @@ BUILD = ROOT / "build"
 
 
 def app_version() -> str:
-    text = (ROOT / "cratemate.py").read_text(encoding="utf-8")
+    text = (ROOT / "cratemate" / "core.py").read_text(encoding="utf-8")
     return re.search(r'^VERSION = "v?([^"]+)"', text, re.M).group(1)
 
 
@@ -105,6 +105,7 @@ def build() -> None:
         "--specpath", str(BUILD),
         # mediafile loads format handlers from mutagen dynamically
         "--collect-submodules", "mutagen",
+        "--collect-submodules", "cratemate", "--paths", str(ROOT),
         "--collect-all", "ytmusicapi",   # YouTube Music lookups (incl. locale data)
         # Song sections and fake-bitrate detection (librosa loads parts lazily)
         "--hidden-import", "numpy", "--hidden-import", "scipy.signal",
@@ -145,6 +146,7 @@ def build_engine() -> Path:
         "--workpath", str(BUILD / "pyinstaller-engine"),
         "--specpath", str(BUILD),
         "--collect-submodules", "mutagen",
+        "--collect-submodules", "cratemate", "--paths", str(ROOT),
         "--collect-all", "ytmusicapi",   # YouTube Music lookups (incl. locale data)
         # Song sections and fake-bitrate detection (librosa loads parts lazily)
         "--hidden-import", "numpy", "--hidden-import", "scipy.signal",

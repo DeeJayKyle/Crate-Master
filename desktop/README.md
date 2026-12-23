@@ -1,7 +1,7 @@
 # CrateMate desktop app
 
 Windows desktop app for CrateMate: **Tauri 2** (Rust shell) + **React 19 / TypeScript** (Vite).
-All music work is done by the tested Python core in `../cratemate.py`, which runs as a hidden
+All music work is done by the tested Python core in `../cratemate/`, which runs as a hidden
 background process (`cratemate_engine.py --serve`, shipped as `cratemate-engine.exe`).
 
 ```

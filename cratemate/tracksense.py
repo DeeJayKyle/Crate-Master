@@ -1,0 +1,1017 @@
+"""Auto-Cue: beats, sections, energy, vocals, and the cue points made from them."""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+from .core import (
+    CONFIG_DIR, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress,
+    _path_key, _report, _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint,
+    find_audio_files, get_library_dir, load_config, save_config,
+)
+from .undo import _save_undo
+from .db import TRACKSENSE_CACHE_PREFIX, _catalog_disk_load, _catalog_mark_dirty, save_catalog_cache
+from .dj_export import (
+    SERATO_CUE_EXTENSIONS, energy_comment, energy_crates_for, export_serato_crates,
+    read_serato_cues, resolve_cue_targets, write_energy_comment, write_serato_cues,
+)
+
+# ── SONG SECTIONS & CUE POINTS ──────────────────────────────────────────────
+#
+# Finds a track's beats, bars and sections (Intro, Buildup, Drop...), scores
+# energy 1–10, marks where vocals are active, and turns the sections into hot
+# cues for Serato. Beats, bars and energy are measured; the section names are
+# an estimate, which is why everything can be previewed and edited first.
+
+SECTION_COLORS = {  # the 14 section types and their default colours
+    "Verse": "#3B82F6", "Pre-Chorus": "#6366F1", "Chorus": "#EC4899",
+    "Post-Chorus": "#F43F5E", "Bridge": "#A855F7", "Instrumental": "#14B8A6",
+    "Breakdown": "#06B6D4", "Buildup": "#F59E0B", "Drop": "#EF4444",
+    "Groove": "#10B981", "Intro": "#22C55E", "Outro": "#64748B",
+    "Break": "#F97316", "Trim": "#334155",
+}
+SECTION_LABELS = tuple(SECTION_COLORS)
+TRACKSENSE_VERSION = 1          # raise to re-analyse everything
+TRACKSENSE_MIN_SECS = 30
+TRACKSENSE_MAX_SECS = 20 * 60    # longer files are mixes, not songs
+_TS_SR = 22050
+_TS_HOP = 512
+
+
+def section_colors() -> dict[str, str]:
+    """The palette in use: the defaults plus the user's own colours."""
+    saved = load_config().get("section_colors")
+    out = dict(SECTION_COLORS)
+    for k, v in (saved.items() if isinstance(saved, dict) else ()):
+        if k in out and isinstance(v, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", v):
+            out[k] = v.upper()
+    return out
+
+
+def set_section_colors(colors: dict | None) -> dict[str, str]:
+    """Save custom section colours ({label: "#RRGGBB"}); None resets them."""
+    config = load_config()
+    if colors is None:
+        config.pop("section_colors", None)
+    else:
+        for k, v in colors.items():
+            if k not in SECTION_COLORS or not re.fullmatch(r"#[0-9A-Fa-f]{6}", str(v)):
+                raise ValueError(f"Not a section colour: {k} {v}")
+        merged = {**(config.get("section_colors") or {}), **colors}
+        config["section_colors"] = {k: v.upper() for k, v in merged.items()
+                                    if v.upper() != SECTION_COLORS.get(k)}
+    save_config(config)
+    return section_colors()
+
+
+def _tracksense_libs():
+    """librosa, imported on first use (it takes a few seconds to load)."""
+    os.environ.setdefault("NUMBA_CACHE_DIR", str(CONFIG_DIR / "numba"))
+    try:
+        import librosa
+        import librosa.beat
+        import librosa.decompose
+        import librosa.feature
+        import librosa.onset
+        import scipy.signal
+        return librosa
+    except ImportError as e:
+        raise ValueError(f"Song section detection needs librosa and scipy ({e}). "
+                         "Install with: pip install librosa scipy") from e
+
+
+def _audio_fingerprint(filepath: Path) -> str:
+    """A hash of the sound only, so writing tags never causes a re-analysis."""
+    filepath = Path(filepath)
+    if filepath.suffix.lower() == ".flac":
+        try:
+            from mutagen.flac import FLAC
+            info = FLAC(str(filepath)).info
+            if info.md5_signature:
+                return f"flac-{info.md5_signature:032x}"
+        except Exception:
+            pass
+    data = filepath.read_bytes()
+    if data[:3] == b"ID3" and len(data) > 10:
+        size = 0
+        for b in data[6:10]:
+            size = (size << 7) | (b & 0x7F)
+        data = data[10 + size + (10 if data[5] & 0x10 else 0):]
+    if data[-128:-125] == b"TAG":
+        data = data[:-128]
+    return "sha1-" + hashlib.sha1(data).hexdigest()
+
+
+def _remember_audio(filepath: Path, key: str) -> None:
+    """Note which analysis a file has, so it needn't be read again while its
+    size and date stay the same."""
+    st = Path(filepath).stat()
+    _catalog_disk_load()[f"{TRACKSENSE_CACHE_PREFIX}file:{filepath}"] = {
+        "t": int(time.time()), "stamp": [st.st_size, st.st_mtime_ns], "key": key}
+    _catalog_mark_dirty()
+
+
+def _tracksense_cached(filepath: Path) -> tuple[str, dict | None]:
+    cache = _catalog_disk_load()
+    st = Path(filepath).stat()
+    known = cache.get(f"{TRACKSENSE_CACHE_PREFIX}file:{filepath}") or {}
+    key = str(known.get("key", ""))
+    if known.get("stamp") != [st.st_size, st.st_mtime_ns] or \
+            not key.startswith(f"{TRACKSENSE_CACHE_PREFIX}{TRACKSENSE_VERSION}:"):
+        key = f"{TRACKSENSE_CACHE_PREFIX}{TRACKSENSE_VERSION}:{_audio_fingerprint(filepath)}"
+        _remember_audio(filepath, key)
+    entry = cache.get(key)
+    data = entry.get("ts") if isinstance(entry, dict) else None
+    return key, data if isinstance(data, dict) else None
+
+
+def _decode_mono(filepath: Path):
+    import numpy as np
+    try:
+        r = subprocess.run(
+            [_tool_path("ffmpeg"), "-v", "error", "-i", str(filepath), "-map", "0:a:0",
+             "-t", str(TRACKSENSE_MAX_SECS + 5), "-f", "f32le", "-ac", "1", "-ar", str(_TS_SR), "pipe:1"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=300, **_SUBPROCESS_FLAGS)
+    except FileNotFoundError:
+        raise ValueError(f"FFmpeg not found. {ffmpeg_install_hint()}") from None
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ValueError(f"couldn't read the audio ({e.__class__.__name__})") from e
+    if not r.stdout:
+        raise ValueError("couldn't read the audio")
+    return np.frombuffer(r.stdout[:len(r.stdout) // 4 * 4], dtype="<f4")
+
+
+def _fold(env, fps: float, period: float, bins: int):
+    """Mean of ``env`` at each phase of a beat ``period`` (seconds)."""
+    import numpy as np
+    pos = (np.arange(len(env)) / fps / period) % 1.0
+    idx = np.minimum((pos * bins).astype(int), bins - 1)
+    total = np.bincount(idx, env, bins)
+    return total / np.maximum(np.bincount(idx, minlength=bins), 1)
+
+
+def _beat_grid(y, onset, beats):
+    """(beat times, bpm, steady). A steady track gets one exact grid, as DJ
+    software uses; a drifting one keeps the beats as they were tracked."""
+    import numpy as np
+    dur = len(y) / _TS_SR
+    fps = _TS_SR / _TS_HOP
+    period0 = float(np.median(np.diff(beats)))
+    bpm0 = 60.0 / period0
+    import librosa
+    from scipy.ndimage import uniform_filter1d
+    from scipy.signal import butter, find_peaks, sosfilt
+    # Tempos whose beats, halves and quarters line up over the whole track.
+    t = np.arange(len(onset)) / fps
+    env = (onset - onset.mean()).astype(np.float32)
+
+    def strength(bpms):
+        total = np.zeros(len(bpms))
+        for h in (1, 2, 4):
+            out = np.zeros(len(bpms))
+            for i in range(0, len(bpms), 64):
+                out[i:i + 64] = np.abs(np.exp(
+                    (-2j * np.pi * h * np.outer(bpms[i:i + 64] / 60.0, t)).astype(np.complex64)) @ env)
+            total += out / (out.max() + 1e-9)
+        return total
+
+    step = 60.0 * 0.08 / dur
+    wide = np.arange(bpm0 * 0.96, bpm0 * 1.04, step)
+    score = strength(wide)
+    peaks, _ = find_peaks(np.pad(score, 1))
+    top = wide[peaks[np.argsort(-score[peaks - 1])[:6]] - 1]
+
+    # Sound jumps in 3 ms steps. With the right tempo they keep the same
+    # position against the grid in every part (compared at sixteenth notes).
+    block = 64
+    ffps = _TS_SR / block
+    flux = librosa.onset.onset_strength(
+        S=np.log1p(200 * np.abs(librosa.stft(y, n_fft=512, hop_length=block))),
+        sr=_TS_SR, hop_length=block, center=False)
+    flux = np.maximum(flux - np.median(flux), 0)
+    hits = np.flatnonzero(flux)
+    size = max(int(ffps * 15), 1)
+
+    def hold(bpm):
+        turn = flux[hits] * np.exp(-2j * np.pi * 4 * hits / ffps * bpm / 60)
+        n = len(flux) // size + 1
+        re_, im = (np.bincount(hits // size, v, n) for v in (turn.real, turn.imag))
+        return float(np.hypot(re_.sum(), im.sum()) / (np.hypot(re_, im).sum() + 1e-9))
+
+    best = max(top, key=hold)
+    for width in (step, step / 8):
+        best = max(best + np.linspace(-width, width, 17), key=hold)
+    bpm = float(best)
+    if abs(bpm - round(bpm * 2) / 2) < 3.0 / dur:
+        bpm = round(bpm * 2) / 2
+    period = 60.0 / bpm
+    steady = hold(bpm) > 0.8
+
+    # Exact position of the beat.
+    low = sosfilt(butter(2, 130, "low", fs=_TS_SR, output="sos"), y)
+    n = len(low) // block
+    level = uniform_filter1d((low[:n * block].reshape(n, block) ** 2).mean(axis=1), 9)
+    level = np.log10(np.maximum(level, np.percentile(level, 98) * 1e-4 + 1e-12))
+    bins = max(32, int(period * ffps))
+    centers = (np.arange(bins) + 0.5) / bins
+    sharp = _fold(flux, ffps, period, bins)
+    lows = _fold(level, ffps, period, bins)
+
+    def near(p, tol):
+        return np.abs((centers - p + 0.5) % 1 - 0.5) * period < tol
+
+    def kick(p):  # how much the low end jumps at p
+        return lows[near(p + 0.045 / period, 0.035)].mean() - lows[near(p - 0.03 / period, 0.025)].mean()
+
+    # The tracker often locks to off-beat hats. The kick tells which it is.
+    p1 = centers[int(np.argmax(sharp))]
+    phase = max((p1, (p1 + 0.5) % 1), key=lambda p: kick(p)
+                + 0.1 * sharp[near(p, 0.05)].max() / (sharp.max() + 1e-9))
+    phase = centers[int(np.argmax(np.where(near(phase, 0.05), sharp, -1)))]
+    phase = (phase + 0.0075 / period) % 1  # a jump shows up this much early
+
+    if steady:
+        first = phase * period
+        return np.maximum(np.arange(first - period if period - first < 0.03 else first,
+                                    dur, period), 0.0), round(bpm, 3), True
+    return np.asarray(beats), round(bpm0, 2), False
+
+
+def _novelty_phase(novelty, cycle: int) -> int:
+    """Which position in a ``cycle`` the big changes fall on."""
+    import numpy as np
+    from scipy.signal import find_peaks
+    if len(novelty) < cycle * 2:
+        return 0
+    peaks, _ = find_peaks(novelty, distance=cycle, height=float(np.median(novelty)) * 1.5)
+    score = np.zeros(cycle)
+    for p in peaks:
+        score[p % cycle] += novelty[p] ** 2
+    return int(np.argmax(score)) if score.any() else 0
+
+
+def _change_curve(F, width: int):
+    """How different the ``width`` columns before and after each point are."""
+    import numpy as np
+    n = F.shape[1]
+    csum = np.concatenate([np.zeros((F.shape[0], 1)), np.cumsum(F, axis=1)], axis=1)
+    out = np.zeros(n)
+    for i in range(2, n - 1):
+        a, b = max(0, i - width), min(n, i + width)
+        left = (csum[:, i] - csum[:, a]) / (i - a)
+        right = (csum[:, b] - csum[:, i]) / (b - i)
+        out[i] = np.linalg.norm(left - right) * min(i - a, b - i, width) / width
+    return out
+
+
+def _checkerboard_novelty(S, half: int):
+    """Foote novelty: a checkerboard kernel slid along a self-similarity matrix."""
+    import numpy as np
+    n = S.shape[0]
+    ax = np.arange(-half, half) + 0.5
+    g = np.exp(-(ax / (half * 0.7)) ** 2)
+    kernel = np.outer(g, g) * np.sign(np.outer(ax, ax))
+    P = np.pad(S, half, mode="edge")
+    return np.maximum([(P[i:i + 2 * half, i:i + 2 * half] * kernel).sum()
+                       for i in range(n)], 0) / np.abs(kernel).sum()
+
+
+def _vocal_activity(librosa, mag, freqs):
+    """Per-frame vocal likelihood 0–1. Voices are harmonic, sit between 300 Hz
+    and 3.4 kHz, and glide in pitch where synths hold still."""
+    import numpy as np
+    from scipy.ndimage import uniform_filter1d
+    band = (freqs >= 300) & (freqs <= 3400)
+    B = mag[band]
+    harm, perc = librosa.decompose.hpss(B, kernel_size=(17, 31), margin=1.0)
+    he, pe = (harm ** 2).sum(0), (perc ** 2).sum(0)
+    total = (mag[(freqs >= 120)] ** 2).sum(0) + 1e-9
+    share = he / total
+    tonal = he / (he + pe + 1e-9)
+    # Pitch movement of the strongest harmonic, in semitones per frame.
+    k = np.clip(np.argmax(harm, axis=0), 1, harm.shape[0] - 2)
+    cols = np.arange(harm.shape[1])
+    a, b, c = harm[k - 1, cols], harm[k, cols], harm[k + 1, cols]
+    pos = k + 0.5 * (a - c) / (a - 2 * b + c - 1e-9)
+    hz = freqs[band][0] + pos * (freqs[1] - freqs[0])
+    move = np.abs(np.diff(12 * np.log2(np.maximum(hz, 1)), prepend=0))
+    clear = b > 6 * (np.median(harm, axis=0) + 1e-9)
+    glide = ((move > 0.06) & (move < 1.5) & clear).astype(float)
+    win = max(3, int(_TS_SR / _TS_HOP * 1.5))
+    glide = uniform_filter1d(glide, win)
+    loud = he > np.percentile(he, 95) * 0.02
+    score = np.clip(glide * 1.6, 0, 1) * np.clip(share * 1.6, 0, 1) * np.clip(tonal * 1.3, 0, 1)
+    return uniform_filter1d(score * loud, win)
+
+
+def _vocal_segments(score, fps: float, start: float, end: float,
+                    on: float = 0.3) -> list[list[float]]:
+    out: list[list[float]] = []
+    active = score > on
+    i = 0
+    while i < len(active):
+        if not active[i]:
+            i += 1
+            continue
+        j = i
+        while j < len(active) and active[j]:
+            j += 1
+        a, b = max(start, i / fps), min(end, j / fps)
+        if out and a - out[-1][1] < 1.5:
+            out[-1][1] = b
+        elif b > a:
+            out.append([a, b])
+        i = j
+    return [[round(a, 2), round(b, 2)] for a, b in out if b - a >= 1.5]
+
+
+def classify_sections(segs: list[dict], dance: bool) -> list[str]:
+    """Name each segment from its measurements.
+
+    A segment holds: bars, level (loudness against the loudest part, 0–1),
+    bass (same, for the low end), rise (loudness change across it, -1–1),
+    vocal (share of it with vocals, 0–1). ``dance`` = a steady club beat.
+    """
+    n = len(segs)
+    high = [s["level"] >= 0.72 and s["bass"] >= 0.6 for s in segs]
+    low = [not h and (s["level"] < 0.4 or s["bass"] < 0.35) for h, s in zip(high, segs)]
+    sung = [s["vocal"] >= 0.35 for s in segs]
+    out = [""] * n
+    for i, s in enumerate(segs):
+        nxt = high[i + 1] if i + 1 < n else False
+        prev = out[i - 1] if i else ""
+        later = any(high[i + 1:])
+        if i == 0 and n > 1 and not (high[0] and sung[0]):
+            out[i] = "Intro"
+        elif i == n - 1 and n > 2 and (not high[i] or s["level"] < segs[i - 1]["level"] - 0.05
+                                       or s["rise"] < -0.25):
+            out[i] = "Outro"
+        elif nxt and not high[i] and s["bars"] <= 16 and (s["rise"] > 0.15 or prev == "Breakdown") \
+                and (dance or not sung[i]):
+            out[i] = "Buildup"
+        elif high[i]:
+            if not dance and (sung[i] or not any(sung)):
+                out[i] = "Chorus"
+            elif not dance:
+                out[i] = "Post-Chorus" if prev == "Chorus" else "Instrumental"
+            elif prev in ("Drop", "Groove") or (prev == "Intro" and not low[i - 1]
+                                                and segs[i - 1]["level"] > 0.6):
+                out[i] = "Groove"
+            elif sung[i] and prev == "Pre-Chorus":
+                out[i] = "Chorus"
+            else:
+                out[i] = "Drop"
+        elif low[i] and (dance or not sung[i]):
+            out[i] = "Break" if s["bars"] <= 4 else "Breakdown"
+        elif sung[i]:
+            if nxt and s["bars"] <= 8:
+                out[i] = "Pre-Chorus"
+            elif not dance and i > n * 0.55 and "Chorus" in out[:i] and \
+                    prev in ("Chorus", "Post-Chorus") and later:
+                out[i] = "Bridge"
+            else:
+                out[i] = "Verse"
+        elif dance:
+            out[i] = "Groove"
+        else:
+            out[i] = "Post-Chorus" if prev == "Chorus" and s["bars"] <= 8 else "Instrumental"
+    return out
+
+
+def analyze_tracksense(filepath: str | Path, use_cache: bool = True) -> dict:
+    """Beats, bars, sections, energy and vocal activity of one track.
+
+    Raises ValueError with a readable reason when it can't be analysed.
+    Results are cached by the audio's hash in catalog_cache.json.
+    """
+    filepath = Path(filepath)
+    key, cached = _tracksense_cached(filepath)
+    if cached and use_cache:
+        return json.loads(json.dumps(cached))
+    librosa = _tracksense_libs()
+    import numpy as np
+    from scipy.signal import find_peaks
+
+    y = _decode_mono(filepath)
+    dur = len(y) / _TS_SR
+    if dur < TRACKSENSE_MIN_SECS:
+        raise ValueError(f"too short ({dur:.0f}s)")
+    if dur > TRACKSENSE_MAX_SECS:
+        raise ValueError("longer than 20 minutes — looks like a mix, not a song")
+    fps = _TS_SR / _TS_HOP
+    mag = np.abs(librosa.stft(y, n_fft=2048, hop_length=_TS_HOP)).astype(np.float32)
+    freqs = librosa.fft_frequencies(sr=_TS_SR, n_fft=2048)
+    power = mag ** 2
+    rms_db = 10 * np.log10(power.sum(0) / (2048 ** 2 * 0.1875) + 1e-10)
+    top_db = float(np.percentile(rms_db, 95))
+    if top_db < -65:
+        raise ValueError("silent file")
+    audible = np.flatnonzero(rms_db > max(top_db - 45, -70))
+    t0, t1 = audible[0] / fps, min(dur, (audible[-1] + 1) / fps)
+
+    mel_db = librosa.power_to_db(librosa.feature.melspectrogram(S=power, sr=_TS_SR, n_mels=64))
+    onset = librosa.onset.onset_strength(S=mel_db, sr=_TS_SR, hop_length=_TS_HOP)
+    _, frames = librosa.beat.beat_track(onset_envelope=onset, sr=_TS_SR,
+                                        hop_length=_TS_HOP, start_bpm=124, trim=False)
+    beats = np.asarray(frames) / fps
+    if len(beats) < 32:
+        raise ValueError("no steady beat found")
+    beats, bpm, steady = _beat_grid(y, onset, beats)
+    beat_len = 60.0 / bpm
+    beats = beats[(beats >= t0 - 0.06) & (beats < t1 - beat_len * 0.5)]
+    if len(beats) < 32:
+        raise ValueError("no steady beat found")
+
+    # ── features per beat ──
+    bass = 10 * np.log10(power[(freqs >= 30) & (freqs < 150)].sum(0) + 1e-6)
+    treble = 10 * np.log10(power[freqs >= 4000].sum(0) + 1e-6)
+    chroma = librosa.feature.chroma_stft(S=power, sr=_TS_SR, tuning=0.0)
+    mfcc = librosa.feature.mfcc(S=mel_db, n_mfcc=13)[1:]
+    flat = librosa.feature.spectral_flatness(S=mag)[0]
+    vocal = _vocal_activity(librosa, mag, freqs)
+    fb = np.clip(np.round(np.append(beats, beats[-1] + beat_len) * fps).astype(int),
+                 0, mag.shape[1] - 1)
+
+    def per(row, edges):
+        return np.stack([row[..., a:max(a + 1, b)].mean(axis=-1)
+                         for a, b in zip(edges[:-1], edges[1:])], axis=-1)
+
+    def scaled(rows, weight, floor):
+        rows = np.atleast_2d(rows)
+        s = np.maximum(rows.std(axis=1, keepdims=True), floor)
+        return (rows - rows.mean(axis=1, keepdims=True)) / s * weight / np.sqrt(len(rows))
+
+    def features(edges):
+        clip = lambda r: np.maximum(r, r.max() - 50)  # noqa: E731
+        return np.vstack([
+            scaled(per(clip(rms_db), edges), 1.5, 1.5), scaled(per(clip(bass), edges), 1.3, 3),
+            scaled(per(clip(treble), edges), 0.9, 3), scaled(per(onset, edges), 0.8, 0.15),
+            scaled(per(flat, edges), 0.4, 0.01), scaled(per(mfcc, edges), 1.0, 5),
+            scaled(per(chroma, edges), 0.8, 0.1), scaled(per(vocal, edges), 0.6, 0.15)])
+
+    # ── bars: the downbeat is where the music changes ──
+    change = _change_curve(features(fb), 8)
+    down = _novelty_phase(change, 4)
+    downbeats = beats[down::4]
+    # Up to three beats before the first downbeat belong to an earlier bar.
+    if len(downbeats) > 1 and len(beats) - (down + 4 * (len(downbeats) - 1)) < 3:
+        downbeats = downbeats[:-1]
+    n_bars = len(downbeats)
+    if n_bars < 8:
+        raise ValueError("too short to find sections")
+    bar_len = 4 * beat_len
+    edges_t = np.append(downbeats, min(downbeats[-1] + bar_len, dur))
+    be = np.clip(np.round(edges_t * fps).astype(int), 0, mag.shape[1] - 1)
+    F = features(be)
+
+    # ── boundaries: self-similarity, checkerboard novelty, snapped to phrases ──
+    dist = np.sqrt(np.maximum(((F[:, :, None] - F[:, None, :]) ** 2).sum(0), 0))
+    S = np.exp(-dist / (np.median(dist[dist > 0]) if (dist > 0).any() else 1.0))
+    nov = _checkerboard_novelty(S, 4) + _checkerboard_novelty(S, 8)
+    nov = nov / (nov.max() + 1e-9) + 0.6 * (lambda c: c / (c.max() + 1e-9))(_change_curve(F, 4))
+    phrase = _novelty_phase(nov, 8) if n_bars >= 24 else 0
+    peaks, _ = find_peaks(np.concatenate([[0], nov, [0]]), prominence=0.16 * nov.max(),
+                          distance=3)
+    cuts = {0}
+    for p in sorted(peaks - 1, key=lambda q: -nov[q]):
+        p = int(p)
+        near8 = phrase + round((p - phrase) / 8) * 8
+        near4 = phrase + round((p - phrase) / 4) * 4
+        cut = near8 if abs(near8 - p) <= 1 else near4 if abs(near4 - p) <= 1 else p
+        if 4 <= cut <= n_bars - 2 and all(abs(cut - c) >= 4 for c in cuts if c):
+            cuts.add(cut)
+    cuts = sorted(cuts) + [n_bars]
+
+    # ── measurements per bar ──
+    b_rms, b_bass, b_treb = per(rms_db, be), per(bass, be), per(treble, be)
+    b_on = per(onset, be)
+    b_voc = per((vocal > 0.3).astype(float), be)
+    ref, ref_bass = np.percentile(b_rms, 90), np.percentile(b_bass, 90)
+    level = np.clip(1 - (ref - b_rms) / 14, 0, 1)
+    basslv = np.clip(1 - (ref_bass - b_bass) / 18, 0, 1)
+    ref_on = max(np.percentile(b_on, 90), 1e-6)
+    energy = (0.55 * np.clip((b_rms + 34) / 26, 0, 1)      # how loud, on an absolute scale
+              + 0.20 * basslv
+              + 0.15 * np.clip(b_on / max(ref_on, 1.2), 0, 1)
+              + 0.10 * np.clip(1 - (np.percentile(b_treb, 90) - b_treb) / 24, 0, 1))
+    # A club beat: low-end hits on all four beats of the bar.
+    low_on = np.maximum(np.diff(np.maximum(bass, bass.max() - 40), prepend=bass[0]), 0)
+    folded = _fold(low_on, fps, beat_len, 8) if steady else np.ones(8)
+    dance = bool(steady and folded.max() > 2.2 * folded.mean() and 100 <= bpm <= 180)
+
+    segs = []
+    for a, b in zip(cuts[:-1], cuts[1:]):
+        q = max(1, (b - a) // 4)
+        lift = lambda x: float(x[b - q:b].mean() - x[a:a + q].mean())  # noqa: E731
+        rise = lift(level) + 0.5 * lift(np.clip(b_on / ref_on, 0, 1.5)) \
+            + 0.3 * lift(np.clip(1 - (b_treb.max() - b_treb) / 24, 0, 1))
+        segs.append({"bars": b - a, "level": float(level[a:b].mean()),
+                     "bass": float(basslv[a:b].mean()), "rise": max(-1.0, min(1.0, rise)),
+                     "vocal": float(b_voc[a:b].mean())})
+    labels = classify_sections(segs, dance)
+
+    end = float(edges_t[-1]) if t1 < edges_t[-1] + bar_len else float(t1)
+    ts = {
+        "version": TRACKSENSE_VERSION, "bpm": bpm, "steady": steady, "dance": dance,
+        "duration": round(dur, 2),
+        "downbeats": [round(float(d), 3) for d in downbeats],
+        "bar_energy": [round(float(e), 3) for e in energy],
+        "trim": [round(float(t0), 3) if t0 > beat_len else 0.0,
+                 round(max(end, float(t1)), 3) if dur - max(end, t1) > beat_len else round(dur, 2)],
+        "vocal_segments": _vocal_segments(vocal, fps, t0, t1),
+        "marks": [{"label": lab, "bar": int(a)} for lab, a in zip(labels, cuts[:-1])
+                  ],
+    }
+    # Neighbours with the same name are one section.
+    ts["marks"] = [m for i, m in enumerate(ts["marks"])
+                   if not i or m["label"] != ts["marks"][i - 1]["label"]]
+    data = _catalog_disk_load()
+    data[key] = {"t": int(time.time()), "ts": ts}
+    _catalog_mark_dirty()
+    return json.loads(json.dumps(ts))
+
+
+def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
+    """The full section list and track totals from an analysis.
+
+    ``marks`` (label, start bar, optional energy) replaces the detected ones:
+    that is how relabelled, split and merged sections are applied.
+    """
+    colors = section_colors()
+    downs = ts["downbeats"]
+    n = len(downs)
+    clean: dict[int, dict] = {}
+    for m in marks if marks is not None else ts["marks"]:
+        label, bar = m.get("label"), int(m.get("bar", -1))
+        if label not in SECTION_COLORS or not 0 <= bar < n:
+            raise ValueError(f"Not a valid section: {label} at bar {bar}")
+        clean[bar] = {"label": label, "bar": bar, "energy": m.get("energy")}
+    rows = [clean[b] for b in sorted(clean)]
+    if not rows:
+        raise ValueError("A track needs at least one section")
+    rows[0]["bar"] = 0
+    trim_a, trim_b = ts["trim"]
+    vocals = ts["vocal_segments"]
+
+    def section(label, start, end, bar, bars, energy):
+        sung = sum(max(0.0, min(end, b) - max(start, a)) for a, b in vocals)
+        return {"label": label, "start_sec": round(start, 3), "end_sec": round(end, 3),
+                "start_bar": bar, "bar_count": bars, "energy_1_to_10": energy,
+                "has_vocals": sung >= 0.3 * max(0.1, end - start), "color": colors[label]}
+
+    out = []
+    if trim_a > 0:
+        out.append(section("Trim", 0.0, downs[0], 0, 0, 1))
+    for i, m in enumerate(rows):
+        stop = rows[i + 1]["bar"] if i + 1 < len(rows) else n
+        part = ts["bar_energy"][m["bar"]:stop] or [0]
+        energy = m["energy"]
+        energy = (max(1, min(10, int(energy))) if energy
+                  else max(1, min(10, round(1 + 9 * sum(part) / len(part)))))
+        end = downs[stop] if stop < n else max(trim_b, downs[-1])
+        start = downs[m["bar"]] if i or trim_a > 0 else 0.0
+        out.append(section(m["label"], start, end, m["bar"], stop - m["bar"], energy))
+    if trim_b < ts["duration"] - 0.05:
+        out.append(section("Trim", trim_b, ts["duration"], n, 0, 1))
+
+    music = [s for s in out if s["label"] != "Trim"]
+    length = sum(s["end_sec"] - s["start_sec"] for s in music) or 1
+    sung = sum(b - a for a, b in vocals)
+    intro = 0
+    for s in music:
+        if s["label"] != "Intro":
+            break
+        intro += s["bar_count"]
+    return {
+        "bpm": ts["bpm"], "steady": ts["steady"], "duration": ts["duration"],
+        "downbeats": downs, "sections": out, "vocal_segments": vocals,
+        "peak_energy": max((s["energy_1_to_10"] for s in music), default=1),
+        "average_energy": round(sum(s["energy_1_to_10"] * (s["end_sec"] - s["start_sec"])
+                                    for s in music) / length),
+        "intro_bars": intro, "vocal_ratio": round(min(1.0, sung / length), 2),
+        "vocal_tag": "Vocal" if sung / length >= 0.12 else "Inst",
+    }
+
+
+# ── cue points from sections ──
+
+CUE_PRESETS = {"automatic": "Automatic", "mix_points": "Mix points",
+               "vocal_sections": "Vocal sections"}
+MAX_CUES = 8
+# (section, which one, bars from its start), most important first.
+_PRESET_RULES = {
+    "mix_points": [("Intro", 1, 0), ("Drop", 1, 0), ("Outro", 1, 0), ("Outro", 1, -16),
+                   ("Outro", 1, -8), ("Breakdown", 1, 0), ("Buildup", 1, 0), ("Groove", 1, 0),
+                   ("Drop", 2, 0)],
+    "vocal_sections": [("Intro", 1, 0), ("Verse", 1, 0), ("Chorus", 1, 0), ("Outro", 1, 0),
+                       ("Pre-Chorus", 1, 0), ("Post-Chorus", 1, 0), ("Bridge", 1, 0),
+                       ("Verse", 2, 0), ("Chorus", 2, 0)],
+}
+_CUE_WEIGHT = {"Drop": 5, "Intro": 4.5, "Chorus": 4.5, "Outro": 4, "Breakdown": 3.5,
+               "Buildup": 3, "Verse": 2.5, "Bridge": 2, "Pre-Chorus": 2, "Groove": 2,
+               "Post-Chorus": 1.5, "Instrumental": 1.5, "Break": 1}
+
+
+def cue_name(label: str, offset: int) -> str:
+    """"Drop", "Buildup + 8", "Outro - 16"."""
+    return label if not offset else f"{label} {'+' if offset > 0 else '-'} {abs(offset)}"
+
+
+def custom_cue_presets() -> dict[str, dict]:
+    saved = load_config().get("cue_presets")
+    return saved if isinstance(saved, dict) else {}
+
+
+def _valid_rules(slots) -> list[dict]:
+    out, used = [], set()
+    for r in slots or []:
+        slot, nth, offset = int(r.get("slot", 0)), int(r.get("nth", 1)), int(r.get("offset", 0))
+        if r.get("section") not in SECTION_COLORS or r["section"] == "Trim":
+            raise ValueError(f"Not a section: {r.get('section')}")
+        if not 1 <= slot <= MAX_CUES or slot in used or nth < 1 or abs(offset) > 128:
+            raise ValueError(f"Not a valid rule for pad {slot}")
+        used.add(slot)
+        out.append({"slot": slot, "section": r["section"], "nth": nth, "offset": offset})
+    return sorted(out, key=lambda r: r["slot"])
+
+
+def save_cue_preset(name: str, slots) -> dict[str, dict]:
+    """Save (or, with slots None, delete) a custom cue preset."""
+    name = re.sub(r"\s+", " ", str(name or "")).strip()[:40]
+    if not name or name.lower() in {*CUE_PRESETS, "custom"} or \
+            name.lower() in {v.lower() for v in CUE_PRESETS.values()}:
+        raise ValueError("Choose another name for the preset.")
+    config = load_config()
+    presets = dict(custom_cue_presets())
+    presets.pop(name, None)
+    if slots is not None:
+        rules = _valid_rules(slots)
+        if not rules:
+            raise ValueError("A preset needs at least one pad.")
+        presets[name] = {"slots": rules}  # newest last: "custom" means this one
+    config["cue_presets"] = presets
+    save_config(config)
+    return presets
+
+
+def resolve_cue_preset(preset: str | None) -> str:
+    """A usable preset name ("custom" = the custom preset saved last)."""
+    preset = preset or "automatic"
+    if preset in CUE_PRESETS:
+        return preset
+    saved = custom_cue_presets()
+    if preset == "custom":
+        if not saved:
+            raise ValueError("There is no custom cue preset yet. Learn one from tracks "
+                             "you have cued yourself (--learn-cues).")
+        return list(saved)[-1]
+    if preset not in saved:
+        raise ValueError(f"Unknown cue preset: {preset}")
+    return preset
+
+
+def generate_magic_cues(track: dict, preset: str = "automatic",
+                        pin_to_slots: bool = True) -> list[dict]:
+    """Up to 8 cues for a track from build_sections().
+
+    Built-in presets fill the pads in track order. A custom preset puts each
+    cue on its own pad, leaving a pad empty when the track lacks that section;
+    with pin_to_slots False the cues move up in track order instead.
+    """
+    preset = resolve_cue_preset(preset)
+    secs = [s for s in track["sections"] if s["label"] != "Trim"]
+    downs = track["downbeats"]
+    nth: dict[str, int] = {}
+    where = {}
+    for s in secs:
+        nth[s["label"]] = nth.get(s["label"], 0) + 1
+        where[s["label"], nth[s["label"]]] = s
+
+    def cue(label, which, offset):
+        s = where.get((label, which))
+        if s is None or not 0 <= s["start_bar"] + offset < len(downs):
+            return None
+        bar = s["start_bar"] + offset
+        return {"slot": 0, "name": cue_name(label, offset), "section": label,
+                "offset": offset, "bar": bar, "sec": downs[bar], "color": s["color"]}
+
+    if preset in CUE_PRESETS:
+        if preset == "automatic":
+            ranked = []
+            for i, s in enumerate(secs):
+                jump = abs(s["energy_1_to_10"] - secs[i - 1]["energy_1_to_10"]) if i else 0
+                ranked.append((-(_CUE_WEIGHT[s["label"]] + 0.4 * jump), i))
+            rules = []
+            for _, i in sorted(ranked):
+                label = secs[i]["label"]
+                rules.append((label, sum(1 for s in secs[:i + 1] if s["label"] == label), 0))
+        else:
+            rules = _PRESET_RULES[preset]
+        cues: list[dict] = []
+        for r in rules:
+            c = cue(*r)
+            if c and len(cues) < MAX_CUES and all(c["bar"] != o["bar"] for o in cues):
+                cues.append(c)
+        pinned = False
+    else:
+        cues = []
+        for r in custom_cue_presets()[preset]["slots"]:
+            c = cue(r["section"], r["nth"], r["offset"])
+            if c:
+                cues.append({**c, "slot": r["slot"]})
+        pinned = pin_to_slots
+    if not pinned:
+        cues.sort(key=lambda c: c["bar"])
+        for i, c in enumerate(cues, 1):
+            c["slot"] = i
+    return sorted(cues, key=lambda c: c["slot"])
+
+
+def _manual_cues(track: dict, wanted: list[dict]) -> list[dict]:
+    """Cues placed by hand in the preview: [{slot, bar}], named after the
+    section they fall in."""
+    out: dict[int, dict] = {}
+    secs = [s for s in track["sections"] if s["label"] != "Trim"]
+    for w in wanted:
+        slot, bar = int(w["slot"]), int(w["bar"])
+        if not 1 <= slot <= MAX_CUES or not 0 <= bar < len(track["downbeats"]):
+            raise ValueError(f"Not a valid cue: pad {slot}, bar {bar}")
+        s = ([x for x in secs if x["start_bar"] <= bar] or secs[:1] or [None])[-1]
+        if s is None:
+            continue
+        offset, name = bar - s["start_bar"], w.get("name")
+        nxt = re.fullmatch(r"(.+) - (\d+)", str(name or ""))
+        if nxt:  # a warning cue keeps its "Outro - 8" name while it still fits
+            for x in secs:
+                if x["label"] == nxt[1] and x["start_bar"] - bar == int(nxt[2]):
+                    s, offset = x, -int(nxt[2])
+                    break
+        out[slot] = {"slot": slot, "name": cue_name(s["label"], offset), "section": s["label"],
+                     "offset": offset, "bar": bar, "sec": track["downbeats"][bar],
+                     "color": s["color"]}
+    return [out[k] for k in sorted(out)]
+
+
+# ── learning a preset from tracks the DJ cued ──
+
+def learn_magic_cue_preset(source: str | Path, preset_name: str = "",
+                           library_dir: str | Path | None = None) -> dict:
+    """Find the pattern in cues the DJ set: for each pad, the section and bar
+    offset it lands on most often. Saved as a custom preset. Only reads files.
+    """
+    files = resolve_cue_targets(source, library_dir or get_library_dir())
+    cued = []
+    for f in files:
+        try:
+            cues = [c for c in read_serato_cues(f) if c["slot"] <= MAX_CUES]
+        except Exception as e:  # noqa: BLE001 — one odd file must not stop the rest
+            print(f"  {C_YELLOW}{f.name}: {e}{C_RESET}")
+            continue
+        if cues:
+            cued.append((f, cues))
+    if not cued:
+        raise ValueError("None of these tracks has Serato hot cues to learn from.")
+    print(f"  Learning from {len(cued)} cued track(s) of {len(files)}")
+    votes: dict[int, dict[tuple, int]] = {}
+    seen: dict[int, int] = {}
+    used = 0
+    progress = _start_progress(len(cued), "Learning your cues")
+    try:
+        for i, (f, cues) in enumerate(cued, 1):
+            progress.file = f.name
+            progress.update(i - 1, f"Reading {f.name[:40]}")
+            try:
+                track = build_sections(analyze_tracksense(f))
+            except ValueError as e:
+                print(f"  {C_YELLOW}{f.name}: {e}{C_RESET}")
+                continue
+            used += 1
+            for c in cues:
+                seen[c["slot"]] = seen.get(c["slot"], 0) + 1
+                for rule in _cue_rules_at(track, c["sec"]):
+                    v = votes.setdefault(c["slot"], {})
+                    v[rule] = v.get(rule, 0) + 1
+            progress.update(i)
+    finally:
+        _end_progress(progress)
+        save_catalog_cache()
+    slots, support = [], []
+    for slot in sorted(votes):
+        # Ties go to the simplest rule: on the section's start, then nearest.
+        rule, n = min(votes[slot].items(), key=lambda kv: (-kv[1], abs(kv[0][2]), kv[0][1]))
+        if used >= 4 and n / seen[slot] < 0.25:
+            print(f"  Pad {slot}: no clear pattern")
+            continue
+        slots.append({"slot": slot, "section": rule[0], "nth": rule[1], "offset": rule[2]})
+        support.append({"slot": slot, "name": cue_name(rule[0], rule[2]), "nth": rule[1],
+                        "tracks": n, "of": seen[slot]})
+        print(f"  Pad {slot}: {cue_name(rule[0], rule[2])}"
+              + (f" (number {rule[1]})" if rule[1] > 1 else "")
+              + f"  {C_DIM}{n} of {seen[slot]} tracks{C_RESET}")
+    if not slots:
+        raise ValueError("No clear pattern found in these cues.")
+    name = preset_name.strip() or f"Learned from {Path(str(source)).stem.replace('%%', ' ')}"[:40]
+    save_cue_preset(name, slots)
+    print(f"\n  {C_GREEN}Saved cue preset “{name}”{C_RESET}")
+    _report("tracksense_preset", name=name, slots=slots, support=support, tracks=used)
+    return {"name": name, "slots": slots, "support": support, "tracks": used}
+
+
+def _cue_rules_at(track: dict, sec: float) -> list[tuple[str, int, int]]:
+    """Ways to describe a position: (section, which one, bars from its start)."""
+    downs = track["downbeats"]
+    bar = min(range(len(downs)), key=lambda i: abs(downs[i] - sec))
+    if abs(downs[bar] - sec) > 0.75 * (downs[1] - downs[0]):
+        return []
+    count: dict[str, int] = {}
+    out = []
+    for s in track["sections"]:
+        if s["label"] == "Trim":
+            continue
+        count[s["label"]] = count.get(s["label"], 0) + 1
+        start, end = s["start_bar"], s["start_bar"] + s["bar_count"]
+        if start <= bar < end:
+            out.append((s["label"], count[s["label"]], bar - start))
+        elif 0 < start - bar <= 32:
+            out.append((s["label"], count[s["label"]], bar - start))
+            break
+    exact = [r for r in out if r[2] == 0]
+    return exact or out
+
+
+# ── the tool ──
+
+def tracksense_payload(filepath: Path, ts: dict, preset: str = "automatic",
+                       pin_to_slots: bool = True, edit: dict | None = None) -> dict:
+    """Everything the preview shows for one track. ``edit`` holds changes made
+    there: {"sections": [{label, bar, energy?}], "cues": [{slot, bar, name?}]}."""
+    edit = edit or {}
+    track = build_sections(ts, edit.get("sections"))
+    cues = (_manual_cues(track, edit["cues"]) if edit.get("cues") is not None
+            else generate_magic_cues(track, preset, pin_to_slots))
+    by_bar = {c["bar"]: c["slot"] for c in cues}
+    for s in track["sections"]:
+        s["cue_slot"] = by_bar.get(s["start_bar"]) if s["label"] != "Trim" else None
+    return {"path": str(filepath), "file": Path(filepath).name, **track, "cues": cues,
+            "comment_preview": energy_comment(track),
+            "serato_crates": [c.replace("%%", " › ") for c in energy_crates_for(track)]}
+
+
+def _bar_text(track: dict) -> str:
+    return "  ".join(f"{s['label']} {s['bar_count']}B" for s in track["sections"]
+                     if s["label"] != "Trim")
+
+
+def _clock(sec: float) -> str:
+    return f"{int(sec) // 60}:{int(sec) % 60:02d}"
+
+
+def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
+               preset: str = "automatic", pin_to_slots: bool = True,
+               write_cues: bool = True, overwrite_cues: bool | None = None,
+               write_comments: bool = True, serato_crates: bool = False,
+               edits: dict | None = None, exclude=None) -> None:
+    """Find song sections, then write Serato cues, an energy comment and
+    (optionally) energy crates. ``targets``: folders, tracks or Serato crates;
+    the whole library when empty. ``edits``: {path: edit}, see
+    tracksense_payload. ``exclude``: paths to leave alone."""
+    import concurrent.futures
+    library_dir = Path(library_dir)
+    preset = resolve_cue_preset(preset)
+    if overwrite_cues is None:
+        overwrite_cues = bool(load_config().get("overwrite_existing_cues", False))
+    if not check_ffmpeg():
+        raise ValueError(f"FFmpeg not found. {ffmpeg_install_hint()}")
+    if targets:
+        files = list({_path_key(str(f)): f for t in targets
+                      for f in resolve_cue_targets(t, library_dir)}.values())
+    else:
+        files = find_audio_files(library_dir)
+    skip = {_path_key(str(p)) for p in exclude or ()}
+    files = [f for f in files if _path_key(str(f)) not in skip]
+    if not files:
+        print("  No audio files found")
+        return
+    _tracksense_libs()
+    print(f"\n  Finding song sections in {len(files)} track(s)"
+          f"  {C_DIM}· cue preset: {CUE_PRESETS.get(preset, preset)}{C_RESET}")
+    if dry_run:
+        print("  DRY RUN — no files will be changed\n")
+
+    done = kept = failed = cued = commented = 0
+    undo_actions: list[dict] = []
+    members: dict[str, list[Path]] = {}
+    plan: list[dict] = []
+    crate_error = ""
+    workers = max(1, min(4, (os.cpu_count() or 2) - 1))
+    pool = concurrent.futures.ThreadPoolExecutor(workers)
+    pending: dict[int, "concurrent.futures.Future"] = {}
+    progress = _start_progress(len(files), "Finding sections")
+    try:
+        for i, f in enumerate(files):
+            # A few tracks are analysed ahead, on other processor cores.
+            for j in range(i, min(len(files), i + workers + 1)):
+                if j not in pending:
+                    pending[j] = pool.submit(analyze_tracksense, files[j])
+            progress.file = f.name
+            progress.update(i, f"Listening to {f.name[:40]}")
+            job = pending.pop(i)
+            while True:  # keeps Cancel responsive during a long track
+                try:
+                    ts = job.result(timeout=0.3)
+                    break
+                except concurrent.futures.TimeoutError:
+                    if job.done():
+                        raise
+                    progress.update(i)
+                except Exception as e:  # noqa: BLE001 — one bad file must not stop the run
+                    ts = None
+                    reason = str(e) or e.__class__.__name__
+                    break
+            if ts is None:
+                failed += 1
+                print(f"  {f.name}\n    {C_YELLOW}skipped: {reason}{C_RESET}")
+                _report("tracksense_track", path=str(f), file=f.name, status="failed",
+                        error=reason)
+                progress.update(i + 1)
+                continue
+            status, error = "preview", ""
+            try:
+                track = tracksense_payload(f, ts, preset, pin_to_slots,
+                                           (edits or {}).get(str(f)))
+                can_cue = f.suffix.lower() in SERATO_CUE_EXTENSIONS
+                own = bool(read_serato_cues(f)) if can_cue else False
+                track["has_cues"], track["can_cue"] = own, can_cue
+                will = write_cues and can_cue and (overwrite_cues or not own)
+                print(f"  {f.name}  {C_DIM}{track['bpm']:g} BPM · E{track['peak_energy']} · "
+                      f"{track['vocal_tag']}{C_RESET}")
+                print(f"    {_bar_text(track)}")
+                if write_cues:
+                    print("    cues: " + (", ".join(
+                        f"{c['slot']} {c['name']} {_clock(c['sec'])}" for c in track["cues"])
+                        if will else "kept — this track has cues of its own" if own
+                        else f"not possible in {f.suffix[1:].upper()} files"))
+                if write_comments:
+                    print(f"    comment: {track['comment_preview']}")
+                if not dry_run:
+                    status = "analyzed"
+                    key = _tracksense_cached(f)[0]
+                    if write_cues and can_cue:
+                        grid = (track["bpm"], track["downbeats"]) if track["steady"] else (None, None)
+                        result, action = write_serato_cues(f, track["cues"], *grid,
+                                                           overwrite=overwrite_cues)
+                        if action:
+                            undo_actions.append(action)
+                            cued += 1
+                            status = "written"
+                        elif result == "kept":
+                            status = "kept"
+                    if write_comments:
+                        action = write_energy_comment(f, track["comment_preview"])
+                        if action:
+                            undo_actions.append(action)
+                            commented += 1
+                            status = "written" if status == "analyzed" else status
+                    if status == "written":
+                        _remember_audio(f, key)  # new tags, same sound
+                kept += bool(write_cues and own and not overwrite_cues)
+                done += 1
+                for c in energy_crates_for(track):
+                    members.setdefault(c, []).append(f)
+            except Exception as e:  # noqa: BLE001 — e.g. the file is open in Serato
+                status, error = "failed", str(e) or e.__class__.__name__
+                track = {"path": str(f), "file": f.name}
+                failed += 1
+                print(f"    {C_RED}not changed: {error}{C_RESET}")
+            _report("tracksense_track", **track, status=status, error=error)
+            if (i + 1) % 25 == 0:
+                save_catalog_cache()  # hours of work: never lose it to a crash
+            progress.update(i + 1)
+        if serato_crates and members:
+            try:
+                plan = export_serato_crates(members, library_dir, dry_run, undo_actions)
+            except (ValueError, OSError) as e:
+                crate_error = str(e)
+                print(f"\n  {C_RED}Serato crates not changed: {e}{C_RESET}")
+            for c in plan:
+                print(f"    {c['crate']}: {c['added']} track(s) "
+                      f"{'to add' if dry_run else 'added'}, {c['total']} in total")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+        _end_progress(progress)
+        save_catalog_cache()
+        if not dry_run:
+            _save_undo("Auto-cue & energy", undo_actions)
+    _report("tracksense_summary", dry_run=dry_run, tracks=done, failed=failed, kept=kept,
+            cued=cued, commented=commented, crates=plan, crate_error=crate_error)
+    if dry_run:
+        print(f"\n  {done} track(s) ready, {kept} keep their own cues, {failed} skipped")
+    else:
+        print(f"\n  {C_GREEN}Cues written to {cued} track(s), comments to {commented}{C_RESET}"
+              f", {kept} kept their own cues, {failed} skipped")
+        if undo_actions:
+            print(f"  {C_DIM}Undo with 'u' in the menu or --undo{C_RESET}")

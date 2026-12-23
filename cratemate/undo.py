@@ -1,0 +1,350 @@
+"""The undo history and the trash."""
+
+import base64
+import json
+import shutil
+import time
+from pathlib import Path
+
+import mediafile
+
+from .core import (
+    CONFIG_DIR, C_BOLD, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, TRASH_DIRNAME, _confirm,
+    _end_progress, _is_within, _report, _safe_rename, _same_name, _start_progress, get_library_dir,
+    load_config, save_config,
+)
+
+
+def _new_trash_session(base: Path) -> Path:
+    """A fresh timestamped trash folder under ``base`` (not created yet)."""
+    root = Path(base) / TRASH_DIRNAME
+    session = root / time.strftime("%Y%m%d-%H%M%S")
+    n = 1
+    while session.exists():
+        n += 1
+        session = root / (time.strftime("%Y%m%d-%H%M%S") + f"-{n}")
+    _remember_trash_root(root)
+    return session
+
+
+def _remember_trash_root(root: Path) -> None:
+    """Record trash locations so 'Empty trash' can find source-folder trash too."""
+    config = load_config()
+    roots = config.get("trash_dirs", [])
+    if str(root) not in roots:
+        roots.append(str(root))
+        config["trash_dirs"] = roots
+        save_config(config)
+
+
+def move_to_trash(f: Path, base: Path, session: Path) -> Path:
+    """Move ``f`` into the trash ``session``, keeping its path relative to
+    ``base``. Returns where it went."""
+    f = Path(f)
+    try:
+        rel = f.resolve().relative_to(Path(base).resolve())
+    except ValueError:
+        rel = Path(f.name)
+    dest = session / rel
+    i = 1
+    while dest.exists():
+        i += 1
+        dest = dest.with_name(f"{dest.stem} ({i}){dest.suffix}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(f), str(dest))
+    return dest
+
+
+def _trash_roots(library_dir: Path) -> list[Path]:
+    roots = [Path(library_dir) / TRASH_DIRNAME]
+    roots += [Path(r) for r in load_config().get("trash_dirs", [])]
+    seen, out = set(), []
+    for r in roots:
+        key = str(r.resolve()) if r.exists() else str(r)
+        if key not in seen and r.name == TRASH_DIRNAME:
+            seen.add(key)
+            out.append(r)
+    return out
+
+
+def _dir_size(path: Path) -> tuple[int, int]:
+    files = [f for f in path.rglob("*") if f.is_file()]
+    return len(files), sum(f.stat().st_size for f in files)
+
+
+def empty_trash(library_dir: Path, dry_run: bool = False) -> None:
+    """Permanently delete everything CrateMate has moved to its trash."""
+    roots = [r for r in _trash_roots(library_dir) if r.is_dir()]
+    if not roots:
+        print(f"  {C_DIM}Trash is empty.{C_RESET}")
+        return
+    total_files = total_bytes = 0
+    for r in roots:
+        n, size = _dir_size(r)
+        total_files += n
+        total_bytes += size
+        print(f"    {r}  {C_DIM}({n} files, {_fmt_size(size)}){C_RESET}")
+    if not total_files:
+        for r in roots:
+            shutil.rmtree(r, ignore_errors=True)
+        print(f"  {C_DIM}Trash is empty.{C_RESET}")
+        return
+    print(f"\n  {total_files} file(s), {_fmt_size(total_bytes)} in the trash.")
+    _report("trash_plan", files=total_files, bytes=total_bytes,
+            roots=[str(r) for r in roots])
+    if dry_run:
+        print(f"  {C_DIM}DRY RUN — nothing deleted{C_RESET}")
+        return
+    print(f"  {C_DIM}Files emptied from the trash can no longer be restored with undo.{C_RESET}")
+    if not _confirm(f"  {C_YELLOW}Type YES to permanently delete them: {C_RESET}"):
+        print(f"  {C_DIM}Cancelled.{C_RESET}")
+        return
+    failed = 0
+    for r in roots:
+        shutil.rmtree(r, onerror=lambda *a: None)
+        if r.exists():
+            failed += 1
+    config = load_config()
+    config["trash_dirs"] = [str(r) for r in roots if r.exists()]
+    save_config(config)
+    _forget_undo_into(roots)
+    if failed:
+        print(f"  {C_YELLOW}Some files couldn't be deleted (in use?). Try again later.{C_RESET}")
+    else:
+        print(f"  {C_GREEN}Freed {_fmt_size(total_bytes)}.{C_RESET}")
+
+
+def _forget_undo_into(roots: list[Path]) -> None:
+    """Drop undo entries that relied on files in an emptied trash. Partially
+    undoing them would be harmful (e.g. deleting converted MP3s whose FLACs
+    are gone), so the whole entry goes."""
+    def in_roots(p: str) -> bool:
+        return any(TRASH_DIRNAME in Path(p).parts and _is_within(p, r) for r in roots)
+    history = _load_history()
+    kept = [e for e in history
+            if not any(a.get("type") == "move" and in_roots(a.get("dest", ""))
+                       for a in e.get("actions", []))]
+    if len(kept) != len(history):
+        _write_history(kept)
+        print(f"  {C_DIM}{len(history) - len(kept)} undo step(s) that needed those "
+              f"files were removed from the undo history.{C_RESET}")
+
+
+def _fmt_size(n: int) -> str:
+    mb = n / (1024 * 1024)
+    return f"{mb / 1024:.2f} GB" if mb >= 1024 else f"{mb:.1f} MB"
+
+
+# ── UNDO LOG ────────────────────────────────────────────────────────────────
+#
+# A history of the last UNDO_HISTORY_MAX operations, newest last. Each entry
+# holds reversible actions, undone newest-first:
+#   move   / rename : {"src", "dest"}  → move dest back to src
+#   copy            : {"src", "dest"}  → delete the copy at dest
+#   tags            : {"path", "tags", ["art"]} → restore earlier tag values
+
+UNDO_FILE = CONFIG_DIR / "undo_log.json"
+UNDO_HISTORY_MAX = 20
+_TAG_FIELDS = ("artist", "title", "album", "albumartist", "year", "genre")
+
+
+def tag_snapshot(mf, fields=_TAG_FIELDS, with_art: bool = False) -> dict:
+    """Capture current tag values of a MediaFile as an undo 'tags' payload."""
+    snap: dict = {"tags": {f: getattr(mf, f, None) for f in fields}}
+    if with_art:
+        art = mf.art
+        snap["art"] = base64.b64encode(art).decode() if art else None
+    return snap
+
+
+def _load_history() -> list[dict]:
+    try:
+        data = json.loads(UNDO_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if isinstance(data, dict) and isinstance(data.get("history"), list):
+        return [e for e in data["history"] if isinstance(e, dict)]
+    if isinstance(data, dict) and "actions" in data:  # pre-1.5 single entry
+        return [data]
+    return []
+
+
+def _write_history(history: list[dict]) -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    if not history:
+        UNDO_FILE.unlink(missing_ok=True)
+        return
+    UNDO_FILE.write_text(json.dumps({"history": history[-UNDO_HISTORY_MAX:]},
+                                    indent=1) + "\n", encoding="utf-8")
+
+
+def _save_undo(operation: str, actions: list[dict]) -> None:
+    """Add an operation to the undo history (ignored if it changed nothing)."""
+    if not actions:
+        return
+    history = _load_history()
+    history.append({
+        "operation": operation,
+        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "actions": actions,
+    })
+    _write_history(history)
+    _after_changes(actions)
+
+
+def _load_undo() -> dict | None:
+    """The most recent undoable operation, or None."""
+    history = _load_history()
+    return history[-1] if history else None
+
+
+def _clear_undo() -> None:
+    """Drop the most recent entry from the undo history."""
+    try:
+        _write_history(_load_history()[:-1])
+    except Exception:
+        pass
+
+
+def _describe_action(a: dict) -> str:
+    t = a.get("type")
+    if t == "move":
+        if TRASH_DIRNAME in Path(a["dest"]).parts:
+            return f"restore {Path(a['src']).name} from trash"
+        return f"{Path(a['dest']).name} → {Path(a['src']).parent}"
+    if t == "rename":
+        return f"{Path(a['dest']).name} → {Path(a['src']).name}"
+    if t == "copy":
+        return f"remove {Path(a['dest']).name}"
+    if t == "tags":
+        return f"restore tags on {Path(a['path']).name}"
+    if t == "auto_cues":
+        what = " and ".join(w for w, on in (("cues", "serato" in a), ("comment", "comments" in a)) if on)
+        return f"restore {what} on {Path(a['path']).name}"
+    if t == "crate":
+        return f"restore crate {Path(a['path']).stem.replace('%%', ' › ')}"
+    return str(t)
+
+
+def _undo_one(a: dict) -> str | None:
+    """Reverse one action. Returns an error message, or None on success."""
+    t = a.get("type")
+    if t == "tags":
+        path = Path(a["path"])
+        if not path.exists():
+            return f"Not found: {path.name}"
+        mf = mediafile.MediaFile(str(path))
+        for field, value in a.get("tags", {}).items():
+            setattr(mf, field, value)
+        if "art" in a:
+            mf.art = base64.b64decode(a["art"]) if a["art"] else None
+        mf.save()
+        return None
+
+    if t == "auto_cues":
+        return _undo_auto_cues(a)
+    if t == "crate":
+        return _undo_crate(a)
+
+    src = Path(a["src"])
+    dest = Path(a["dest"])
+    if not dest.exists():
+        return f"Not found: {dest.name}"
+    if t in ("move", "rename"):
+        if src.exists() and not _same_name(src, dest) and not src.samefile(dest):
+            # Something new now lives at the original path — never overwrite it.
+            return f"Skipped: {src.name} already exists again"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        if t == "rename" and src.parent == dest.parent:
+            _safe_rename(dest, src.name)  # handles case-only renames
+        else:
+            shutil.move(str(dest), str(src))
+        _remove_if_empty(dest.parent)
+        return None
+    if t == "copy":
+        dest.unlink()  # the original source file is untouched
+        _remove_if_empty(dest.parent)
+        return None
+    return f"Unknown action type: {t}"
+
+
+def _remove_if_empty(d: Path) -> None:
+    """Tidy up a folder left empty by an undo (never the library root)."""
+    try:
+        if (d.resolve() != get_library_dir().resolve()
+                and d.is_dir() and not any(d.iterdir())):
+            d.rmdir()
+    except OSError:
+        pass
+
+
+def undo_last_operation() -> None:
+    """Reverse the most recent undoable operation."""
+    history = _load_history()
+    if not history:
+        print(f"  {C_DIM}Nothing to undo.{C_RESET}")
+        return
+    entry = history[-1]
+
+    op = entry.get("operation", "unknown")
+    ts = entry.get("timestamp", "")
+    actions = entry.get("actions", [])
+
+    print(f"\n  Last operation: {C_BOLD}{op}{C_RESET}  {C_DIM}({ts}){C_RESET}")
+    if len(history) > 1:
+        older = ", ".join(f"{e.get('operation')} ({e.get('timestamp', '')})"
+                          for e in reversed(history[-4:-1]))
+        print(f"  {C_DIM}Older undoable operations: {older}"
+              f"{' ...' if len(history) > 4 else ''}{C_RESET}")
+    print(f"  {len(actions)} action(s) to reverse:\n")
+
+    for a in list(reversed(actions))[:10]:
+        print(f"    {C_DIM}{_describe_action(a)}{C_RESET}")
+    if len(actions) > 10:
+        print(f"    {C_DIM}... and {len(actions) - 10} more{C_RESET}")
+    print()
+    _report("undo_plan", operation=op, timestamp=ts, count=len(actions),
+            actions=[_describe_action(a) for a in list(reversed(actions))[:200]])
+
+    if any(a.get("type") == "crate" for a in actions) and serato_running():
+        raise ValueError("Close Serato DJ first: this undo changes Serato's crates.")
+
+    if not _confirm(f"  {C_YELLOW}Type YES to undo: {C_RESET}"):
+        print(f"  {C_DIM}Cancelled.{C_RESET}")
+        return
+
+    undone = 0
+    errors = 0
+    done: list[dict] = []
+    # Newest first: e.g. a fix-tags rename is reverted before its tags are
+    # restored at the original path.
+    progress = _start_progress(len(actions), "Reverting actions")
+    for i, a in enumerate(reversed(actions), 1):
+        progress.update(i - 1)
+        try:
+            err = _undo_one(a)
+        except Exception as e:
+            err = f"Error: {e}"
+        if err:
+            print(f"    {C_RED}{err}{C_RESET}")
+            errors += 1
+        else:
+            undone += 1
+            done.append(a)
+        progress.update(i)
+
+    _end_progress(progress)
+    _clear_undo()
+    _after_changes(done, undo=True)
+    print(f"\n  {C_GREEN}Undone {undone} action(s){C_RESET}" +
+          (f", {C_RED}{errors} error(s){C_RESET}" if errors else ""))
+    remaining = len(history) - 1
+    if remaining:
+        print(f"  {C_DIM}{remaining} earlier operation(s) can still be undone.{C_RESET}")
+
+
+def _link() -> None:
+    """Names from modules that use this one too. The package calls this once
+    every module is loaded."""
+    global _after_changes, _undo_auto_cues, _undo_crate, serato_running
+    from .dj_export import _after_changes, _undo_auto_cues, _undo_crate, serato_running

@@ -8,7 +8,7 @@ Everything below ships together as one release, **v3.0.0**. Work happens in stag
 
 - Preview (`--dry-run`) and undo (`undo_log.json`) for everything that changes a file or a crate.
 - Serato's files change only while Serato DJ is closed, after a ZIP backup. If Serato is open, the change waits in a queue.
-- Core logic stays in `cratemate.py`, the app talks to it through `cratemate_engine.py`, and the screens live in `desktop/`.
+- Core logic lives in `cratemate/`, the app talks to it through `cratemate_engine.py`, and the screens live in `desktop/`.
 - Each stage adds Python tests, engine protocol tests and UI tests. All existing tests keep passing.
 - Installer size is not a limit (owner's decision), so `librosa` and `scipy` are used.
 

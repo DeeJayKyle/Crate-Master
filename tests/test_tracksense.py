@@ -415,7 +415,7 @@ def test_preview_apply_undo(lib, capsys):
     cm.HOOKS.report = lambda kind, data: reports.append((kind, data))
     try:
         before = tree(lib, crate_dir())
-        cm.tracksense(lib, dry_run=True, serato_crates=True)
+        cm.auto_cue(lib, dry_run=True, serato_crates=True)
         assert tree(lib, crate_dir()) == before
         out = capsys.readouterr().out
         assert "Intro 16B  Verse 16B" in out and "[16B Intro]" in out and "to add" in out
@@ -424,7 +424,7 @@ def test_preview_apply_undo(lib, capsys):
         assert {"sections", "vocal_segments", "cues", "peak_energy", "intro_bars",
                 "comment_preview", "serato_crates", "bpm"} <= set(rows[0])
 
-        cm.tracksense(lib, serato_crates=True)
+        cm.auto_cue(lib, serato_crates=True)
     finally:
         cm.HOOKS.report = old
     assert len(cm.read_serato_cues(lib / "DJ - Song.mp3")) == 8
@@ -443,7 +443,7 @@ def test_all_crates_run_and_exclude(lib):
     for n in ("A", "B"):
         (crate_dir() / f"{n}.crate").write_bytes(cm.new_serato_crate(
             [f.relative_to(f.anchor).as_posix() for f in (mp3, flac)]))
-    cm.tracksense(lib, targets=["all-crates"], exclude=[str(flac)])
+    cm.auto_cue(lib, targets=["all-crates"], exclude=[str(flac)])
     assert cm.read_serato_cues(mp3) and not cm.read_serato_cues(flac)
 
 
@@ -480,7 +480,7 @@ def test_section_colours():
 
 def test_cli_flags(lib, monkeypatch, capsys):
     called = {}
-    monkeypatch.setattr(cm, "tracksense", lambda *a, **k: called.update(a=a, k=k))
+    monkeypatch.setattr(cm, "auto_cue", lambda *a, **k: called.update(a=a, k=k))
     monkeypatch.setattr(sys, "argv", ["cratemate", "--tracksense", "all-crates", "--cue-preset",
                                       "mix_points", "--serato-crates", "--dry-run"])
     cm.main()

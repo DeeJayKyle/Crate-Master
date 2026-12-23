@@ -334,7 +334,8 @@ So that the app works right after installing, a release can come with keys alrea
 ## Project structure
 
 ```
-cratemate.py                 # All music logic (single file) — also the CLI
+cratemate/                   # All music logic, one file per area (tags, cues, crates...)
+cratemate.py                 # Starts the command line version
 cratemate_engine.py          # JSON-lines bridge the desktop app talks to
 desktop/                     # Windows desktop app: Tauri 2 (Rust) + React + TypeScript
 tests/                       # Offline test suite (pytest), incl. the engine protocol
@@ -354,7 +355,7 @@ The desktop app is a thin, fast native shell around the same tested core the com
 
 - **Tauri 2 (Rust)** for the window and installer. It uses the WebView2 runtime built into Windows instead of shipping its own browser like Electron, so the app shell itself is only a few MB. Most of the installer is the bundled FFmpeg and the audio engine.
 - **React + TypeScript** (Vite) for the interface.
-- **The Python core** (`cratemate.py`) runs as a hidden background engine (`cratemate-engine.exe`, built with PyInstaller). It talks to the UI with one JSON message per line: progress, results, confirmation requests and cancel. So every feature works exactly as tested, with no rewrite risk.
+- **The Python core** (`cratemate/`) runs as a hidden background engine (`cratemate-engine.exe`, built with PyInstaller). It talks to the UI with one JSON message per line: progress, results, confirmation requests and cancel. So every feature works exactly as tested, with no rewrite risk.
 
 See [desktop/README.md](desktop/README.md) to run it in development.
 
@@ -367,7 +368,7 @@ python packaging/build_windows.py      # → dist\CrateMate.exe and a release zi
 
 Add `--ffmpeg-dir <unzipped LGPL FFmpeg build>` to the `package` step to also produce the `-with-ffmpeg` zip.
 
-Releases are built automatically: pushing a tag like `v2.0.0` (matching `VERSION` in `cratemate.py`) runs the tests, builds the .exe on a Windows runner, bundles a verified LGPL FFmpeg build, runs end-to-end tests of the real .exe (import, duplicates, trash, undo, FLAC→MP3), builds the desktop installer (which is then installed silently and smoke-tested on the runner), and publishes a GitHub release. Creating a release on github.com for that tag does the same. Every branch push runs the same build and uploads the zips as a workflow artifact.
+Releases are built automatically: pushing a tag like `v2.0.0` (matching `VERSION` in `cratemate/core.py`) runs the tests, builds the .exe on a Windows runner, bundles a verified LGPL FFmpeg build, runs end-to-end tests of the real .exe (import, duplicates, trash, undo, FLAC→MP3), builds the desktop installer (which is then installed silently and smoke-tested on the runner), and publishes a GitHub release. Creating a release on github.com for that tag does the same. Every branch push runs the same build and uploads the zips as a workflow artifact.
 
 **Automatic updates:** add the repository secret `TAURI_SIGNING_PRIVATE_KEY` (the private key whose public half is `plugins.updater.pubkey` in `desktop/src-tauri/tauri.conf.json`), plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has one. Each release then also publishes the installer's `.sig` and a `latest.json`, which installed apps read from `releases/latest/download/latest.json`. Without the secret the installers are still built, just without update files. Keep a backup of the private key: if it's lost, installed copies can't verify future updates and users must reinstall by hand. To use your own key, run `npx tauri signer generate -w cratemate-updater.key` in `desktop/`, then replace the pubkey in `tauri.conf.json` with the contents of the `.pub` file.
 

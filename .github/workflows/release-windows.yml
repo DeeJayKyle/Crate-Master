@@ -78,9 +78,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
-          app=$(python -c "import re;print(re.search(r'^VERSION = \"(v[^\"]+)\"', open('cratemate.py',encoding='utf-8').read(), re.M).group(1))")
+          app=$(python -c "import re;print(re.search(r'^VERSION = \"(v[^\"]+)\"', open('cratemate/core.py',encoding='utf-8').read(), re.M).group(1))")
           if [ "$app" != "${GITHUB_REF_NAME}" ]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match VERSION $app in cratemate.py"; exit 1
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match VERSION $app in cratemate/core.py"; exit 1
           fi
 
       - name: Built-in API keys (release builds only, from repository secrets)
@@ -255,9 +255,9 @@ jobs:
       - name: Check versions match
         shell: bash
         run: |
-          app=$(python -c "import re;print(re.search(r'^VERSION = \"v([^\"]+)\"', open('cratemate.py',encoding='utf-8').read(), re.M).group(1))")
+          app=$(python -c "import re;print(re.search(r'^VERSION = \"v([^\"]+)\"', open('cratemate/core.py',encoding='utf-8').read(), re.M).group(1))")
           conf=$(python -c "import json;print(json.load(open('desktop/src-tauri/tauri.conf.json'))['version'])")
-          if [ "$app" != "$conf" ]; then echo "::error::tauri.conf.json $conf != cratemate.py $app"; exit 1; fi
+          if [ "$app" != "$conf" ]; then echo "::error::tauri.conf.json $conf != cratemate/core.py $app"; exit 1; fi
       - name: Built-in API keys (release builds only, from repository secrets)
         # Repository secret GEMINI_API_KEY, if set, is sealed into the app so
         # Google Search (AI) tags and the AI tools work without setup. Users
@@ -432,7 +432,7 @@ jobs:
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          tag=$(python3 -c "import re;print(re.search(r'^VERSION = \"(v[^\"]+)\"', open('cratemate.py',encoding='utf-8').read(), re.M).group(1))")
+          tag=$(python3 -c "import re;print(re.search(r'^VERSION = \"(v[^\"]+)\"', open('cratemate/core.py',encoding='utf-8').read(), re.M).group(1))")
           if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "No release for $tag yet — nothing to attach (push the tag to publish)."
             exit 0

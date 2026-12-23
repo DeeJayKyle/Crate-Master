@@ -1,0 +1,633 @@
+"""The lookup cache and the track database."""
+
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+import mediafile
+
+from .core import (
+    AUDIO_EXTENSIONS, CONFIG_DIR, C_RED, C_RESET, C_YELLOW, TRASH_DIRNAME, _clean_path_input,
+    _end_progress, _is_junk_file, _is_within, _library_filename, _path_key, _report, _safe_rename,
+    _start_progress, fetch_art, get_library_dir, load_config, parse_library_filename, save_config,
+)
+from .undo import _save_undo, tag_snapshot
+
+
+_catalog_cache: dict[str, list] = {}
+
+# Results are also kept on disk between runs, so "Fix tags" / "Fix covers" /
+# re-imports don't repeat lookups for tracks seen before.
+CATALOG_CACHE_TTL = 60 * 86400          # matches: 60 days
+CATALOG_CACHE_EMPTY_TTL = 7 * 86400     # "no match": retry after a week
+CATALOG_CACHE_MAX = 5000                # entries kept (newest win)
+_CATALOG_KEEP_FIELDS = ("trackName", "artistName", "albumArtist", "collectionName", "albumId",
+                        "artistId", "untrusted", "videoId", "official", "peerIds",
+                        "albumType", "primaryGenreName", "releaseDate",
+                        "artworkUrl", "tags", "released", "published")
+_catalog_disk = {"loaded": False, "dirty": False, "data": {}}
+
+
+def _catalog_cache_file() -> Path:
+    return CONFIG_DIR / "catalog_cache.json"
+
+
+def _catalog_disk_load() -> dict:
+    if not _catalog_disk["loaded"]:
+        _catalog_disk["loaded"] = True
+        try:
+            data = json.loads(_catalog_cache_file().read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                _catalog_disk["data"] = data
+        except (OSError, ValueError):
+            pass
+    return _catalog_disk["data"]
+
+
+def _catalog_cache_get(key: str) -> list | None:
+    if key in _catalog_cache:
+        return _catalog_cache[key]
+    entry = _catalog_disk_load().get(key)
+    if not isinstance(entry, dict):
+        return None
+    results = entry.get("r")
+    ttl = CATALOG_CACHE_TTL if results else CATALOG_CACHE_EMPTY_TTL
+    if not isinstance(results, list) or time.time() - entry.get("t", 0) > ttl:
+        return None
+    _catalog_cache[key] = results
+    return results
+
+
+def _catalog_cache_put(key: str, results: list) -> None:
+    trimmed = [{k: r.get(k) for k in _CATALOG_KEEP_FIELDS if r.get(k) not in (None, "")}
+               for r in results if isinstance(r, dict)]
+    _catalog_cache[key] = trimmed
+    data = _catalog_disk_load()
+    data[key] = {"t": int(time.time()), "r": trimmed}
+    _catalog_mark_dirty()
+
+
+def _catalog_mark_dirty() -> None:
+    if not _catalog_disk["dirty"]:
+        _catalog_disk["dirty"] = True
+        import atexit
+        atexit.register(save_catalog_cache)
+
+
+def save_catalog_cache() -> None:
+    """Write the catalog lookup cache to disk (called automatically at exit)."""
+    if not _catalog_disk["dirty"]:
+        return
+    # Song analyses (slow to redo, never out of date) have a limit of their own.
+    # list() first: another thread may still be adding an analysis.
+    items = list(_catalog_disk["data"].items())
+    songs = [kv for kv in items if kv[0].startswith(TRACKSENSE_CACHE_PREFIX)]
+    found = [kv for kv in items if not kv[0].startswith(TRACKSENSE_CACHE_PREFIX)]
+    if len(found) > CATALOG_CACHE_MAX or len(songs) > TRACKSENSE_CACHE_MAX:
+        def age(kv):
+            return kv[1].get("t", 0)
+        songs = sorted(songs, key=age)[-TRACKSENSE_CACHE_MAX:]
+        found = sorted(found, key=age)[-CATALOG_CACHE_MAX:]
+    data = dict(found + songs)
+    _catalog_disk["data"] = data
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = _catalog_cache_file().with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, _catalog_cache_file())
+        _catalog_disk["dirty"] = False
+    except OSError:
+        pass
+TRACKSENSE_CACHE_PREFIX = "tracksense:"
+TRACKSENSE_CACHE_MAX = 100000    # two entries per track
+
+
+# ── TRACK DATABASE ──────────────────────────────────────────────────────────
+#
+# library.db (SQLite) lists every track of the music folders so the app can
+# search, filter and check them at once. It's only an index: the music files
+# stay the source of truth. Ratings, labels and moods live only here.
+
+LIBRARY_DB = CONFIG_DIR / "library.db"
+VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov"}
+_DB_SCHEMA = """
+CREATE TABLE IF NOT EXISTS tracks(
+  path TEXT PRIMARY KEY, pkey TEXT, folder TEXT, name TEXT, kind TEXT, size INT, mtime INT,
+  artist TEXT, title TEXT, mix TEXT, album TEXT, genre TEXT, year INT, bpm REAL, key TEXT,
+  camelot TEXT, comment TEXT, duration REAL, bitrate INT, has_art INT, cues TEXT, color TEXT,
+  energy INT, intro INT, vocal TEXT, added INT, missing INT DEFAULT 0, error TEXT, search TEXT);
+CREATE INDEX IF NOT EXISTS tracks_pkey ON tracks(pkey);
+CREATE TABLE IF NOT EXISTS user(path TEXT PRIMARY KEY, rating INT DEFAULT 0,
+  labels TEXT DEFAULT '[]', mood TEXT DEFAULT '');
+"""
+
+
+def _db():
+    import contextlib
+    import sqlite3
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(LIBRARY_DB), timeout=30)
+    con.row_factory = sqlite3.Row
+    con.executescript(_DB_SCHEMA)
+
+    @contextlib.contextmanager
+    def use():
+        try:
+            with con:
+                yield con
+        finally:
+            con.close()
+    return use()
+
+
+def music_folders() -> list[Path]:
+    """The library folder, then any others the user added."""
+    out = [get_library_dir()]
+    for d in load_config().get("music_dirs") or []:
+        p = Path(d)
+        if not any(_is_within(p, o) for o in out):
+            out.append(p)
+    return out
+
+
+def set_music_folders(paths: list[str]) -> list[Path]:
+    """The music folders besides the library folder."""
+    clean = []
+    for p in paths:
+        p = Path(os.path.expanduser(_clean_path_input(str(p))))
+        if not p.is_absolute():
+            raise ValueError(f"Not a full path: {p}")
+        if str(p) not in clean:
+            clean.append(str(p))
+    config = load_config()
+    old = set(config.get("music_dirs") or [])
+    for p in clean:
+        if p not in old and not Path(p).is_dir():
+            raise ValueError(f"Folder not found: {p}")
+    config["music_dirs"] = clean
+    save_config(config)
+    keep = [str(f) for f in music_folders()]
+    with _db() as con:
+        con.execute(f"DELETE FROM tracks WHERE folder NOT IN ({','.join('?' * len(keep))})", keep)
+    return music_folders()
+
+
+_CAMELOT = {n: f"{i}{m}" for m, names in (
+    ("A", "g#m/abm d#m/ebm a#m/bbm fm cm gm dm am em bm f#m/gbm c#m/dbm"),
+    ("B", "b/cb f#/gb c#/db g#/ab d#/eb a#/bb f c g d a e"))
+    for i, group in enumerate(names.split(), 1) for n in group.split("/")}
+
+
+def camelot_key(key: str | None) -> str:
+    """"8A" from "Am", "A minor", "8a", "1m" (Open Key)... or ""."""
+    k = str(key or "").strip().lower().replace("♯", "#").replace("♭", "b")
+    m = re.fullmatch(r"0?(\d{1,2})\s*([abdm])", k)
+    if m and 1 <= int(m[1]) <= 12:
+        if m[2] in "ab":
+            return f"{int(m[1])}{m[2].upper()}"
+        return f"{(int(m[1]) + 6) % 12 + 1}{'A' if m[2] == 'm' else 'B'}"
+    k = re.sub(r"\s*(minor|min)$", "m", k)
+    k = re.sub(r"\s*(major|maj)$", "", k)
+    return _CAMELOT.get(k, "")
+
+
+def _read_track(path: Path, folder: Path, serato: dict | None = None) -> dict:
+    """One track's row for the database, read from its file."""
+    st = path.stat()
+    f_artist, f_title, mix = parse_library_filename(path)
+    row = {"path": str(path), "pkey": _path_key(str(path)), "folder": str(folder),
+           "name": path.name, "size": st.st_size, "mtime": st.st_mtime_ns,
+           "kind": "video" if path.suffix.lower() in VIDEO_EXTENSIONS else "audio",
+           "artist": f_artist, "title": f_title + (f" ({mix})" if mix else ""), "mix": mix, "album": "", "genre": "",
+           "year": None, "bpm": None, "key": "", "comment": "", "duration": None,
+           "bitrate": None, "has_art": 0, "cues": "[]", "color": "", "error": "",
+           "missing": 0}
+    try:
+        mf = mediafile.MediaFile(str(path))
+        row.update(artist=(mf.artist or f_artist).strip(), title=(mf.title or row["title"]).strip(),
+                   album=mf.album or "", genre=mf.genre or "", year=mf.year or None,
+                   bpm=float(mf.bpm) if mf.bpm else None, key=mf.initial_key or "",
+                   comment=mf.comments or "", duration=mf.length or None,
+                   bitrate=mf.bitrate or None, has_art=int(bool(mf.art)))
+    except Exception as e:  # noqa: BLE001 — listed as unreadable instead
+        row["error"] = str(e)[:200] or e.__class__.__name__
+    if path.suffix.lower() in SERATO_CUE_EXTENSIONS and not row["error"]:
+        try:
+            raw = _RawTags(path).get("Serato Markers2")
+            entries = parse_serato_markers2(raw) if raw else []
+            row["cues"] = json.dumps(serato_cues_from(entries))
+            color = next((d[1:4].hex().upper() for n, d in entries if n == "COLOR"), "")
+            row["color"] = f"#{color}" if color and color != "FFFFFF" else ""
+        except Exception:  # noqa: BLE001 — odd Serato data is not an error of the track
+            pass
+    row.update(_live_fields(path, row, serato))
+    row["search"] = " ".join(str(row[k] or "") for k in (
+        "artist", "title", "album", "genre", "name", "comment")).lower()
+    return row
+
+
+def _live_fields(path: Path, row, serato: dict | None) -> dict:
+    """What can change without the file changing: Serato's BPM and key, and
+    CrateMate's own energy analysis."""
+    out: dict = {}
+    own = (serato or {}).get(_path_key(str(path)), {})
+    if own:
+        try:
+            out["bpm"] = float(own.get("bpm") or 0) or row["bpm"]
+        except ValueError:
+            pass
+        if own.get("initial_key"):
+            out["key"] = own["initial_key"]
+    out["camelot"] = camelot_key(out.get("key", row["key"]))
+    cache = _catalog_disk_load()
+    known = cache.get(f"{TRACKSENSE_CACHE_PREFIX}file:{path}") or {}
+    ts = (cache.get(known.get("key")) or {}).get("ts")
+    m = re.search(r"\[E(\d+)\] \[(Vocal|Inst)\w*\] \[(\d+)B Intro\]", row["comment"] or "")
+    if m:  # as written, with the user's corrections
+        out.update(energy=int(m[1]), vocal=m[2], intro=int(m[3]))
+    elif ts:
+        try:
+            t = build_sections(ts)
+            out.update(energy=t["peak_energy"], vocal=t["vocal_tag"], intro=t["intro_bars"])
+        except (ValueError, KeyError, IndexError):
+            pass
+    else:
+        out.update(energy=None, vocal="", intro=None)
+    if out.get("bpm", row["bpm"]) is None and ts:
+        out["bpm"] = ts["bpm"]
+    return out
+
+
+def _put_tracks(con, rows: list[dict]) -> None:
+    for r in rows:
+        r = {"added": int(time.time()), **r}
+        cols = list(r)
+        con.execute(
+            f"INSERT INTO tracks({','.join(cols)}) VALUES({','.join('?' * len(cols))}) "
+            f"ON CONFLICT(path) DO UPDATE SET "
+            + ",".join(f"{c}=excluded.{c}" for c in cols if c not in ("path", "added")),
+            list(r.values()))
+
+
+def _serato_values() -> dict:
+    """Serato's own fields by full-path key, from every _Serato_ folder."""
+    out = {}
+    for d in find_serato_dirs(get_library_dir()):
+        root = _path_key(_drive_root(d).as_posix().rstrip("/"))
+        out.update({f"{root}/{k}": v for k, v in read_serato_database(d).items()})
+    return out
+
+
+def _music_files(folder: Path) -> list[Path]:
+    wanted = AUDIO_EXTENSIONS | VIDEO_EXTENSIONS
+    return sorted(f for f in folder.rglob("*")
+                  if f.suffix.lower() in wanted and not _is_junk_file(f)
+                  and TRASH_DIRNAME not in f.parts and f.is_file())
+
+
+def scan_library(quiet: bool = False) -> dict:
+    """Bring the track database up to date. Only new and changed files are
+    read; a folder on a drive that isn't connected keeps its tracks."""
+    serato = _serato_values()
+    found: list[tuple[Path, Path]] = []
+    offline = []
+    for folder in music_folders():
+        if folder.is_dir():
+            found += [(f, folder) for f in _music_files(folder)]
+        else:
+            offline.append(str(folder))
+    with _db() as con:
+        have = {r["path"]: r for r in con.execute(
+            "SELECT path,size,mtime,folder,bpm,key,comment,missing,camelot,energy,vocal,intro "
+            "FROM tracks")}
+    paths = {str(f) for f, _ in found}
+    gone = {p: r for p, r in have.items() if p not in paths and r["folder"] not in offline}
+    by_stamp = {(r["size"], r["mtime"]): p for p, r in gone.items()}
+    new = changed = moved = 0
+    batch: list[dict] = []
+    progress = _start_progress(max(1, len(found)), "Scanning library")
+
+    def store():
+        with _db() as con:
+            _put_tracks(con, batch)
+        batch.clear()
+
+    try:
+        for i, (f, folder) in enumerate(found, 1):
+            old = have.get(str(f))
+            try:
+                st = f.stat()
+                if old and (old["size"], old["mtime"]) == (st.st_size, st.st_mtime_ns):
+                    live = _live_fields(f, old, serato)
+                    if old["missing"] or any(old[k] != v for k, v in live.items()):
+                        batch.append({"path": str(f), "missing": 0, **live})
+                else:
+                    was = None if old else by_stamp.pop((st.st_size, st.st_mtime_ns), None)
+                    if was:  # moved outside CrateMate: keep its rating and labels
+                        with _db() as con:
+                            _move_row(con, was, str(f))
+                        gone.pop(was, None)
+                        moved += 1
+                    else:
+                        new += old is None
+                        changed += old is not None
+                    batch.append(_read_track(f, folder, serato))
+            except OSError as e:
+                print(f"    {C_YELLOW}{f.name}: {e}{C_RESET}")
+            if len(batch) >= 200:
+                store()
+            progress.update(i, f"Reading {f.name[:40]}")
+    finally:
+        store()
+        _end_progress(progress)
+    with _db() as con:
+        con.executemany("UPDATE tracks SET missing=1 WHERE path=?", [(p,) for p in gone])
+        total = con.execute("SELECT count(*) FROM tracks WHERE missing=0").fetchone()[0]
+    result = {"total": total, "new": new, "changed": changed, "moved": moved,
+              "missing": len(gone), "offline": offline}
+    if not quiet:
+        print(f"  {total} track(s): {new} new, {changed} changed, {moved} moved, "
+              f"{len(gone)} missing" + (f" · not connected: {', '.join(offline)}" if offline else ""))
+    _report("library_scan", **result)
+    return result
+
+
+def _move_row(con, old: str, new: str) -> None:
+    for table in ("tracks", "user"):
+        con.execute(f"DELETE FROM {table} WHERE path=? AND path<>?", (new, old))
+        con.execute(f"UPDATE {table} SET path=? WHERE path=?", (new, old))
+    con.execute("UPDATE tracks SET pkey=?, name=? WHERE path=?",
+                (_path_key(new), Path(new).name, new))
+
+
+def _library_follow(actions: list[dict], undo: bool) -> None:
+    """Update the database for the files an operation changed."""
+    if not LIBRARY_DB.exists():
+        return
+    touched: dict[str, None] = {}
+    with _db() as con:
+        for kind, a, b in _change_links(actions, undo):
+            if kind == "move":
+                _move_row(con, a, b)
+                touched[b] = None
+            elif kind == "replace":  # the kept copy inherits the rating and labels
+                con.execute("INSERT OR IGNORE INTO user SELECT ?,rating,labels,mood FROM user "
+                            "WHERE path=?", (b, a))
+                touched[a] = touched[b] = None
+            else:
+                touched[a] = None
+        for x in actions:
+            if x.get("type") in ("copy", "move"):
+                touched[x["dest"]] = touched[x["src"]] = None
+            elif x.get("path") and x.get("type") != "crate":
+                touched[x["path"]] = None
+        folders = music_folders()
+        serato = _serato_values()
+        rows = []
+        for p in touched:
+            f = Path(p)
+            home = next((d for d in folders if _is_within(f, d)), None)
+            if home is None or TRASH_DIRNAME in f.parts:
+                continue
+            if f.is_file():
+                rows.append(_read_track(f, home, serato))
+            else:
+                con.execute("DELETE FROM tracks WHERE path=?", (p,))
+        _put_tracks(con, rows)
+
+
+ISSUES = {
+    "missing": ("Files that are gone", "Listed before, but no longer in the folder.", "missing=1"),
+    "unreadable": ("Files that can't be read", "Damaged, or not really music.", "error<>''"),
+    "no_artist": ("No artist", "", "coalesce(artist,'')=''"),
+    "no_genre": ("No genre", "Fix tags or AI genre tagging can fill these in.",
+                 "coalesce(genre,'') IN ('','Unsorted')"),
+    "no_year": ("No year", "Fix tags can fill these in.", "year IS NULL"),
+    "no_art": ("No cover art", "Find missing covers can fill these in.", "has_art=0"),
+    "low_bitrate": ("Low quality", "Lossy files under 256 kbps.",
+                    "bitrate>0 AND bitrate<250000 AND kind='audio' AND "
+                    "lower(substr(name,-4)) IN ('.mp3','.m4a','.ogg','opus')"),
+    "no_bpm": ("No BPM", "Analyse them in Serato, or run Auto-Cue.", "bpm IS NULL"),
+    "no_key": ("No key", "Analyse them in Serato.", "coalesce(camelot,'')=''"),
+    "no_cues": ("No hot cues", "Auto-Cue can set them.",
+                "cues='[]' AND lower(substr(name,-4)) IN ('.mp3','flac')"),
+}
+_SORTS = {"artist", "title", "album", "genre", "year", "bpm", "camelot", "energy", "rating",
+          "added", "duration", "bitrate", "name", "mood"}
+
+
+def _track_where(f: dict) -> tuple[str, list]:
+    """SQL for the browser's filters: q, issue, genre, folder, kind, label,
+    mood, camelot, vocal, and min/max of year, bpm, energy, rating, intro."""
+    where, args = [], []
+    issue = f.get("issue")
+    if issue:
+        if issue not in ISSUES:
+            raise ValueError(f"Unknown filter: {issue}")
+        where.append(f"({ISSUES[issue][2]})")
+    if issue != "missing":
+        where.append("missing=0")
+    for word in str(f.get("q") or "").lower().split():
+        where.append("search LIKE ? ESCAPE '\\'")
+        args.append("%" + re.sub(r"([%_\\])", r"\\\1", word) + "%")
+    for col in ("genre", "folder", "kind", "mood", "camelot", "vocal"):
+        v = f.get(col)
+        if v:
+            v = v if isinstance(v, list) else [v]
+            where.append(f"coalesce({col},'') COLLATE NOCASE IN ({','.join('?' * len(v))})")
+            args += [str(x) for x in v]
+    if f.get("label"):
+        where.append("EXISTS(SELECT 1 FROM json_each(labels) WHERE value=? COLLATE NOCASE)")
+        args.append(str(f["label"]))
+    for col in ("year", "bpm", "energy", "rating", "intro", "added"):
+        for end, op in (("min", ">="), ("max", "<=")):
+            v = f.get(f"{col}_{end}")
+            if v not in (None, ""):
+                where.append(f"{col}{op}?")
+                args.append(float(v))
+    return " AND ".join(where), args
+
+
+_TRACK_SELECT = ("SELECT t.*, coalesce(u.rating,0) rating, coalesce(u.labels,'[]') labels, "
+                 "coalesce(u.mood,'') mood FROM tracks t LEFT JOIN user u USING(path)")
+
+
+def _track_dict(r) -> dict:
+    d = {k: r[k] for k in r.keys() if k not in ("search", "pkey", "mtime")}
+    d["cues"], d["labels"] = json.loads(d["cues"] or "[]"), json.loads(d["labels"] or "[]")
+    return d
+
+
+def library_query(filters: dict | None = None, sort: str = "artist", desc: bool = False,
+                  offset: int = 0, limit: int = 100) -> dict:
+    """A page of tracks: {"total", "tracks"}."""
+    where, args = _track_where(filters or {})
+    if sort not in _SORTS:
+        raise ValueError(f"Can't sort by {sort}")
+    way = "DESC" if desc else "ASC"
+    order = (f"CAST({sort} AS INT) {way}, {sort} {way}" if sort == "camelot"
+             else f"({sort} IS NULL OR {sort}=''), {sort} COLLATE NOCASE {way}")
+    base = f"FROM ({_TRACK_SELECT}) WHERE {where}"
+    with _db() as con:
+        total = con.execute(f"SELECT count(*) {base}", args).fetchone()[0]
+        rows = con.execute(f"SELECT * {base} ORDER BY {order}, artist COLLATE NOCASE, "
+                           f"title COLLATE NOCASE LIMIT ? OFFSET ?",
+                           [*args, min(int(limit), 100000), int(offset)]).fetchall()
+    return {"total": total, "tracks": [_track_dict(r) for r in rows]}
+
+
+def library_facets() -> dict:
+    """Everything the filters can offer, with counts."""
+    out: dict = {}
+    with _db() as con:
+        for col in ("genre", "mood", "camelot", "folder", "kind"):
+            out[col] = [[r[0], r[1]] for r in con.execute(
+                f"SELECT {col}, count(*) n FROM ({_TRACK_SELECT}) WHERE missing=0 AND "
+                f"coalesce({col},'')<>'' GROUP BY {col} ORDER BY n DESC")]
+        out["label"] = [[r[0], r[1]] for r in con.execute(
+            f"SELECT value, count(*) n FROM ({_TRACK_SELECT}), json_each(labels) "
+            f"WHERE missing=0 GROUP BY value ORDER BY n DESC")]
+        out["total"] = con.execute("SELECT count(*) FROM tracks WHERE missing=0").fetchone()[0]
+    out["scanned"] = LIBRARY_DB.exists() and out["total"] > 0
+    out["folders"] = [{"path": str(f), "online": f.is_dir()} for f in music_folders()]
+    return out
+
+
+def library_health(library_dir: str | Path | None = None) -> dict:
+    with _db() as con:
+        total = con.execute("SELECT count(*) FROM tracks WHERE missing=0").fetchone()[0]
+        issues = [{"id": k, "title": t, "help": h, "count": con.execute(
+            f"SELECT count(*) FROM tracks WHERE {c}"
+            + ("" if k == "missing" else " AND missing=0")).fetchone()[0]}
+            for k, (t, h, c) in ISSUES.items()]
+    broken = []
+    for c in list_serato_crates(library_dir or get_library_dir()):
+        n = sum(not t["exists"] for t in _crate_paths(Path(c["file"])))
+        if n:
+            broken.append({"name": c["name"], "file": c["file"], "missing": n})
+    good = sum(i["count"] for i in issues if i["id"] in (
+        "missing", "unreadable", "no_artist", "no_genre", "no_year", "no_art", "low_bitrate"))
+    score = max(0, round(100 * (1 - good / (total * 4)))) if total else 0
+    return {"total": total, "score": min(100, score), "issues": issues, "crates": broken,
+            "folders": [{"path": str(f), "online": f.is_dir()} for f in music_folders()]}
+
+
+def set_track_info(paths: list[str], rating: int | None = None, add_labels=(),
+                   remove_labels=(), mood: str | None = None) -> None:
+    """Ratings (0–5 stars), labels and mood, kept in CrateMate's database."""
+    if rating is not None and not 0 <= int(rating) <= 5:
+        raise ValueError("A rating is 0 to 5 stars.")
+
+    def clean(names):
+        return [x for x in (re.sub(r"\s+", " ", str(n)).strip()[:40] for n in names) if x]
+    add, drop = clean(add_labels), {x.lower() for x in clean(remove_labels)}
+    with _db() as con:
+        for p in paths:
+            con.execute("INSERT OR IGNORE INTO user(path) VALUES(?)", (p,))
+            if rating is not None:
+                con.execute("UPDATE user SET rating=? WHERE path=?", (int(rating), p))
+            if mood is not None:
+                con.execute("UPDATE user SET mood=? WHERE path=?", (mood, p))
+            if add or drop:
+                have = json.loads(con.execute("SELECT labels FROM user WHERE path=?",
+                                              (p,)).fetchone()[0])
+                have = [x for x in have if x.lower() not in drop]
+                for x in add:
+                    if x.lower() not in {h.lower() for h in have}:
+                        have.append(x)
+                con.execute("UPDATE user SET labels=? WHERE path=?", (json.dumps(have), p))
+
+
+_EDIT_FIELDS = {"artist": "artist", "title": "title", "album": "album", "genre": "genre",
+                "year": "year", "bpm": "bpm", "key": "initial_key", "comment": "comments"}
+
+
+def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = False,
+              operation: str = "Edit tags") -> int:
+    """Write chosen tag values: {path: {field: value}}. With ``rename`` the
+    file name follows artist and title (its mix is kept). An "art" value is
+    the address of a cover."""
+    undo: list[dict] = []
+    done = 0
+    progress = _start_progress(len(changes), operation)
+    try:
+        for i, (p, values) in enumerate(changes.items(), 1):
+            path = Path(p)
+            progress.update(i - 1, f"Writing {path.name[:40]}")
+            try:
+                bad = set(values) - set(_EDIT_FIELDS) - {"art"}
+                if bad:
+                    raise ValueError(f"can't edit {', '.join(sorted(bad))}")
+                if path.suffix.lower() not in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS:
+                    raise ValueError("not a music file")
+                mf = mediafile.MediaFile(str(path))
+                artist, base, mix = parse_library_filename(path)
+                new = {}
+                for f, v in values.items():
+                    if f == "art":
+                        continue
+                    v = str(v if v is not None else "").strip()
+                    if f in ("year", "bpm"):
+                        try:
+                            v = (int(v) if f == "year" else float(v)) if v else None
+                        except ValueError:
+                            raise ValueError(f"{f} must be a number") from None
+                    if f == "title" and rename and mix:
+                        v = f"{v} ({mix})"
+                    new[_EDIT_FIELDS[f]] = v if v != "" else None
+                new = {f: v for f, v in new.items() if (getattr(mf, f, None) or None) != v}
+                art = fetch_art(values["art"]) if values.get("art") and not dry_run else None
+                name = ""
+                if rename and ({"artist", "title"} & set(values)):
+                    a = str(values.get("artist") or artist)
+                    t = str(values.get("title") or base)
+                    if a:
+                        name = _library_filename(a, t, mix, path.suffix, path.parent)
+                if not new and not art and (not name or name == path.name):
+                    continue
+                _report("tag_change", file=path.name, path=p, dry_run=dry_run, changes=[
+                    {"field": f, "old": _field_text(getattr(mf, f, None)),
+                     "new": _field_text(v), "source": ""} for f, v in new.items()])
+                done += 1
+                if dry_run:
+                    continue
+                if new or art:
+                    snap = tag_snapshot(mf, fields=tuple(new), with_art=bool(art))
+                    for f, v in new.items():
+                        setattr(mf, f, v)
+                    if art:
+                        mf.art = art
+                    mf.save()
+                    undo.append({"type": "tags", "path": p, **snap})
+                if name and name != path.name:
+                    dest = _safe_rename(path, name)
+                    if dest is None:
+                        print(f"    {C_YELLOW}{name} already exists; not renamed{C_RESET}")
+                    else:
+                        undo.append({"type": "rename", "src": p, "dest": str(dest)})
+            except Exception as e:  # noqa: BLE001 — one bad file must not stop the rest
+                print(f"    {C_RED}{path.name}: {e}{C_RESET}")
+                _report("edit_error", file=path.name, error=str(e))
+            progress.update(i)
+    finally:
+        _end_progress(progress)
+        _save_undo(operation, undo)
+    print(f"  {'Would change' if dry_run else 'Changed'} {done} file(s)")
+    return done
+
+
+def _link() -> None:
+    """Names from modules that use this one too. The package calls this once
+    every module is loaded."""
+    global SERATO_CUE_EXTENSIONS, _RawTags, _change_links, _crate_paths, _drive_root, \
+        _field_text, build_sections, find_serato_dirs, list_serato_crates, parse_serato_markers2, \
+        read_serato_database, serato_cues_from
+    from .dj_export import (
+        SERATO_CUE_EXTENSIONS, _RawTags, _change_links, _drive_root, _field_text,
+        find_serato_dirs, list_serato_crates, parse_serato_markers2, read_serato_database,
+        serato_cues_from,
+    )
+    from .crates import _crate_paths
+    from .tracksense import build_sections

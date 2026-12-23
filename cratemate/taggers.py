@@ -1,0 +1,1618 @@
+"""Tag sources: online lookups, Gemini, genres and mood."""
+
+import base64
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import mediafile
+import requests
+
+from .core import (
+    CONFIG_DIR, C_BOLD, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, GEMINI_API_KEY,
+    GEMINI_BATCH_SIZE, GEMINI_MODEL, _DEDUP_FEAT, _DEDUP_MIX, _DEDUP_NORM, _SUBPROCESS_FLAGS,
+    _end_progress, _report, _start_progress, _tool_path, ffmpeg_install_hint, find_audio_files,
+    load_config, parse_library_filename, save_config,
+)
+from .names import safe_component
+from .undo import _save_undo, tag_snapshot
+from .db import (
+    TRACKSENSE_CACHE_PREFIX, _catalog_cache, _catalog_cache_get, _catalog_cache_put,
+    _catalog_disk_load, library_query, set_track_info,
+)
+
+# ── TAG SOURCES (YOUTUBE MUSIC, YOUTUBE, GOOGLE SEARCH) ───────────────────
+#
+# Genre, year, artist and title come from three sources: YouTube Music
+# (album tracks), YouTube (videos and their tags) and Google Search (AI) —
+# Gemini answering from a live Google search. All are asked at once; the
+# first to answer tags the file. BPM, key and the rest are left to DJ
+# software (Serato, Rekordbox). Every source's results are normalised into
+# one record shape so the same matcher scores them all.
+
+# Genres the app files tracks under (YouTube tags and Gemini map onto these).
+ELECTRONIC_GENRES = [
+    "House", "Deep House", "Tech House", "Progressive House", "Afro House",
+    "Techno", "Hard Techno", "Minimal Techno", "Acid Techno",
+    "Drum & Bass", "Liquid DnB", "Jump Up", "Neurofunk",
+    "Trance", "Progressive Trance", "Psytrance", "Uplifting Trance",
+    "Breaks", "Breakbeat", "UK Garage", "Speed Garage",
+    "Dubstep", "Riddim", "Future Bass",
+    "Electro", "Electronica", "Downtempo", "Ambient",
+    "Disco", "Nu-Disco", "Italo Disco",
+    "Hardcore", "Hardstyle",
+    "Other",
+]
+_GENRE_LOOKUP = {g.lower(): g for g in ELECTRONIC_GENRES}
+
+# The genres tracks are filed under by default (editable in Settings → Genres):
+# the electronic genres plus genres DJs often play alongside them.
+DEFAULT_GENRES = [g for g in ELECTRONIC_GENRES if g != "Other"] + [
+    "Afrobeats", "Amapiano", "Gqom", "Bongo Flava", "Hip Hop", "R&B",
+    "Dancehall", "Reggae", "Reggaeton",
+]
+_catalog_state = {"ytmusic_disabled": False, "google_disabled": False,
+                  "google_structured": True, "ytmusic_client": None}
+
+
+def _ytmusic_client():
+    """A ytmusicapi client, or None when the library isn't available."""
+    if _catalog_state["ytmusic_disabled"]:
+        return None
+    if _catalog_state["ytmusic_client"] is None:
+        try:
+            from ytmusicapi import YTMusic
+            _catalog_state["ytmusic_client"] = YTMusic(language="en")
+        except Exception as e:
+            _catalog_state["ytmusic_disabled"] = True
+            print(f"    YouTube Music unavailable ({e}) — skipping it")
+            return None
+    return _catalog_state["ytmusic_client"]
+
+
+_YT_OFFICIAL = ("MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_ATV")
+
+
+def _yt_art(thumbnails) -> str:
+    if not thumbnails:
+        return ""
+    url = max(thumbnails, key=lambda t: t.get("width") or 0).get("url") or ""
+    # Google image URLs take their size in the suffix: ask for 1000×1000.
+    return re.sub(r"=w\d+-h\d+(-[a-z0-9-]+)?$", "=w1000-h1000-l90-rj", url)
+
+
+def _ytmusic_query(artist_q: str, title_q: str) -> list:
+    cache_key = f"ytmusic:{artist_q} {title_q}".strip().lower()
+    cached = _catalog_cache_get(cache_key)
+    if cached is not None:
+        return cached
+    yt = _ytmusic_client()
+    if yt is None:
+        return []
+    query = f"{artist_q} {title_q}".strip()
+    try:
+        items = yt.search(query, filter="songs", limit=10)
+    except (requests.ConnectionError, requests.Timeout):
+        _catalog_state["ytmusic_disabled"] = True
+        print("    YouTube Music can't be reached — skipping it for the rest of this run")
+        return []
+    except Exception as e:
+        print(f"    YouTube Music search failed: {str(e)[:120]}")
+        return []  # don't cache failures
+    results = []
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        album = it.get("album")
+        album = album if isinstance(album, dict) else {}
+        results.append({
+            "trackName": it.get("title") or "",
+            "artistName": ", ".join(a.get("name", "") for a in it.get("artists") or []
+                                    if isinstance(a, dict) and a.get("name")),
+            "collectionName": album.get("name") or "",
+            "albumId": album.get("id"),
+            "releaseDate": str(it.get("year") or ""),
+            "artworkUrl": _yt_art(it.get("thumbnails")),
+        })
+    _catalog_cache_put(cache_key, results)
+    return _catalog_cache[cache_key]
+
+
+def _ytmusic_album_year(album_id) -> str:
+    if not album_id:
+        return ""
+    cache_key = f"ytmusic:album:{album_id}"
+    cached = _catalog_cache_get(cache_key)
+    if cached is not None:
+        return (cached[0].get("releaseDate") or "") if cached else ""
+    yt = _ytmusic_client()
+    if yt is None:
+        return ""
+    try:
+        year = str(yt.get_album(album_id).get("year") or "")
+    except Exception:
+        return ""
+    _catalog_cache_put(cache_key, [{"releaseDate": year}])
+    return year
+
+
+_COMPILATION_WORDS = ("dj mix", "(mixed)", "top 100", "open air", "ibiza spring",
+                      "ibiza summer", "edc ", "festival", " various", "compilation",
+                      "residents b4b", "house hotties")
+
+
+def _is_compilation_record(r: dict) -> bool:
+    album = (r.get("collectionName") or "").lower()
+    return (r.get("albumType") == "compile"
+            or any(kw in album for kw in _COMPILATION_WORDS))
+
+
+def _catalog_lookup(source: str, query, artist: str, title: str,
+                    details=None) -> dict | None:
+    """Find the best match for artist/title in one catalog.
+
+    `query(artist, title)` returns normalised records; `details(record)`
+    optionally fills in fields the search results lack (year, genre).
+
+    Returns a dict with keys: source, art_url, genre, album_name, album_artist,
+    year, canonical_artist, canonical_title, confidence (0–1), is_compilation.
+    Returns None if no result meets the minimum confidence threshold.
+
+    Retry strategy handles common filename patterns that confuse the query:
+    - Trailing disambiguation suffixes like "(NZ)", "(UK)" stripped from artist.
+    - Three-part filenames ("Artist - Album - Title") where parse_library_filename
+      produces "Album - Title" as the title: we retry with just the last segment
+      after the final " - ".
+    """
+    import difflib
+
+    def _clean(s: str) -> str:
+        s = _DEDUP_MIX.sub("", s)
+        s = _DEDUP_FEAT.sub("", s)
+        s = re.sub(r"\s*[\(\[][^\)\]]+[\)\]]\s*", " ", s)  # strip all parenthetical content
+        return re.sub(r"\s+", " ", s).strip().lower()
+
+    def _best_match(results: list, title_q: str, artist_q: str = ""):
+        # Standalone singles/EPs before compilations, so that when title
+        # scores are equal the original release wins over a festival set or mix.
+        # Among equal scores, also prefer the earliest release (the original).
+        results = sorted(results, key=lambda r: (_is_compilation_record(r),
+                                                 (r.get("releaseDate") or "9999")[:10]))
+        parsed_clean = _clean(title_q)
+        artist_lower = artist_q.lower()
+        best, best_score = None, 0.0
+        for r in results:
+            title_score = difflib.SequenceMatcher(
+                None, parsed_clean, _clean(r.get("trackName", ""))
+            ).ratio()
+
+            # Guard against same-title tracks by a different artist.
+            # Check if our artist appears inside the catalog artist or vice-versa
+            # (handles "Entasia" matching "Entasia & SHUFFA" correctly).
+            if artist_lower:
+                cat_artist = (r.get("artistName") or "").lower()
+                contains = artist_lower in cat_artist or cat_artist in artist_lower
+                artist_sim = difflib.SequenceMatcher(None, artist_lower, cat_artist).ratio()
+                if contains or artist_sim >= 0.8:
+                    pass  # same artist (or a spelling variant like Tiesto/Tiësto)
+                elif artist_sim < 0.5:
+                    # Almost certainly a different artist (e.g. "Leod" vs
+                    # "John Lead"): never good enough to tag with.
+                    title_score *= 0.4
+                else:
+                    # Unsure about the artist: the title must be near-perfect
+                    # ("Leod - Vortex" is not "Leon Seidel - Veiled Vortex").
+                    title_score *= artist_sim
+
+            if title_score > best_score:
+                best_score = title_score
+                best = r
+        return best, best_score
+
+    def _build_result(best: dict, score: float) -> dict:
+        rec = dict(best)
+        if details:
+            extra = details(best) or {}
+            for k, v in extra.items():
+                if v and not rec.get(k):
+                    rec[k] = v
+            if extra.get("albumType"):
+                rec["albumType"] = extra["albumType"]
+        compilation = _is_compilation_record(rec)
+        # Don't use a compilation/festival/mix-set as the track's album name —
+        # art, genre, year, and canonical artist from those results are still fine.
+        year = (rec.get("releaseDate") or "")[:4]
+        return {
+            "source": source,
+            "art_url": rec.get("artworkUrl") or None,
+            "genre": rec.get("primaryGenreName", ""),
+            "album_name": "" if compilation else rec.get("collectionName", ""),
+            "album_artist": rec.get("albumArtist") or rec.get("artistName", ""),
+            "year": year if year.isdigit() and year != "0000" else "",
+            # Names from someone else's upload are never used as corrections.
+            "canonical_artist": "" if best.get("untrusted") else best.get("artistName", ""),
+            "canonical_title": "" if best.get("untrusted") else best.get("trackName", ""),
+            "confidence": score,
+            "is_compilation": compilation,
+        }
+
+    # Strip trailing disambiguation suffixes like "(NZ)", "(UK)" from artist
+    artist_search = re.sub(r"\s*\([^)]+\)\s*$", "", artist).strip() if artist else ""
+
+    # ── Attempt 1: full artist + full title ──────────────────────────────────
+    best, score = _best_match(query(artist_search, title), title, artist_search)
+    if score >= 0.6:
+        return _build_result(best, score)
+
+    # ── Attempt 2: three-part filename fallback ──────────────────────────────
+    # If title contains " - " it may be "Album - RealTitle" from a filename like
+    # "Artist - Album - Title". Retry using only the segment after the last " - ".
+    if " - " in title:
+        title_last = title.rsplit(" - ", 1)[-1].strip()
+        best2, score2 = _best_match(query(artist_search, title_last), title_last, artist_search)
+        if score2 >= 0.6:
+            return _build_result(best2, score2)
+
+    return None
+
+
+def ytmusic_search(artist: str, title: str) -> dict | None:
+    """Look a track up on YouTube Music (no API key needed). See _catalog_lookup."""
+    return _catalog_lookup(
+        "YouTube Music", _ytmusic_query, artist, title,
+        details=lambda r: {} if r.get("releaseDate")
+        else {"releaseDate": _ytmusic_album_year(r.get("albumId"))})
+
+
+def _yt_norm(s: str) -> str:
+    """A title reduced to letters and digits, for spotting the same track."""
+    s = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", " ", s.lower())
+    return re.sub(r"[^\w]+", "", s)
+
+
+# Words YouTube adds to video titles that are not part of the track title.
+_YT_TITLE_JUNK = re.compile(
+    r"\s*[\(\[][^\)\]]*\b(?:official|video|audio|lyrics?|visuali[sz]er|hd|hq|4k|"
+    r"premiere|out now|free download|full)\b[^\)\]]*[\)\]]", re.IGNORECASE)
+
+
+def _youtube_query(artist_q: str, title_q: str) -> list:
+    """YouTube videos for a track: official music videos and art tracks, and
+    uploads titled "Artist - Title" (their tags carry genre words)."""
+    cache_key = f"youtube:{artist_q} {title_q}".strip().lower()
+    cached = _catalog_cache_get(cache_key)
+    if cached is not None:
+        return cached
+    yt = _ytmusic_client()
+    if yt is None:
+        return []
+    try:
+        items = yt.search(f"{artist_q} {title_q}".strip(), filter="videos", limit=10)
+    except (requests.ConnectionError, requests.Timeout):
+        _catalog_state["ytmusic_disabled"] = True
+        print("    YouTube can't be reached — skipping it for the rest of this run")
+        return []
+    except Exception as e:
+        print(f"    YouTube search failed: {str(e)[:120]}")
+        return []  # don't cache failures
+    results = []
+    for it in items or []:
+        if not isinstance(it, dict) or not it.get("videoId"):
+            continue
+        vtype = it.get("videoType")
+        official = vtype in _YT_OFFICIAL
+        name = _YT_TITLE_JUNK.sub("", it.get("title") or "").strip()
+        channel = ", ".join(a.get("name", "") for a in it.get("artists") or []
+                            if isinstance(a, dict) and a.get("name"))
+        if " - " in name:
+            artist_name, track = (p.strip() for p in name.split(" - ", 1))
+        elif official:
+            artist_name, track = channel, name
+        else:
+            continue  # an upload that doesn't say which track it is
+        results.append({
+            "trackName": track,
+            "artistName": artist_name,
+            "videoId": it["videoId"],
+            "official": official,
+            # Uploads are named by whoever uploaded them: never trusted for
+            # artist/title corrections, only for their genre words.
+            "untrusted": not official,
+            # Art tracks show the release cover; music videos show a frame.
+            "artworkUrl": (_yt_art(it.get("thumbnails"))
+                           if vtype == "MUSIC_VIDEO_TYPE_ATV" else ""),
+        })
+    # Other videos of the same track, whose tags are read when the best
+    # match's own tags name no genre.
+    for r in results:
+        key = _yt_norm(r["trackName"])
+        r["peerIds"] = [o["videoId"] for o in results
+                        if o is not r and _yt_norm(o["trackName"]) == key][:3]
+    _catalog_cache_put(cache_key, results)
+    return _catalog_cache[cache_key]
+
+
+def _youtube_video(video_id) -> dict:
+    """Tags and dates of one YouTube video (cached)."""
+    if not video_id:
+        return {}
+    cache_key = f"youtube:video:{video_id}"
+    cached = _catalog_cache_get(cache_key)
+    if cached is not None:
+        return cached[0] if cached else {}
+    yt = _ytmusic_client()
+    if yt is None:
+        return {}
+    try:
+        song = yt.get_song(video_id) or {}
+    except Exception:
+        return {}
+    vd = song.get("videoDetails") or {}
+    mf = (song.get("microformat") or {}).get("microformatDataRenderer") or {}
+    desc = vd.get("shortDescription") or mf.get("description") or ""
+    released = re.search(r"Released on:\s*(\d{4})", desc)
+    info = {
+        "tags": [str(t) for t in (list(mf.get("tags") or []) + list(vd.get("keywords") or []))][:40],
+        "released": released.group(1) if released else "",
+        "published": (mf.get("publishDate") or mf.get("uploadDate") or "")[:4],
+    }
+    _catalog_cache_put(cache_key, [info])
+    return _catalog_cache[cache_key][0]
+
+
+# Other spellings of genres seen in YouTube tags.
+_GENRE_ALIASES = {
+    "dnb": "Drum & Bass", "d&b": "Drum & Bass", "d n b": "Drum & Bass",
+    "drum and bass": "Drum & Bass", "drum n bass": "Drum & Bass",
+    "drum'n'bass": "Drum & Bass", "drumandbass": "Drum & Bass",
+    "liquid drum and bass": "Liquid DnB", "liquid dnb": "Liquid DnB",
+    "liquid funk": "Liquid DnB", "jump-up": "Jump Up", "jumpup": "Jump Up",
+    "techhouse": "Tech House", "deephouse": "Deep House",
+    "afrohouse": "Afro House", "progressive": "Progressive House",
+    "ukg": "UK Garage", "uk garage": "UK Garage", "2 step": "UK Garage",
+    "psy trance": "Psytrance", "psy": "Psytrance", "goa": "Psytrance",
+    "nu disco": "Nu-Disco", "nudisco": "Nu-Disco", "italo": "Italo Disco",
+    "hard style": "Hardstyle", "breakbeats": "Breakbeat", "brostep": "Dubstep",
+    "acid": "Acid Techno", "minimal techno": "Minimal Techno",
+    "chillout": "Downtempo", "chill out": "Downtempo",
+    # Beyond electronic music: genres DJs file under too.
+    "afrobeats": "Afrobeats", "afrobeat": "Afrobeats", "afro beats": "Afrobeats",
+    "afropop": "Afrobeats", "afro pop": "Afrobeats", "naija": "Afrobeats",
+    "amapiano": "Amapiano", "gqom": "Gqom", "bongo flava": "Bongo Flava",
+    "hip hop": "Hip Hop", "hiphop": "Hip Hop", "rap": "Hip Hop",
+    "r&b": "R&B", "rnb": "R&B", "r and b": "R&B",
+    "dancehall": "Dancehall", "reggae": "Reggae", "reggaeton": "Reggaeton",
+}
+
+
+def get_genre_list() -> list[str]:
+    """The genres tracks may be tagged with (Settings → Genres)."""
+    custom = load_config().get("genres")
+    if isinstance(custom, list):
+        names = [str(g).strip() for g in custom if str(g).strip()]
+        if names:
+            return list(dict.fromkeys(names))
+    return list(DEFAULT_GENRES)
+
+
+def set_genre_list(genres=None) -> dict:
+    """Save the genre list (None or empty: back to the default)."""
+    cfg = load_config()
+    names = [str(g).strip()[:40] for g in genres or [] if str(g).strip()]
+    names = list(dict.fromkeys(names))[:200]
+    if names and names != DEFAULT_GENRES:
+        cfg["genres"] = names
+    else:
+        cfg.pop("genres", None)
+    save_config(cfg)
+    return get_genre_settings()
+
+
+def get_genre_settings() -> dict:
+    lst = get_genre_list()
+    return {"list": lst, "default": lst == DEFAULT_GENRES}
+
+
+_genre_vocab_memo: dict = {}
+
+
+def _genre_vocab():
+    """(names by lower case, genre words → name, regex) for the genre list."""
+    genres = tuple(get_genre_list())
+    v = _genre_vocab_memo.get(genres)
+    if v is None:
+        names = {g.lower(): g for g in genres}
+        words = {**{a: names[t.lower()] for a, t in _GENRE_ALIASES.items() if t.lower() in names},
+                 **names}
+        rx = re.compile(r"(?<![\w&'])(" + "|".join(
+            re.escape(w) for w in sorted(words, key=len, reverse=True)) + r")(?![\w&'])")
+        v = _genre_vocab_memo[genres] = (names, words, rx)
+    return v
+
+
+def normalize_genre(raw: str) -> str:
+    """Map a genre name from a source onto the genre list ("" if none fits):
+    exact name, another spelling ("dnb"), or a listed genre it names
+    ("Melodic Techno" → "Techno" when only Techno is listed)."""
+    if not raw:
+        return ""
+    names, words, rx = _genre_vocab()
+    for part in re.split(r"\s*[/,;|]\s*", str(raw).strip()):
+        w = re.sub(r"[\s_\-]+", " ", part.lower()).strip()
+        if w in words:
+            return words[w]
+        found = rx.findall(w)
+        if found:
+            return words[max(found, key=len)]
+    return ""
+
+
+def genre_from_words(words) -> str:
+    """The genre YouTube tags agree on most ("" when none names one).
+
+    A tag that is exactly a genre ("tech house") counts double a tag that
+    mentions one ("best tech house 2024"); ties go to the more specific name
+    ("tech house" over "house").
+    """
+    _names, vocab, rx = _genre_vocab()
+    votes: dict[str, int] = {}
+    for w in words or []:
+        w = re.sub(r"[\s_\-]+", " ", str(w).lower()).strip()
+        found = rx.findall(w)
+        if not found:
+            continue
+        g = vocab[max(found, key=len)]
+        votes[g] = votes.get(g, 0) + (2 if w in vocab else 1)
+    if not votes:
+        return ""
+    return max(votes, key=lambda g: (votes[g], len(g)))
+
+
+def _youtube_details(rec: dict) -> dict:
+    """Genre from the video's tags (or the same track's other videos), and
+    the year: the release date YouTube prints for art tracks, or the upload
+    year of an official music video (never of someone else's upload)."""
+    genre = year = ""
+    for vid in [rec.get("videoId")] + list(rec.get("peerIds") or []):
+        info = _youtube_video(vid)
+        if not info:
+            continue
+        if vid == rec.get("videoId"):
+            year = info.get("released") or (info.get("published") if rec.get("official") else "")
+        genre = genre_from_words(info.get("tags"))
+        if genre:
+            break
+    return {"primaryGenreName": genre, "releaseDate": year}
+
+
+def youtube_search(artist: str, title: str) -> dict | None:
+    """Look a track up on YouTube (no API key needed). See _catalog_lookup."""
+    return _catalog_lookup("YouTube", _youtube_query, artist, title, details=_youtube_details)
+
+
+GOOGLE_SEARCH_PROMPT = """Search Google for this music track and report its details.
+Artist: {artist}
+Title: {title}
+
+Reply with only a JSON object, no other text:
+{{"found": true, "artist": "...", "title": "...", "genre": "...", "year": "YYYY"}}
+
+- artist and title: as officially released (spelling and capitalisation); the title without remix or mix info.
+- genre: the track's main genre as listed by its label, Beatport or Discogs, given as exactly one of: {genres}. Pick the closest; use "" if none fits.
+- year: the year the track was first released (not a re-release, compilation or upload date).
+- If the search results don't clearly identify this exact track, reply {{"found": false}}. Never guess.
+"""
+
+
+# Google lookups run ahead of the file being processed, several at a time
+# (prefetch_google), so most files find their answer already waiting.
+GOOGLE_PARALLEL = int(os.environ.get("CRATEMATE_GOOGLE_PARALLEL", "4") or 4)
+_google_inflight: dict = {}
+_google_lock = threading.Lock()
+_google_prefetch = {"pool": None}
+
+
+# The follow-up search for tracks still missing tags: searches harder.
+GOOGLE_DEEP_PROMPT = GOOGLE_SEARCH_PROMPT.replace(
+    "Search Google for this music track and report its details.",
+    "Search Google thoroughly for this music track and report its details. The first "
+    "search didn't settle it, so try several searches: Beatport, Traxsource, Discogs, "
+    "Apple Music, Spotify, Bandcamp, SoundCloud, the label's and the artist's own pages, "
+    "and other spellings of the artist and title (without 'feat.', with '&' or 'x', "
+    "accents removed).")
+
+# Waits (seconds) before retrying Google after "too many requests" or a server error.
+GOOGLE_RETRY_WAITS = (2, 6, 15)
+
+
+def _google_key(artist_q: str, title_q: str, deep: bool = False) -> str:
+    return f"google{'-deep' if deep else ''}:{artist_q} {title_q}".strip().lower()
+
+
+def _google_query(artist_q: str, title_q: str, deep: bool = False) -> list:
+    """Gemini with Google Search grounding: Gemini searches Google for the
+    track and answers from the results. Uses the Gemini API key. `deep` is
+    the harder follow-up search for tracks still missing tags."""
+    if not GEMINI_API_KEY or _catalog_state["google_disabled"]:
+        return []
+    cache_key = _google_key(artist_q, title_q, deep)
+    cached = _catalog_cache_get(cache_key)
+    if cached is not None:
+        return cached
+    with _google_lock:
+        fut = _google_inflight.get(cache_key)
+    if fut is not None:  # already being looked up ahead: wait for that answer
+        try:
+            return fut.result(timeout=60) or []
+        except Exception:
+            return []
+    return _google_fetch(artist_q, title_q, cache_key, deep)
+
+
+def prefetch_google(pairs) -> None:
+    """Start Google lookups for upcoming (artist, title) pairs, GOOGLE_PARALLEL
+    at a time, so the answers are ready when each file is reached."""
+    if (not GEMINI_API_KEY or _catalog_state["google_disabled"]
+            or get_tag_source_settings()["google_mode"] == "save"
+            or "Google Search" not in [n for n, _ in _active_tag_sources()]):
+        return
+    from concurrent.futures import ThreadPoolExecutor
+    pool = _google_prefetch.get("pool")
+    if pool is None:
+        pool = ThreadPoolExecutor(max_workers=max(1, GOOGLE_PARALLEL),
+                                  thread_name_prefix="cm-google-ahead")
+        _google_prefetch["pool"] = pool
+    for artist, title in pairs:
+        if not title:
+            continue
+        # The same query lookup_tags will make (see _catalog_lookup).
+        a = re.sub(r"\s*\([^)]+\)\s*$", "", artist).strip() if artist else ""
+        key = _google_key(a, title)
+        if _catalog_cache_get(key) is not None:
+            continue
+        with _google_lock:
+            if key in _google_inflight:
+                continue
+            _google_inflight[key] = pool.submit(_google_fetch, a, title, key)
+
+
+def stop_google_prefetch() -> None:
+    """Drop Google lookups that haven't started (cancelled or finished run)."""
+    pool = _google_prefetch.pop("pool", None)
+    _google_prefetch["pool"] = None
+    if pool is not None:
+        pool.shutdown(wait=False, cancel_futures=True)
+    with _google_lock:
+        for k in [k for k, f in _google_inflight.items() if f.cancelled()]:
+            del _google_inflight[k]
+
+
+def _google_fetch(artist_q: str, title_q: str, cache_key: str, deep: bool = False) -> list:
+    try:
+        return _google_fetch_inner(artist_q, title_q, cache_key, deep)
+    finally:
+        with _google_lock:
+            _google_inflight.pop(cache_key, None)
+
+
+# The strict answer format (structured output) for Google Search (AI).
+GOOGLE_ANSWER_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "found": {"type": "BOOLEAN"},
+        "artist": {"type": "STRING"},
+        "title": {"type": "STRING"},
+        "genre": {"type": "STRING"},
+        "year": {"type": "STRING"},
+    },
+    "required": ["found"],
+}
+
+
+def _google_post(prompt: str, structured: bool = True):
+    """POST one grounded request; retries "too many requests" (429) and
+    server errors (5xx), honouring Retry-After. Returns the response.
+    `structured` asks for the strict answer format (GOOGLE_ANSWER_SCHEMA)."""
+    config = {"temperature": 0}
+    if structured:
+        config.update(responseMimeType="application/json",
+                      responseSchema=GOOGLE_ANSWER_SCHEMA)
+    resp = None
+    for wait in (0,) + tuple(GOOGLE_RETRY_WAITS):
+        if wait:
+            if resp is not None:
+                try:
+                    wait = max(wait, min(30, int(resp.headers.get("Retry-After", 0))))
+                except (TypeError, ValueError, AttributeError):
+                    pass
+            time.sleep(wait)
+        if _catalog_state["google_disabled"]:
+            return None
+        resp = requests.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{GEMINI_MODEL}:generateContent",
+            headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
+            json={"contents": [{"parts": [{"text": prompt}]}],
+                  "tools": [{"google_search": {}}],
+                  "generationConfig": config},
+            timeout=25,
+        )
+        if resp.status_code != 429 and resp.status_code < 500:
+            return resp
+    return resp
+
+
+def _google_fetch_inner(artist_q: str, title_q: str, cache_key: str,
+                        deep: bool = False) -> list:
+    if _catalog_state["google_disabled"]:
+        return []
+    prompt = (GOOGLE_DEEP_PROMPT if deep else GOOGLE_SEARCH_PROMPT).format(
+        artist=artist_q or "(unknown)", title=title_q,
+        genres=", ".join(get_genre_list()))
+    try:
+        resp = _google_post(prompt, structured=_catalog_state.get("google_structured", True))
+        if resp is not None and resp.status_code == 400 \
+                and _catalog_state.get("google_structured", True):
+            # This model can't combine a strict answer format with Google
+            # Search: ask for plain JSON text from now on.
+            _catalog_state["google_structured"] = False
+            resp = _google_post(prompt, structured=False)
+        if resp is None:
+            return []
+        if resp.status_code == 429:
+            # Still refused after the retries: the quota is used up.
+            if not _catalog_state["google_disabled"]:
+                _catalog_state["google_disabled"] = True
+                print("    Google Search (AI): Gemini quota reached — skipping it for the rest of this run")
+            return []
+        if resp.status_code >= 500:
+            print(f"    Google Search (AI) is having problems (HTTP {resp.status_code}) — "
+                  f"this track will be retried next time")
+            return []  # not cached: a later run asks again
+        resp.raise_for_status()
+        cand = (resp.json().get("candidates") or [{}])[0]
+    except requests.exceptions.HTTPError as e:
+        # The key or model was refused: every request would fail the same way.
+        if _catalog_state["google_disabled"]:
+            return []
+        _catalog_state["google_disabled"] = True
+        print("    Google Search (AI) unavailable — skipping it for the rest of this run")
+        _report_gemini_error(e)
+        return []
+    except (requests.ConnectionError, requests.Timeout):
+        print("    Google Search (AI) didn't answer in time")
+        return []
+    except Exception as e:
+        print(f"    Google Search (AI) failed: {str(e)[:120]}")
+        return []
+    text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts") or []
+                   if isinstance(p, dict))
+    grounding = cand.get("groundingMetadata") or {}
+    results: list = []
+    m = re.search(r"\{.*\}", text, re.DOTALL)
+    try:
+        data = json.loads(m.group(0)) if m else {}
+    except json.JSONDecodeError:
+        data = {}
+    # Only answers that came from an actual Google search are used.
+    searched = bool(grounding.get("groundingChunks") or grounding.get("webSearchQueries"))
+    if isinstance(data, dict) and data.get("found") and searched and data.get("title"):
+        year = str(data.get("year") or "").strip()[:4]
+        if year.isdigit() and int(year) > time.localtime().tm_year:
+            year = ""  # a release year can't be in the future
+        results = [{
+            "trackName": str(data.get("title") or "").strip(),
+            "artistName": str(data.get("artist") or "").strip(),
+            # "Afrobeats / Afro-Pop" → "Afrobeats": always a genre from the list
+            "primaryGenreName": normalize_genre(str(data.get("genre") or "")),
+            "releaseDate": year if year.isdigit() else "",
+        }]
+    _catalog_cache_put(cache_key, results)
+    return _catalog_cache[cache_key]
+
+
+def google_search(artist: str, title: str) -> dict | None:
+    """Look a track up with Google Search (AI) — Gemini grounded in Google
+    Search results. See _catalog_lookup."""
+    return _catalog_lookup("Google Search", _google_query, artist, title)
+
+
+def google_search_deep(artist: str, title: str) -> dict | None:
+    """The follow-up Google Search (AI) for a track still missing tags."""
+    return _catalog_lookup("Google Search",
+                           lambda a, t: _google_query(a, t, deep=True), artist, title)
+
+
+# Confidence threshold for trusting a source's artist/title over the
+# filename-parsed values. At/above this, the source fixes casing,
+# punctuation, and garbled scene titles from messy downloads.
+CATALOG_CANONICAL_CONF = 0.8
+
+
+# Minimum similarity between the catalog title and the filename-parsed title for
+# the catalog title to be adopted. High enough to allow casing/punctuation/typo
+# fixes, low enough to reject structural changes (dropped subtitles, wrong
+# matches like 'Calling (Lose My Mind)' → 'Calling').
+CATALOG_TITLE_SIM_MIN = 0.7
+
+# Mix/version descriptors stripped from an API title so the filename-parsed mix
+# can be re-appended without duplication — this is what preserves Extended /
+# Remix / Radio info even when the catalog lists only the original cut.
+_VERSION_KEYWORDS = (r"mix|mixed|remix|edit|dub|version|extended|original|radio|"
+                     r"club|vip|instrumental|vocal|acapella|rework|bootleg|"
+                     r"remaster(?:ed)?")
+_VERSION_PARENS = re.compile(
+    rf"\s*[\(\[][^\)\]]*\b(?:{_VERSION_KEYWORDS})\b[^\)\]]*[\)\]]", re.IGNORECASE)
+_VERSION_DASH = re.compile(
+    rf"\s*[-–]\s*[^-–]*\b(?:{_VERSION_KEYWORDS})\b.*$", re.IGNORECASE)
+# Collaboration credits the catalog bakes into titles (e.g. '(feat. X)',
+# '(Avicii vs. Nicky Romero)') — stripped so filenames stay clean.
+_COLLAB_PARENS = re.compile(
+    r"\s*[\(\[][^\)\]]*\b(?:feat\.?|ft\.?|featuring|with|vs\.?|versus)\b[^\)\]]*[\)\]]",
+    re.IGNORECASE)
+# Artist-credit separators, for detecting when the catalog would drop a collaborator.
+_ARTIST_SEP = re.compile(
+    r"\s*(?:&|,|;|/|\+|\bx\b|\bvs\.?\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|"
+    r"\bwith\b|\band\b)\s*", re.IGNORECASE)
+
+
+def strip_version_info(title: str) -> str:
+    """Remove mix/version and collaboration descriptors from an API title
+    (e.g. '(Extended Mix)', ' - Radio Edit', '(feat. X)', '(A vs. B)') so a
+    clean base title remains and the filename-parsed mix can be re-appended."""
+    title = _VERSION_PARENS.sub("", title)
+    title = _COLLAB_PARENS.sub("", title)
+    title = _VERSION_DASH.sub("", title)
+    return re.sub(r"\s+", " ", title).strip()
+
+
+def _title_similarity(a: str, b: str) -> float:
+    """Punctuation-insensitive similarity ratio between two titles."""
+    import difflib
+    na = re.sub(r"\s+", " ", _DEDUP_NORM.sub("", a.lower())).strip()
+    nb = re.sub(r"\s+", " ", _DEDUP_NORM.sub("", b.lower())).strip()
+    if not na or not nb:
+        return 0.0
+    return difflib.SequenceMatcher(None, na, nb).ratio()
+
+
+def _artist_tokens(s: str) -> list[str]:
+    """Split a credit string into normalized individual artist names."""
+    return [re.sub(r"\s+", " ", p).strip().lower()
+            for p in _ARTIST_SEP.split(s or "") if p.strip()]
+
+
+def _drops_artist(parsed: str, canonical: str) -> bool:
+    """True if adopting ``canonical`` would drop an artist present in ``parsed``
+    (e.g. 'Duty Paid & Groove Decapitation' → 'Duty Paid', or losing a '(NZ)'
+    disambiguator). Expansions and pure casing changes are allowed."""
+    cset = _artist_tokens(canonical)
+    for p in _artist_tokens(parsed):
+        if not any(p == c or p in c for c in cset):
+            return True
+    return False
+
+
+def canonical_base_title(parsed_title: str, match: dict | None) -> str:
+    """Choose the base (mix-less) title to use for a track.
+
+    Adopts the catalog's canonical title only when confident, the match is not a
+    compilation, and — after stripping version/collab descriptors — it's a
+    close variant of the filename-parsed title (so casing/punctuation/typos are
+    fixed, but dropped subtitles and wrong matches are rejected). Otherwise
+    keeps the filename-parsed title. Never returns an empty string.
+    """
+    if not (match and match.get("confidence", 0) >= CATALOG_CANONICAL_CONF):
+        return parsed_title
+    if match.get("is_compilation"):
+        return parsed_title
+    ct = strip_version_info(match.get("canonical_title", ""))
+    if not ct:
+        return parsed_title
+    if _title_similarity(ct, parsed_title) < CATALOG_TITLE_SIM_MIN:
+        return parsed_title
+    return ct
+
+
+def canonical_artist_name(parsed_artist: str, match: dict | None) -> str:
+    """Choose the artist name to use for a track.
+
+    Adopts the catalog's canonical artist only when confident, not a compilation, and
+    it doesn't drop a collaborator from the parsed credit. This fixes casing and
+    expands credits (e.g. 'Baron Von Trax' → 'Baron Von Trax & Centre Court')
+    without losing co-artists or disambiguators. Otherwise keeps the parsed
+    artist.
+    """
+    if not (match and match.get("confidence", 0) >= CATALOG_CANONICAL_CONF):
+        return parsed_artist
+    if match.get("is_compilation"):
+        return parsed_artist
+    ca = (match.get("canonical_artist") or "").strip()
+    if not ca or _drops_artist(parsed_artist, ca):
+        return parsed_artist
+    return ca
+
+
+# The tag sources. All are asked at the same time for every file, as a team:
+# the first to answer with genre and year tags it, and the others move on to
+# the next file (see lookup_tags). Google also searches a few files ahead.
+TAG_SOURCES = (("Google Search", "google_search"),
+               ("YouTube Music", "ytmusic_search"),
+               ("YouTube", "youtube_search"))
+TAG_SOURCE_NAMES = tuple(n for n, _ in TAG_SOURCES)
+
+
+# How Google Search (AI) is used: "race" — on every track, alongside YouTube,
+# searched ahead (fastest); "save" — only for tracks YouTube Music and
+# YouTube can't finish (far fewer Google searches).
+GOOGLE_MODES = ("race", "save")
+
+
+def get_tag_source_settings() -> dict:
+    """{"disabled": [switched-off sources], "google_mode": "race" | "save"}."""
+    cfg = load_config()
+    mode = cfg.get("google_mode")
+    return {"disabled": [n for n in cfg.get("tag_sources_disabled") or []
+                         if n in TAG_SOURCE_NAMES],
+            "google_mode": mode if mode in GOOGLE_MODES else "race"}
+
+
+def set_tag_source_settings(disabled=None, google_mode=None) -> dict:
+    """Switch tag sources off (or back on) and choose the Google mode;
+    returns the settings now in force."""
+    cfg = load_config()
+    if disabled is not None:
+        cfg["tag_sources_disabled"] = list(dict.fromkeys(
+            n for n in disabled if n in TAG_SOURCE_NAMES))
+    if google_mode is not None:
+        if google_mode not in GOOGLE_MODES:
+            raise ValueError(f"google_mode must be one of {', '.join(GOOGLE_MODES)}")
+        cfg["google_mode"] = google_mode
+    save_config(cfg)
+    return get_tag_source_settings()
+
+
+def tag_source_ready(name: str) -> bool:
+    """False for a source that needs a key the user hasn't set."""
+    if name == "Google Search":
+        return bool(GEMINI_API_KEY)  # Google Search (AI) runs through Gemini
+    return True
+
+
+def _active_tag_sources() -> list[tuple[str, str]]:
+    """Switched on, and with their keys set."""
+    off = get_tag_source_settings()["disabled"]
+    return [(n, fn) for n, fn in TAG_SOURCES if n not in off and tag_source_ready(n)]
+
+
+# Fields the online sources supply. Genre and year are written as tags;
+# artist and title are corrections (only when a source is confident, see
+# canonical_artist_name / canonical_base_title); cover art is embedded.
+# BPM, key and the rest are never touched: DJ software analyses those.
+TAG_FIELDS = ("genre", "year", "artist", "title", "art_url")
+
+# One single-thread worker per source: all sources are asked at the same
+# time, but each source handles one request at a time (rate limits), and a
+# slow source never builds up a backlog (unstarted requests are cancelled).
+_source_pools: dict = {}
+
+
+def _source_pool(name: str):
+    if name not in _source_pools:
+        from concurrent.futures import ThreadPoolExecutor
+        _source_pools[name] = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix=f"cm-{name.replace(' ', '')}")
+    return _source_pools[name]
+
+
+# How the sources did during the current operation (reset at its start).
+_source_stats: dict[str, dict] = {}
+_source_stats_lock = threading.Lock()
+
+
+def reset_source_stats() -> None:
+    with _source_stats_lock:
+        _source_stats.clear()
+
+
+def _stat(name: str, **inc) -> None:
+    with _source_stats_lock:
+        st = _source_stats.setdefault(name, {"asked": 0, "answered": 0, "matched": 0,
+                                             "won": 0, "rescued": 0, "seconds": 0.0})
+        for k, v in inc.items():
+            st[k] += v
+
+
+def source_stats() -> list[dict]:
+    """Per source: lookups asked, answered, matched, won and average answer time."""
+    with _source_stats_lock:
+        rows = []
+        for name, _ in TAG_SOURCES:
+            st = _source_stats.get(name)
+            if not st or not st["asked"]:
+                continue
+            avg = st["seconds"] / st["answered"] if st["answered"] else None
+            rows.append({"source": name, "asked": st["asked"], "answered": st["answered"],
+                         "matched": st["matched"], "won": st["won"],
+                         "rescued": st["rescued"],
+                         "avg_seconds": round(avg, 2) if avg is not None else None})
+        return rows
+
+
+def report_source_stats() -> None:
+    """Print and report the tag-source summary for the operation that just ran."""
+    rows = source_stats()
+    if not rows:
+        return
+    print(f"\n  {C_BOLD}Tag sources{C_RESET}  {C_DIM}(won = tagged the file first){C_RESET}")
+    for r in sorted(rows, key=lambda r: -r["won"]):
+        avg = f"{r['avg_seconds']:.1f}s" if r["avg_seconds"] is not None else "—"
+        print(f"  {r['source']:<14} won {r['won']:>4}  matched {r['matched']:>4}/"
+              f"{r['answered']:<4}  avg answer {avg}"
+              + (f"  filled missing tags for {r['rescued']}" if r["rescued"] else ""))
+    _report("source_stats", sources=rows)
+
+
+def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | None:
+    """Ask every switched-on tag source at the same time, as a team: the first
+    to answer with all the wanted tags tags the file.
+
+    The winner is the first source to return a match with every wanted tag
+    (genre and year; cover art when only art is wanted). The other sources
+    are not waited for: they move on to the next file (requests not yet
+    started are dropped). Cover art, artist and title corrections come from
+    the winner, or from answers that already arrived. When no source has
+    every wanted tag, all answers are awaited and the first with any of them
+    wins, the rest filled from the others. If genre or year is still missing
+    after that, Google searches again, harder (google_search_deep), and fills
+    the gaps. The result's `from` maps each tag to its source; None when no
+    source matches.
+    """
+    from concurrent.futures import FIRST_COMPLETED, wait
+    primary = [f for f in want if f not in ("art_url", "artist", "title")] or list(want)
+    sources = _active_tag_sources()
+    google_on = "Google Search" in [n for n, _ in sources]
+    if get_tag_source_settings()["google_mode"] == "save":
+        # Saving searches: Google only for what YouTube can't find (below).
+        sources = [(n, fn) for n, fn in sources if n != "Google Search"]
+    order = [n for n, _ in sources]
+
+    def run(name, fn):
+        t0 = time.monotonic()
+        try:
+            found = globals()[fn](artist, title)
+        except Exception as e:
+            print(f"    lookup failed: {str(e)[:120]}")
+            found = None
+        found = _with_corrections(artist, title, found)
+        # Counted even when the file was already tagged by another source.
+        _stat(name, answered=1, matched=1 if found else 0, seconds=time.monotonic() - t0)
+        return found
+
+    def complete(found):
+        return bool(found) and all(found.get(f) for f in primary)
+
+    futures = {}
+    for n, fn in sources:
+        _stat(n, asked=1)
+        futures[_source_pool(n).submit(run, n, fn)] = n
+    arrived: list[tuple[str, dict]] = []   # matches, in the order they came back
+    winner = None
+    pending = set(futures)
+    while pending and winner is None:
+        done, pending = wait(pending, timeout=30, return_when=FIRST_COMPLETED)
+        if not done:  # a source hung: give up on what's left
+            break
+        for fut in sorted(done, key=lambda f: order.index(futures[f])):
+            name, found = futures[fut], fut.result()
+            if log:
+                log(name, found)
+            if not found:
+                continue
+            arrived.append((name, found))
+            if winner is None and complete(found):
+                winner = (name, found)
+    for fut in pending:
+        if fut.cancel():  # not started yet: dropped
+            _stat(futures[fut], asked=-1)
+        # running: finishes in the background into the cache
+
+    merged = None
+    if winner is None:
+        # Nobody had everything: the first answer with any wanted tag wins.
+        winner = next(((n, f) for n, f in arrived if any(f.get(x) for x in primary)),
+                      arrived[0] if arrived else None)
+    if winner is not None:
+        name, found = winner
+        _stat(name, won=1)
+        merged = {k: v for k, v in found.items() if k not in TAG_FIELDS}
+        merged["from"] = {"names": name}
+        for f in want:
+            for src, res in [winner] + arrived:
+                if res.get(f):
+                    merged[f] = res[f]
+                    merged["from"][f] = src
+                    break
+
+    # Tags still missing (genre or year): Google fills only the gaps — a
+    # deeper search when it already took part, otherwise (saving searches)
+    # a normal search first, then the deeper one if still needed.
+    tries = ["google_search_deep"] if "Google Search" in order else \
+        ["google_search", "google_search_deep"]
+    for fn in tries:
+        missing = [f for f in ("genre", "year") if f in want and not (merged or {}).get(f)]
+        if not (missing and google_on and GEMINI_API_KEY
+                and not _catalog_state["google_disabled"]):
+            break
+        t0 = time.monotonic()
+        _stat("Google Search", asked=1)
+        g = _with_corrections(artist, title, globals()[fn](artist, title))
+        _stat("Google Search", answered=1, matched=1 if g else 0,
+              seconds=time.monotonic() - t0)
+        filled = [f for f in want if g and g.get(f) and not (merged or {}).get(f)]
+        if filled:
+            if log:
+                log("Google Search (follow-up)", g)
+            if merged is None:
+                _stat("Google Search", won=1)
+                merged = {k: v for k, v in g.items() if k not in TAG_FIELDS}
+                merged["from"] = {"names": "Google Search"}
+            for f in filled:
+                merged[f] = g[f]
+                merged["from"][f] = "Google Search"
+            if any(f in filled for f in missing):
+                _stat("Google Search", rescued=1)
+    return merged
+
+
+def _with_corrections(artist: str, title: str, found):
+    """A source's match with its artist/title corrections: set only when the
+    source would correct the parsed names (safely, see canonical_*)."""
+    if not found:
+        return found
+    new_artist = canonical_artist_name(artist, found)
+    new_title = canonical_base_title(title, found)
+    return {**found, "artist": new_artist if new_artist != artist else "",
+            "title": new_title if new_title != title else ""}
+
+
+# ── GEMINI AI NAME FIXING ──────────────────────────────────────────────────
+
+GEMINI_PROMPT = """You are a music filename parser for a DJ library organizer.
+Extract artist, title, and mix/remix info from each raw filename.
+
+CLEANING — remove all of these:
+- Track numbers (01, A1, Track 03)
+- Website watermarks (www.anything.com)
+- Scene hashes (-e55b3645, -zzzz)
+- BPM/key info (128, 6A 144)
+- Junk tags: [FREE DOWNLOAD], (OUT NOW), [PREVIEW], [CLIP], [MASTER]
+- Year tags: (2024), (2025)
+- Underscores (replace with spaces)
+
+ARTIST:
+- Use proper title case (capitalize words, lowercase: a, an, the, and, or, but, in, on, at, to, for, of)
+- Always uppercase: DJ, MC, VIP, UK, US
+- Multiple artists: normalize "x", "X", "vs" separators to "&" (e.g. "DJ Heartstring X Southstar" → "DJ Heartstring & Southstar")
+- Keep "ft.", "feat." for featured artists
+- If no artist can be determined from the filename, use empty string — do NOT guess
+
+TITLE:
+- Use proper title case (same rules as artist)
+- The title must NOT include mix/remix info — that goes in the "mix" field
+- Do NOT rename or alter the title beyond cleaning and casing
+
+MIX:
+- Extract to separate field: Extended Mix, Original Mix, Radio Mix, Club Mix, Dub, VIP, etc.
+- Remixes: "Remixer Name Remix" (e.g. "Skrillex Remix")
+- If no mix info is present, use empty string
+- Title case the mix info
+
+CRITICAL:
+- Only extract what is in the filename — do NOT use external knowledge to guess, correct, or add information
+- Do NOT invent artist names, rename songs, or associate tracks with artists not in the filename
+
+Return ONLY a JSON array in input order. Each object: {"artist": "", "title": "", "mix": ""}
+
+Examples:
+Input: ["01-mall_grab-you_thought-e55b3645.flac", "Peggy Gou - 1+1=11 (Spray Remix) [FREE DOWNLOAD].mp3", "green wide open.flac"]
+Output: [{"artist": "Mall Grab", "title": "You Thought", "mix": ""}, {"artist": "Peggy Gou", "title": "1+1=11", "mix": "Spray Remix"}, {"artist": "", "title": "Green Wide Open", "mix": ""}]
+
+Parse these filenames:
+"""
+
+
+def _report_gemini_error(e: requests.exceptions.HTTPError) -> bool:
+    """Explain a Gemini API error in plain terms. Returns True when retrying
+    further batches is pointless (bad model name, key, or permissions)."""
+    resp = getattr(e, "response", None)
+    status = resp.status_code if resp is not None else 0
+    detail = ""
+    if resp is not None:
+        try:
+            detail = resp.json().get("error", {}).get("message", "")
+        except Exception:
+            pass
+    print(f"    {C_RED}Gemini API error {status}{C_RESET}" + (f": {detail}" if detail else ""))
+    if status == 404:
+        print(f"    {C_YELLOW}The model '{GEMINI_MODEL}' wasn't found. Set GEMINI_MODEL in "
+              f"{CONFIG_DIR / '.env'} to a current model (see "
+              f"https://ai.google.dev/gemini-api/docs/models){C_RESET}")
+        return True
+    if status in (400, 401, 403) and ("key" in detail.lower() or status != 400):
+        print(f"    {C_YELLOW}Check your Gemini API key in Settings (s).{C_RESET}")
+        return True
+    return False
+
+
+def gemini_fix_names(filenames):
+    """Send a batch of filenames to Gemini for AI-powered name parsing.
+    Returns a dict mapping filename -> (artist, title, mix) for successful parses."""
+    if not GEMINI_API_KEY:
+        print("  Gemini API key not set — skipping AI name fixing")
+        return {}
+
+    results = {}
+    # Process in batches
+    for i in range(0, len(filenames), GEMINI_BATCH_SIZE):
+        batch = filenames[i:i + GEMINI_BATCH_SIZE]
+        batch_stems = [Path(f).stem for f in batch]
+
+        print(f"  Gemini: processing batch {i // GEMINI_BATCH_SIZE + 1} "
+              f"({len(batch)} files)...")
+
+        try:
+            resp = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{GEMINI_MODEL}:generateContent",
+                # Key goes in a header, not the URL — otherwise any HTTP
+                # error message (printed to the console) would leak it.
+                headers={"Content-Type": "application/json",
+                         "x-goog-api-key": GEMINI_API_KEY},
+                json={
+                    "contents": [{"parts": [{"text": GEMINI_PROMPT + json.dumps(batch_stems)}]}],
+                    "generationConfig": {
+                        "responseMimeType": "application/json",
+                        "temperature": 0.1,
+                    },
+                },
+                timeout=30,
+            )
+            resp.raise_for_status()
+
+            # Extract the text response
+            resp_json = resp.json()
+            text = resp_json["candidates"][0]["content"]["parts"][0]["text"]
+            parsed = json.loads(text)
+
+            if not isinstance(parsed, list) or len(parsed) != len(batch):
+                print(f"    Gemini returned {len(parsed) if isinstance(parsed, list) else 'invalid'} "
+                      f"results for {len(batch)} files — skipping batch")
+                continue
+
+            for filepath, entry in zip(batch, parsed):
+                if isinstance(entry, dict) and "artist" in entry and "title" in entry:
+                    artist = (entry.get("artist") or "").strip()
+                    title = (entry.get("title") or "").strip()
+                    mix = (entry.get("mix") or "").strip()
+                    if title:  # Must have at least a title
+                        results[str(filepath)] = (artist, title, mix)
+
+        except requests.exceptions.HTTPError as e:
+            if _report_gemini_error(e):
+                break  # same error for every batch — don't repeat it
+        except (json.JSONDecodeError, KeyError, IndexError) as e:
+            print(f"    Gemini response parsing error: {e}")
+        except Exception as e:
+            print(f"    Gemini request failed: {e}")
+
+    return results
+
+
+# ── GENRE ORGANIZATION VIA GEMINI AI ─────────────────────────────────────────
+
+
+def gemini_genre_prompt() -> str:
+    """The AI genre-tagging prompt, with the genre list from Settings."""
+    return GEMINI_GENRE_PROMPT.replace("{genre_list}", ", ".join(get_genre_list() + ["Other"]))
+
+
+GEMINI_GENRE_PROMPT = """You are a music genre classifier for a DJ library.
+
+Classify each track into exactly ONE genre from this list:
+{genre_list}
+
+Each track has: artist, title, mix, and a "hints" field containing genre words taken from the tags of the track's YouTube videos.
+
+IMPORTANT — classification priority:
+1. When hints are provided, use them as your PRIMARY signal. Map the hint genres/styles to the closest match in the list above.
+2. Use your own music knowledge only to break ties or when hints are empty.
+3. YouTube tags are written by uploaders: trust a specific hint, but let your own knowledge overrule one that clearly doesn't fit the artist.
+
+Rules:
+- Pick exactly ONE genre from the list for each track
+- Prefer specific subgenres over broad parent genres (e.g. "Deep House" over "House")
+- Use "Other" only when no genre in the list fits and hints are empty
+- Return ONLY a JSON array in input order
+
+Example:
+Input: [{"artist": "Fisher", "title": "Losing It", "mix": "", "hints": "youtube tags: Tech House"}, {"artist": "Leod", "title": "Vortex", "mix": "", "hints": ""}]
+Output: [{"genre": "Tech House"}, {"genre": "Techno"}]
+
+Classify these tracks:
+"""
+
+
+def gemini_classify_genres(tracks: list[tuple[str, str, str]],
+                            hints: list[str] | None = None) -> list[str | None]:
+    """Classify tracks into electronic music genres using Gemini AI.
+
+    Takes a list of (artist, title, mix) tuples and optional genre hints
+    from YouTube video tags. Returns a list of genre strings (same length
+    as input). Tracks whose batch failed get None, so callers can leave
+    their existing genre alone instead of overwriting it with "Other".
+    """
+    if not GEMINI_API_KEY:
+        print("  Gemini API key not set — cannot classify genres")
+        return []
+
+    results: list[str | None] = [None] * len(tracks)
+    total_batches = (len(tracks) + GEMINI_BATCH_SIZE - 1) // GEMINI_BATCH_SIZE
+
+    for i in range(0, len(tracks), GEMINI_BATCH_SIZE):
+        batch = tracks[i:i + GEMINI_BATCH_SIZE]
+        batch_hints = hints[i:i + GEMINI_BATCH_SIZE] if hints else [""] * len(batch)
+        batch_dicts = [
+            {"artist": a, "title": t, "mix": m, "hints": h}
+            for (a, t, m), h in zip(batch, batch_hints)
+        ]
+        batch_num = i // GEMINI_BATCH_SIZE + 1
+
+        print(f"  Batch {batch_num}/{total_batches}: {len(batch)} tracks...", end="", flush=True)
+
+        try:
+            resp = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{GEMINI_MODEL}:generateContent",
+                # Key goes in a header, not the URL — otherwise any HTTP
+                # error message (printed to the console) would leak it.
+                headers={"Content-Type": "application/json",
+                         "x-goog-api-key": GEMINI_API_KEY},
+                json={
+                    "contents": [{"parts": [{"text": gemini_genre_prompt() + json.dumps(batch_dicts)}]}],
+                    "generationConfig": {
+                        "responseMimeType": "application/json",
+                        "temperature": 0.1,
+                    },
+                },
+                timeout=30,
+            )
+            resp.raise_for_status()
+
+            text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+            parsed = json.loads(text)
+
+            if not isinstance(parsed, list) or len(parsed) != len(batch):
+                print(f"  {C_RED}mismatch ({len(parsed) if isinstance(parsed, list) else '?'}"
+                      f" results for {len(batch)} tracks){C_RESET}")
+                continue
+
+            for j, entry in enumerate(parsed):
+                if isinstance(entry, dict) and "genre" in entry:
+                    raw = str(entry["genre"] or "").strip()
+                    results[i + j] = normalize_genre(raw) or "Other"
+
+            print(f"  {C_GREEN}classified{C_RESET}")
+
+        except requests.exceptions.HTTPError as e:
+            if _report_gemini_error(e):
+                break  # same error for every batch — don't repeat it
+        except (json.JSONDecodeError, KeyError, IndexError) as e:
+            print(f"  {C_RED}parse error: {e}{C_RESET}")
+        except Exception as e:
+            print(f"  {C_RED}failed: {e}{C_RESET}")
+
+    return results
+
+
+def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
+                  organize: bool = False) -> None:
+    """Classify library tracks by genre using Gemini AI and update tags.
+
+    If organize=True, also moves files into genre subfolders under library_dir.
+    """
+    library_dir = Path(library_dir)
+
+    if not GEMINI_API_KEY:
+        print(f"  {C_RED}Gemini API key not set — configure in Settings (s){C_RESET}")
+        return
+
+    files = find_audio_files(library_dir)
+    if not files:
+        print(f"  No audio files found in {library_dir}")
+        return
+
+    # Parse all library filenames into (artist, title, mix) tuples
+    tracks: list[tuple[str, str, str]] = []
+    for f in files:
+        artist, title, mix = parse_library_filename(f)
+        tracks.append((artist, title, mix))
+
+    total = len(files)
+    print(f"\n  AI Genre Tagging (Gemini + YouTube tags)")
+
+    # Enrich tracks with genre hints from YouTube video tags
+    print(f"  Collecting genre words from YouTube for {total} tracks...\n")
+    hints: list[str] = []
+
+    enrich_progress = _start_progress(total, "Looking up genre hints")
+    for i, (artist, title, mix) in enumerate(tracks, 1):
+        label = artist if artist else title
+        enrich_progress.set_message(f"Looking up {label[:40]}")
+        hint_parts: list[str] = []
+        yt = youtube_search(artist, title)
+        if yt and yt.get("genre"):
+            hint_parts.append(f"youtube tags: {yt['genre']}")
+        hints.append(" | ".join(hint_parts))
+        enrich_progress.update(i)
+
+    _end_progress(enrich_progress)
+    enriched_count = sum(1 for h in hints if h)
+    print(f"\n  API coverage: {enriched_count}/{total} tracks have genre hints")
+
+    total_batches = (total + GEMINI_BATCH_SIZE - 1) // GEMINI_BATCH_SIZE
+    print(f"  Classifying {total} tracks in {total_batches} batch(es)...\n")
+
+    # Classify via Gemini with API hints
+    genres = gemini_classify_genres(tracks, hints=hints)
+    if not genres:
+        return
+    failed = sum(1 for g in genres if g is None)
+    if failed == len(genres):
+        print(f"\n  {C_RED}Gemini classified no tracks — nothing changed.{C_RESET}")
+        return
+    if failed:
+        print(f"\n  {C_YELLOW}{failed} track(s) could not be classified and will be left as-is.{C_RESET}")
+
+    # Genre breakdown
+    genre_counts: dict[str, int] = {}
+    for g in genres:
+        if g is not None:
+            genre_counts[g] = genre_counts.get(g, 0) + 1
+
+    print(f"\n  Genre breakdown:")
+    for genre, count in sorted(genre_counts.items(), key=lambda x: -x[1]):
+        bar = "█" * min(count, 40)
+        print(f"    {genre:<22} {count:>4}  {C_DIM}{bar}{C_RESET}")
+
+    _report("genres", dry_run=dry_run, counts=genre_counts, tracks=[
+        {"file": f.name, "genre": g} for f, g in zip(files, genres)])
+
+    # Write genre tags. Undo is saved even if the run is cancelled midway;
+    # tag changes come first so undo (newest-first) moves files back before
+    # restoring their genres at the original paths.
+    tag_undo: list[dict] = []
+    try:
+        if dry_run:
+            print(f"\n  {C_DIM}DRY RUN — no files will be modified{C_RESET}")
+        else:
+            print(f"\n  Writing genre tags...")
+            tagged = 0
+            write_progress = _start_progress(len(files), "Writing genre tags")
+            for i, (filepath, genre) in enumerate(zip(files, genres), 1):
+                write_progress.set_message(f"Tagging {filepath.name[:40]}")
+                if genre is None:
+                    write_progress.update(i)
+                    continue
+                try:
+                    mf = mediafile.MediaFile(str(filepath))
+                    if mf.genre != genre:
+                        snapshot = tag_snapshot(mf, fields=("genre",))
+                        mf.genre = genre
+                        mf.save()
+                        tag_undo.append({"type": "tags", "path": str(filepath), **snapshot})
+                        tagged += 1
+                except Exception as e:
+                    print(f"    {C_RED}Error tagging {filepath.name}: {e}{C_RESET}")
+                write_progress.update(i)
+            _end_progress(write_progress)
+            print(f"  Updated {tagged} file(s)")
+
+        # Organize into genre subfolders
+        if not organize:
+            return
+
+        if dry_run:
+            print(f"\n  {C_DIM}DRY RUN — would organize into genre folders:{C_RESET}")
+        else:
+            print(f"\n  Organizing into genre folders...")
+
+        moved = 0
+        skipped = 0
+        # Tag changes first so undo (newest-first) moves files back before
+        # restoring their genres at the original paths.
+        undo_actions = tag_undo
+        organize_progress = _start_progress(len(files), "Organizing into genre folders")
+        for i, (filepath, genre) in enumerate(zip(files, genres), 1):
+            organize_progress.set_message(f"Moving {filepath.name[:40]}")
+            if genre is None:  # unclassified — leave where it is
+                organize_progress.update(i)
+                continue
+            genre_dir = library_dir / safe_component(genre)
+            dest = genre_dir / filepath.name
+
+            # Already in the correct genre folder
+            if filepath.parent == genre_dir:
+                organize_progress.update(i)
+                continue
+
+            # Name collision at destination
+            if dest.exists():
+                print(f"    {C_YELLOW}skip{C_RESET} {filepath.name} — already exists in {genre}/")
+                skipped += 1
+                organize_progress.update(i)
+                continue
+
+            if dry_run:
+                print(f"    {C_DIM}{filepath.name} → {genre}/{C_RESET}")
+                moved += 1
+            else:
+                try:
+                    genre_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(filepath), str(dest))
+                    undo_actions.append({"type": "move", "src": str(filepath), "dest": str(dest)})
+                    moved += 1
+                except OSError as e:
+                    print(f"    {C_RED}Couldn't move {filepath.name}: {e}{C_RESET}")
+                    skipped += 1
+            organize_progress.update(i)
+
+        _end_progress(organize_progress)
+
+        if dry_run:
+            print(f"\n  Would move {moved} file(s) into genre folders")
+        else:
+            print(f"  Moved {moved} file(s), skipped {skipped}")
+    finally:
+        if not dry_run:
+            _save_undo("AI genre tagging + organize" if organize else "AI genre tagging",
+                       tag_undo)
+
+
+def _gemini_json(prompt, schema: dict | None = None, timeout: int = 60):
+    """Ask Gemini for JSON. ``prompt`` is text or a list of request parts."""
+    if not GEMINI_API_KEY:
+        raise ValueError("This needs a Gemini API key. Add it in Settings.")
+    config: dict = {"responseMimeType": "application/json", "temperature": 0.1}
+    if schema:
+        config["responseSchema"] = schema
+    parts = [{"text": prompt}] if isinstance(prompt, str) else prompt
+    for wait in (0, 3, 10):
+        time.sleep(wait)
+        try:
+            r = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}"
+                ":generateContent", timeout=timeout,
+                headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
+                json={"contents": [{"parts": parts}], "generationConfig": config})
+        except requests.RequestException as e:
+            raise ValueError(f"Gemini can't be reached ({e.__class__.__name__}).") from None
+        if r.status_code != 429 and r.status_code < 500:
+            break
+    try:
+        r.raise_for_status()
+    except requests.HTTPError as e:
+        _report_gemini_error(e)
+        raise ValueError("Gemini's limit is reached. Try again later." if r.status_code == 429
+                         else f"Gemini answered with an error ({r.status_code}).") from None
+    try:
+        return json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise ValueError("Gemini's answer couldn't be read.") from None
+
+
+# ── MOOD ────────────────────────────────────────────────────────────────────
+
+MOODS = ["Euphoric", "Happy", "Groovy", "Chill", "Deep", "Dark", "Aggressive", "Melancholic",
+         "Romantic", "Hypnotic", "Uplifting", "Tribal"]
+
+
+def _mood_clip(path: Path) -> bytes:
+    """25 seconds from the track's main part, as a small mono MP3."""
+    start = None
+    cache = _catalog_disk_load()
+    known = cache.get(f"{TRACKSENSE_CACHE_PREFIX}file:{path}") or {}
+    ts = (cache.get(known.get("key")) or {}).get("ts")
+    if ts:
+        try:
+            s = build_sections(ts)["sections"]
+            main = next((x for x in s if x["label"] in ("Drop", "Chorus")), None)
+            start = max(0.0, main["start_sec"] - 6) if main else None
+        except (ValueError, KeyError):
+            pass
+    if start is None:
+        try:
+            length = mediafile.MediaFile(str(path)).length or 0
+        except Exception:  # noqa: BLE001
+            length = 0
+        start = max(0.0, min(length * 0.35, length - 25))
+    try:
+        r = subprocess.run(
+            [_tool_path("ffmpeg"), "-v", "error", "-ss", f"{start:.2f}", "-t", "25", "-i", str(path),
+             "-map", "0:a:0", "-map_metadata", "-1", "-ac", "1", "-ar", "24000", "-b:a", "48k",
+             "-f", "mp3", "pipe:1"], stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+            **_SUBPROCESS_FLAGS)
+    except FileNotFoundError:
+        raise ValueError(f"FFmpeg not found. {ffmpeg_install_hint()}") from None
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError("couldn't read the audio") from None
+    if len(r.stdout) < 1000:
+        raise ValueError("couldn't read the audio")
+    return r.stdout
+
+
+def detect_moods(paths: list[str] | None = None, again: bool = False, limit: int = 0) -> int:
+    """Have Gemini listen to 25 seconds of each track and name its mood. The
+    clip has no name or tags in it. Moods are kept in the library list only."""
+    if not GEMINI_API_KEY:
+        raise ValueError("This needs a Gemini API key. Add it in Settings.")
+    if paths:
+        tracks = [str(p) for p in paths]
+    else:
+        tracks = [t["path"] for t in library_query({}, limit=100000)["tracks"]
+                  if again or not t["mood"]]
+    if limit:
+        tracks = tracks[:limit]
+    if not tracks:
+        print("  Every track has a mood already")
+        return 0
+    schema = {"type": "OBJECT", "properties": {"mood": {"type": "STRING", "enum": MOODS}},
+              "required": ["mood"]}
+    done = failed = 0
+    progress = _start_progress(len(tracks), "Listening for moods")
+    try:
+        for i, p in enumerate(tracks, 1):
+            name = Path(p).name
+            progress.update(i - 1, f"Listening to {name[:40]}")
+            try:
+                clip = base64.b64encode(_mood_clip(Path(p))).decode()
+            except ValueError as e:
+                print(f"    {C_YELLOW}{name}: {e}{C_RESET}")
+                _report("mood", path=p, file=name, mood="", error=str(e))
+                continue
+            try:
+                got = _gemini_json([
+                    {"text": "Listen to this clip from a DJ's track and choose the one mood that "
+                             "fits a dance floor best: " + ", ".join(MOODS)},
+                    {"inline_data": {"mime_type": "audio/mp3", "data": clip}}], schema)
+                mood = got.get("mood") if isinstance(got, dict) else None
+                if mood not in MOODS:
+                    raise ValueError("Gemini's answer couldn't be read.")
+            except ValueError as e:
+                _report("mood", path=p, file=name, mood="", error=str(e))
+                failed += 1
+                if failed >= 3:  # a key or quota problem: every track would fail
+                    raise
+                continue
+            failed = 0
+            set_track_info([p], mood=mood)
+            done += 1
+            print(f"    {name}: {mood}")
+            _report("mood", path=p, file=name, mood=mood)
+            progress.update(i)
+    finally:
+        _end_progress(progress)
+    print(f"  Found the mood of {done} track(s)")
+    return done
+
+
+def _link() -> None:
+    """Names from modules that use this one too. The package calls this once
+    every module is loaded."""
+    global build_sections
+    from .tracksense import build_sections
