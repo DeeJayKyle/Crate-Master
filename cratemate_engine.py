@@ -147,7 +147,8 @@ TASKS = {
         _dir(o.get("folder"), "source folder"), _library(o), bool(o.get("dry_run"))),
         "Clean up source folder"),
     "convert_flac": (lambda o: cm.batch_convert_flac(
-        _library(o), bool(o.get("dry_run")), keep_original=bool(o.get("keep"))),
+        _library(o), bool(o.get("dry_run")), keep_original=bool(o.get("keep")),
+        convert_cued=bool(o.get("cued"))),
         "Convert FLAC to MP3"),
     "ai_genres": (lambda o: cm.ai_genre_tag(
         _library(o), bool(o.get("dry_run")), organize=bool(o.get("organize"))),
@@ -155,13 +156,40 @@ TASKS = {
     "batch_rename": (lambda o: cm.batch_rename_library(_library(o), bool(o.get("dry_run"))),
                      "Batch rename"),
     "detect_fakes": (_task_detect_fakes, "Detect fake bitrates"),
+    "scan": (lambda o: cm.scan_library(), "Scan library"),
+    "edit_tags": (lambda o: cm.edit_tags(
+        o.get("changes") or {}, bool(o.get("dry_run")), bool(o.get("rename")),
+        str(o.get("operation") or "Edit tags")), "Edit tags"),
+    "serato_backup": (lambda o: cm.backup_serato_now(_library(o)), "Back up Serato"),
+    "serato_restore": (lambda o: cm.restore_serato_backup(o.get("file")), "Restore Serato backup"),
+    "crate": (lambda o: cm.manage_crate(**{k: o[k] for k in (
+        "action", "crate", "name", "into", "order", "paths", "dry_run") if k in o}), "Serato crate"),
+    "smart_crates": (lambda o: cm.refresh_smart_crates(o.get("names"), bool(o.get("dry_run"))),
+                     "Refresh smart crates"),
+    "crate_template": (lambda o: cm.build_template(
+        o.get("levels") or [], str(o.get("root") or ""), o.get("filters"), bool(o.get("dry_run"))),
+        "Crates from a template"),
+    "compare_songs": (lambda o: cm.compare_song_list(
+        str(o.get("text") or ""), str(o.get("file") or ""), bool(o.get("gemini"))),
+        "Compare song list"),
+    "playlist": (lambda o: cm.import_playlist(
+        str(o.get("link") or ""), bool(o.get("dry_run")), bool(o.get("gemini"))), "Playlist link"),
+    "playlists_refresh": (lambda o: cm.refresh_playlists(use_gemini=bool(o.get("gemini"))),
+                          "Refresh playlists"),
+    "spotify_login": (lambda o: cm.spotify_sign_in(str(o.get("client_id") or "")),
+                      "Spotify sign-in"),
+    "watch_import": (lambda o: cm.import_watched(bool(o.get("dry_run"))), "Import new songs"),
+    "crates_catch_up": (lambda o: cm.refresh_own_crates(), "Refresh crates"),
+    "moods": (lambda o: cm.detect_moods(o.get("paths"), bool(o.get("again")),
+                                        int(o.get("limit") or 0)), "Mood"),
+    "sound": (lambda o: cm.analyze_sound(), "Listen to library"),
     "undo": (lambda o: cm.undo_last_operation(), "Undo"),
     "empty_trash": (lambda o: cm.empty_trash(_library(o), bool(o.get("dry_run"))),
                     "Empty trash"),
 }
 
 # Reversing half an undo / half a trash wipe helps nobody: these run to the end.
-UNCANCELLABLE = {"undo", "empty_trash"}
+UNCANCELLABLE = {"undo", "empty_trash", "crate", "serato_restore"}
 
 
 class Engine:
@@ -176,6 +204,7 @@ class Engine:
         self._last_progress = 0.0
         self._task_seq = 0
         self.inflight = 0
+        self.watch_new = 0
         self._inflight_lock = threading.Lock()
 
         cm.HOOKS.confirm = self._ask_confirm
@@ -260,6 +289,12 @@ class Engine:
                          "count": len(e.get("actions", []))}
                         for e in reversed(cm._load_history())],
             "trash": {"files": trash_files, "bytes": trash_bytes},
+            "serato": {"found": bool(cm.find_serato_dirs(lib)),
+                       "follow": bool(cm.load_config().get("serato_follow", True)),
+                       "waiting": cm.serato_queue_size()},
+            "music_folders": [{"path": str(f), "online": f.is_dir()} for f in cm.music_folders()],
+            "watch": {**cm.get_watch_settings(), "new": self.watch_new},
+            "spotify": bool(cm._spotify_state().get("refresh")),
             "task": self._task_info(),
         }
 
@@ -318,6 +353,121 @@ class Engine:
 
     def m_delete_cue_preset(self, p):
         return cm.save_cue_preset(p.get("name"), None)
+
+    def m_library(self, p):
+        """A page of tracks: {"filters", "sort", "desc", "offset", "limit"}."""
+        return cm.library_query(p.get("filters"), p.get("sort") or "artist", bool(p.get("desc")),
+                                int(p.get("offset") or 0), int(p.get("limit") or 100))
+
+    def m_library_facets(self, p):
+        return cm.library_facets()
+
+    def m_library_health(self, p):
+        return cm.library_health()
+
+    def m_track_info(self, p):
+        """Rating, labels or mood: {"paths", "rating", "add_labels", "remove_labels", "mood"}."""
+        cm.set_track_info([str(x) for x in p.get("paths") or []], p.get("rating"),
+                          p.get("add_labels") or (), p.get("remove_labels") or (), p.get("mood"))
+        return {"ok": True}
+
+    def m_set_music_folders(self, p):
+        return [str(f) for f in cm.set_music_folders(p.get("folders") or [])]
+
+    def m_serato_follow(self, p):
+        config = cm.load_config()
+        config["serato_follow"] = bool(p.get("on"))
+        cm.save_config(config)
+        return {"follow": config["serato_follow"]}
+
+    def m_serato_backups(self, p):
+        return {"backups": cm.list_serato_backups(), "running": cm.serato_running()}
+
+    def m_crate_tracks(self, p):
+        return cm.crate_tracks(p.get("file") or "")
+
+    def m_smart_crates(self, p):
+        return {"crates": [{**c, "tracks": self._smart_count(c)} for c in cm.get_smart_crates()],
+                "orders": cm.CRATE_ORDERS,
+                "levels": {k: v[0] for k, v in cm.TEMPLATE_FIELDS.items()}}
+
+    @staticmethod
+    def _smart_count(c):
+        try:
+            return len(cm.smart_crate_tracks(c))
+        except ValueError:
+            return 0
+
+    def m_smart_preview(self, p):
+        tracks = cm.smart_crate_tracks(p.get("crate") or {})
+        return {"total": len(tracks), "tracks": tracks[:50]}
+
+    def m_save_smart_crate(self, p):
+        cm.save_smart_crate(p.get("crate") or {}, bool(p.get("delete")))
+        return self.m_smart_crates({})
+
+    def m_playlists(self, p):
+        return {"playlists": [{k: x.get(k) for k in ("id", "link", "name", "crate", "have", "total")}
+                              for x in cm.get_playlists()],
+                "spotify": bool(cm._spotify_state().get("refresh")),
+                "redirect": cm.SPOTIFY_REDIRECT}
+
+    def m_forget_playlist(self, p):
+        cm.forget_playlist(str(p.get("id")))
+        return self.m_playlists({})
+
+    def m_spotify_logout(self, p):
+        cm.spotify_sign_out()
+        return self.m_playlists({})
+
+    def m_set_watch(self, p):
+        w = cm.set_watch_settings(**p)
+        self.watch_new = len(cm.watch_new_files())
+        return {**w, "new": self.watch_new}
+
+    def m_dismiss_watched(self, p):
+        """Don't offer the songs now in the watch folder."""
+        cm.mark_watched(cm.watch_new_files())
+        self.watch_new = 0
+        return {"new": 0}
+
+    def m_similar(self, p):
+        return cm.similar_tracks(str(p.get("path") or ""), str(p.get("crate") or ""))
+
+    def m_chat(self, p):
+        return cm.assistant_chat(p.get("messages") or [])
+
+    def background(self, wait=time.sleep):
+        """Every few seconds: new songs in the watch folder, and changes that
+        wait for Serato to close. Never runs beside a task."""
+        while True:
+            wait(20)
+            try:
+                self.background_step()
+            except Exception:  # noqa: BLE001 — try again next time
+                traceback.print_exc(file=sys.stderr)
+
+    def background_step(self) -> None:
+        if self.task:
+            return
+        if cm.serato_queue_size() and not cm.serato_running():
+            cm.flush_serato_queue(quiet=True)
+            self.ch.send({"event": "changed"})
+        if cm.load_config().get("crates_waiting") and not cm.serato_running():
+            self._start("crates_catch_up", {})
+            return
+        n = len(cm.watch_new_files())
+        if n and cm.get_watch_settings()["autopilot"]:
+            self._start("watch_import", {"autopilot": True})
+        elif n != self.watch_new:
+            more, self.watch_new = n > self.watch_new, n
+            self.ch.send({"event": "watch", "new": n, "more": more})
+
+    def _start(self, name, opts):
+        try:
+            self.m_run_task({"task": name, "options": opts})
+        except RuntimeError:
+            pass  # the user was quicker
 
     def m_open_path(self, p):
         target = Path(p.get("path") or cm.get_library_dir())
@@ -393,6 +543,11 @@ class Engine:
             elapsed = round(time.time() - self.task["started"], 1)
             self.ch.send({"event": "progress", "done": True})
             declined = bool(self.task and self.task.get("declined"))
+            if name == "watch_import":
+                if opts.get("autopilot") and status != "done":
+                    cm.set_watch_settings(autopilot=False)  # or it would start again at once
+                    print("Autopilot is off now. Turn it on again under Watch folder.")
+                self.watch_new = len(cm.watch_new_files())
             with self._task_lock:
                 self.task = None
             self.ch.send({"event": "task_finished", **info, "status": status,
@@ -461,6 +616,7 @@ def serve() -> None:
     sys.stdout = LogStream(channel)
     cm._disable_colors()
     engine = Engine(channel)
+    threading.Thread(target=engine.background, daemon=True).start()
     channel.send({"event": "ready", "version": cm.VERSION, "protocol": PROTOCOL})
     for line in requests:
         line = line.strip()

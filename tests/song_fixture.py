@@ -82,7 +82,7 @@ def song(parts, bpm=124.0, lead_silence=0.0, tail_silence=0.0, seed=1):
 
 def write_audio(path, y):
     """Encode samples to the format of ``path``."""
-    extra = ["-b:a", "192k"] if path.suffix == ".mp3" else []
+    extra = ["-ar", "44100", "-b:a", "192k"] if path.suffix == ".mp3" else []
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "1",
                     "-i", "pipe:0", *extra, str(path)],
                    input=np.asarray(y, dtype="<f4").tobytes(), check=True)
