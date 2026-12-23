@@ -61,6 +61,8 @@ export interface Track {
   serato_crates: string[];
   /** Its sections were corrected by hand. */
   corrected?: boolean;
+  /** What found the sections. */
+  source?: "hybrid" | "models" | "offline";
   has_cues: boolean;
   can_cue: boolean;
 }
@@ -131,7 +133,7 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
   const targets = source === "library" ? [] : source === "crates" ? ["all-crates"] : source === "crate" ? [crate] : [folder.trim()];
   const nothingChosen = (source === "library" && !app?.track_count) || targets.some((t) => !t) || (source === "crates" && !serato?.crates.length);
   const mine = !!task?.name.startsWith("tracksense");
-  const missing = app && (!app.ffmpeg || !app.librosa);
+  const missing = app && !app.ffmpeg;
   const blocked = !!task || !!missing || nothingChosen || !(opts.cues || opts.comments || opts.crates);
   const settings = JSON.stringify([targets, chosen, opts.pin]);
   const previewSettings = preview && JSON.stringify([preview.options.targets, preview.options.preset, preview.options.pin]);
@@ -159,7 +161,7 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
       />
       {missing && (
         <Callout>
-          {!app.ffmpeg ? <>This needs FFmpeg. {app.ffmpeg_hint}</> : <>The song analysis library is missing from this build.</>}
+          This needs FFmpeg. {app.ffmpeg_hint}
         </Callout>
       )}
 
@@ -257,12 +259,12 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
           <div className="card-title">How it works</div>
           <ol className="steps">
             <li>Finds the tempo, beats and bars, then where the music changes.</li>
-            <li>Names each section, scores its energy 1–10 and marks where vocals are.</li>
+            <li>{HOW[app?.tracksense.using ?? "hybrid"]}</li>
             <li>Click a section in the preview to rename, split or merge it, or to move cues.</li>
             <li>Writes cues, comments and crates when you press “Write cues & tags”.</li>
           </ol>
           <div className="small muted" style={{ marginTop: 10 }}>
-            Section names are an estimate made by listening, so check a few first. Each track takes several seconds once; after that it's remembered.
+            Section names are an estimate made by listening, so check a few first. Each track is listened to once; after that it's remembered.
           </div>
           <div className="row small" style={{ marginTop: 10, color: "var(--green)", alignItems: "flex-start" }}>
             <ShieldCheck size={16} style={{ flex: "none", marginTop: 1 }} />
@@ -317,6 +319,12 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
     </div>
   );
 }
+
+const HOW = {
+  hybrid: "Gemini listens and names each section, scores its energy 1–10 and marks where vocals are. Each one is then put on a real downbeat.",
+  models: "Models on this PC name each section, score its energy 1–10 and mark where vocals are.",
+  offline: "Names each section from loudness and bass, scores its energy 1–10 and marks where vocals are.",
+};
 
 function Results({ run, editable, preset, pin }: { run: Run; editable: boolean; preset: string; pin: boolean }) {
   const [shown, setShown] = useState(PAGE);
@@ -437,6 +445,11 @@ function TrackCard({ track: t, edit, editable, skip, onSkip, onEdit }: { track: 
           {t.intro_bars}B intro
         </span>
         <span className="badge">{t.vocal_tag === "Vocal" ? "Vocal" : "Instrumental"}</span>
+        {t.source === "offline" && (
+          <span className="badge amber" title="Found with the quick analysis on this PC, so names are often wrong. Settings › TrackSense has better ways.">
+            Quick analysis
+          </span>
+        )}
         {label && <span className={`badge ${tone}`}>{label}</span>}
         {editable && edit && (
           <button className="btn ghost sm" onClick={() => onEdit(null)} title="Drop the changes made here">

@@ -112,9 +112,9 @@ def build() -> None:
         "--collect-submodules", "mutagen",
         "--collect-submodules", "cratemate", "--paths", str(ROOT),
         "--collect-all", "ytmusicapi",   # YouTube Music lookups (incl. locale data)
-        # Song sections and fake-bitrate detection (librosa loads parts lazily)
+        # Song sections and fake-bitrate detection (scipy loads parts lazily)
         "--hidden-import", "numpy", "--hidden-import", "scipy.signal",
-        "--hidden-import", "scipy.ndimage", "--collect-all", "librosa",
+        "--hidden-import", "scipy.ndimage",
         "--hidden-import", "scipy.fft", "--collect-all", "soxr",
         "--collect-all", "onnxruntime",  # runs the listening models (neural.py)
         "--hidden-import", "tkinter.filedialog",
@@ -155,9 +155,9 @@ def build_engine(models_dir: Path | None = None) -> Path:
         "--collect-submodules", "mutagen",
         "--collect-submodules", "cratemate", "--paths", str(ROOT),
         "--collect-all", "ytmusicapi",   # YouTube Music lookups (incl. locale data)
-        # Song sections and fake-bitrate detection (librosa loads parts lazily)
+        # Song sections and fake-bitrate detection (scipy loads parts lazily)
         "--hidden-import", "numpy", "--hidden-import", "scipy.signal",
-        "--hidden-import", "scipy.ndimage", "--collect-all", "librosa",
+        "--hidden-import", "scipy.ndimage",
         "--hidden-import", "scipy.fft", "--collect-all", "soxr",
         "--collect-all", "onnxruntime",  # runs the listening models (neural.py)
         "--exclude-module", "tkinter",
@@ -178,7 +178,7 @@ def build_engine(models_dir: Path | None = None) -> Path:
                            capture_output=True, text=True, timeout=120)
     if '"pong": true' not in reply.stdout:
         sys.exit(f"engine ping failed:\n{reply.stdout}\n{reply.stderr}")
-    # librosa and scipy load parts on first use: run them for real.
+    # scipy loads parts on first use: run them for real.
     audio = subprocess.run([str(exe), "--check-audio"], capture_output=True, text=True, timeout=300)
     if "audio OK" not in audio.stdout:
         sys.exit(f"engine audio check failed:\n{audio.stdout}\n{audio.stderr}")

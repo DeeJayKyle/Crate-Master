@@ -72,7 +72,7 @@ def _straight_line(beats):
     return best
 
 
-def beat_grid(beat_odds, mix, duration: float):
+def beat_grid(beat_odds, mix, duration: float, rate: int = SR):
     """(beat times, bpm, steady). A steady track gets one exact grid, like the
     grids DJ software uses; a drifting one keeps its beats as heard."""
     import numpy as np
@@ -99,12 +99,12 @@ def beat_grid(beat_odds, mix, duration: float):
         period = 60 / bpm
         first = middle - period * round((middle - first) / period)
     # The beat curve has 20 ms steps. The sound itself says exactly where hits start.
-    hop = 128
+    hop = 128 * rate // SR
     x = mix.astype(np.float32) / (32768.0 if mix.dtype.kind == "i" else 1.0)
     n = len(x) // hop
     level = np.log10((np.diff(x[:n * hop], prepend=0).reshape(n, hop) ** 2).mean(axis=1) + 1e-7)
     jump = np.maximum(np.diff(level, prepend=level[0]), 0)
-    at = (np.arange(n) + 0.5) * hop / SR
+    at = (np.arange(n) + 0.5) * hop / rate
     phase = (at - first + period / 2) % period - period / 2
     near = np.abs(phase) < 0.04
     bins = np.round((phase[near] + 0.04) / 0.002).astype(int)
@@ -532,7 +532,7 @@ def _name_pop(segs: list[dict], quiet: float, loud: float, top: float) -> None:
 
 # The names above are the ones the models and the measurements give. These are the
 # names CrateMate shows; the ones not listed here keep theirs.
-RENAMED = {"Buildup": "Build-Up", "Groove": "Instrumental", "Post-Chorus": "Instrumental",
+RENAMED = {"Groove": "Instrumental", "Post-Chorus": "Instrumental",
            "Break": "Breakdown"}
 STEMS = ("drums", "bass", "vocals", "other")
 
@@ -655,22 +655,23 @@ _MINOR = (1.00, 0.10, 0.45, 0.80, 0.10, 0.60, 0.15, 0.85, 0.45, 0.20, 0.55, 0.25
 _MAJOR = (1.00, 0.10, 0.50, 0.10, 0.75, 0.60, 0.10, 0.85, 0.10, 0.55, 0.15, 0.35)
 
 
-def camelot_of(stems) -> str:
-    """The key as a Camelot code, from the stems that play notes. An estimate,
-    used for ordering while a file has no key of its own."""
+def camelot_of(x, rate: int = SR) -> str:
+    """The key as a Camelot code, from the sound that plays notes (16 bit or -1 to 1).
+    An estimate, used for ordering while a file has no key of its own."""
     import numpy as np
     from scipy import fft
     notes = np.zeros(120)
-    size, step = 16384, 16384 * 4
-    freqs = np.arange(size // 2 + 1) * SR / size
+    size = 16384 * rate // SR
+    step = size * 4
+    freqs = np.arange(size // 2 + 1) * rate / size
+    full = 32768 if x.dtype.kind == "i" else 1
     use = (freqs > 55) & (freqs < 2100)
     pitch = 12 * np.log2(freqs[use] / 440) + 69
-    x = stems[1].astype(np.int32) + stems[2] + stems[3]
     window = np.hanning(size)
     for a in range(0, len(x) - size, step):
-        mag = np.abs(fft.rfft(x[a:a + size] / 32768 * window))[use]
+        mag = np.abs(fft.rfft(x[a:a + size] / full * window))[use]
         top = mag.max()
-        if top > 1:
+        if top > rate / SR:
             notes += np.bincount(np.round((pitch % 12) * 10).astype(int) % 120,
                                  np.sqrt(mag / top), 120)
     if not notes.any():
@@ -777,7 +778,7 @@ def analyse(heard: dict, mix) -> dict:
     return {
         "bpm": bpm, "steady": steady,
         "dance": bool(steady and heard["is_club"] >= 0.5 and kicks.mean() > 0.3),
-        "duration": round(dur, 2), "camelot": camelot_of(stems), "sound": sound_of(mix, stems),
+        "duration": round(dur, 2), "camelot": camelot_of(stems[1].astype(np.int32) + stems[2] + stems[3]), "sound": sound_of(mix, stems),
         "downbeats": [round(float(d), 3) for d in downs],
         "bar_energy": [round(float(e), 3) for e in energy],
         "bar_stems": {k: [round(float(v), 2) for v in stem[k]] for k in STEMS},

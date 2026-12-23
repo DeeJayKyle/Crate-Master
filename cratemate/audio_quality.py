@@ -5,6 +5,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from . import dsp
 from .core import (
     C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress, _path_key, _print,
     _report, _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint, find_audio_files,
@@ -487,7 +488,6 @@ def _sound_vector(path: Path):
     """What a track sounds like: timbre, brightness, texture and rhythm of 60
     seconds from its middle."""
     import numpy as np
-    librosa = _tracksense_libs()
     y = _decode_mono(path)
     if len(y) < _TS_SR * 5:
         raise ValueError("too short")
@@ -495,13 +495,13 @@ def _sound_vector(path: Path):
     y = np.array(y[max(0, mid - half):mid + half])
     if float(np.abs(y).max()) < 1e-4:
         raise ValueError("silent")
-    S = np.abs(librosa.stft(y, n_fft=2048, hop_length=1024))
-    mel = librosa.feature.melspectrogram(S=S ** 2, sr=_TS_SR, n_mels=64)
-    db = librosa.power_to_db(mel, ref=np.max)
-    mfcc = librosa.feature.mfcc(S=db, n_mfcc=20)[1:]
-    contrast = librosa.feature.spectral_contrast(S=S, sr=_TS_SR)
-    centroid = librosa.feature.spectral_centroid(S=S, sr=_TS_SR)
-    onset = librosa.onset.onset_strength(S=db, sr=_TS_SR)
+    S = dsp.stft_mag(y, hop=1024)
+    mel = dsp.mel(S ** 2)
+    db = dsp.db(mel, mel.max())
+    mfcc = dsp.mfcc(db, 20)[1:]
+    contrast = dsp.contrast(S)
+    centroid = dsp.centroid(S)
+    onset = dsp.onset(db)
     low = mel[:6].sum() / max(1e-9, mel.sum())
     pulse = np.fft.rfft(onset - onset.mean(), 1024)
     pulse = np.abs(pulse[2:42])
@@ -604,9 +604,9 @@ def similar_tracks(path: str = "", crate: str = "", limit: int = 30) -> dict:
 def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
-    global _TS_SR, _camelot_distance, _crate_paths, _decode_mono, _own_crate, _tracksense_libs
+    global _TS_SR, _camelot_distance, _crate_paths, _decode_mono, _own_crate
     from .crates import _camelot_distance, _crate_paths, _own_crate
-    from .tracksense import _TS_SR, _decode_mono, _tracksense_libs
+    from .tracksense import _TS_SR, _decode_mono
 
 
 def next_tracks(path: str, limit: int = 12) -> list[dict]:

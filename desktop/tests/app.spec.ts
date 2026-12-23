@@ -255,14 +255,14 @@ files = sorted(songs.glob("*.mp3"))
   const results = page.getByTestId("results");
   await expect(page.getByTestId("stat-tracks-analysed")).toContainText("2", { timeout: 150_000 });
   const card = page.getByTestId("ts-track").filter({ hasText: "Signal" });
-  await expect(card.getByTestId("ts-section")).toHaveText([/^$/, /^Intro · 16B/, /^Verse · 16B/, /^Build-Up · 8B/, /^Main Drop · 16B/, /^Breakdown · 16B/, /^Build-Up · 8B/, /^Drop · 16B/, /^Outro · 16B/, /^$/]);
+  await expect(card.getByTestId("ts-section")).toHaveText([/^$/, /^Intro · 16B/, /^Verse · 16B/, /^Buildup · 8B/, /^Drop · 16B/, /^Breakdown · 16B/, /^Buildup · 8B/, /^Drop · 16B/, /^Outro · 16B/, /^$/]);
   await expect(card).toContainText("124 BPM");
 
   // Rename the verse, split it, and move a cue inside it.
   await card.getByTestId("ts-section").nth(2).click();
   const editor = page.getByTestId("ts-editor");
   await editor.getByTestId("ts-relabel").selectOption("Solo");
-  await expect(card).toContainText("Intro→Solo→Build-Up");
+  await expect(card).toContainText("Intro→Solo→Buildup");
   await editor.getByTestId("ts-bar").selectOption("8");
   await editor.getByTestId("ts-pad").selectOption("2");
   await expect(card.locator(".ts-cue").nth(1)).toContainText("Solo + 8");

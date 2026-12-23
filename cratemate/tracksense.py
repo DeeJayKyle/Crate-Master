@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import neural, structure
+from . import dsp, neural, structure
 from .core import (
     CONFIG_DIR, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress,
     _path_key, _report, _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint,
@@ -21,7 +21,11 @@ from .loudness import measure_loudness
 from .db import TRACKSENSE_CACHE_PREFIX, camelot_key, catalog, fold_bpm, save_catalog_cache, user_mood
 from .crate_manager import axis_crates_for
 from .genres import artist_country, split_country_genre
-from .moods import classify_mood, mood_hint
+from .moods import classify_mood, mood_hint, mood_named
+from .hybrid import (
+    HYBRID_WORKERS, HybridUnavailable, _state_model, gemini_listen, hybrid_off, hybrid_reset, merge_sections,
+    snap_sections,
+)
 from .dj_export import (
     SERATO_CUE_EXTENSIONS, energy_comment, export_serato_crates,
     read_serato_cues, resolve_cue_targets, write_energy_comment, write_serato_cues,
@@ -29,35 +33,41 @@ from .dj_export import (
 
 # ── SONG SECTIONS & CUE POINTS ──────────────────────────────────────────────
 #
-# Finds a track's beats, bars and sections (Intro, Build-Up, Drop...), scores
+# Finds a track's beats, bars and sections (Intro, Buildup, Drop...), scores
 # energy 1–10, marks where vocals are active, and turns the sections into hot
 # cues for Serato. Beats, bars and energy are measured; the section names are
 # an estimate, which is why everything can be previewed and edited first.
 
-SECTION_LABELS = ("Intro", "Build-Up", "Drop", "Main Drop", "Verse", "Pre-Chorus", "Chorus",
-                  "Breakdown", "Bridge", "Solo", "Instrumental", "Vocal Break", "Fade Out", "Outro")
 SECTION_COLORS = {  # default colours; Trim is the silence around the music, not a section
-    "Intro": "#22C55E", "Build-Up": "#F59E0B", "Drop": "#EF4444", "Main Drop": "#B91C1C",
-    "Verse": "#3B82F6", "Pre-Chorus": "#6366F1", "Chorus": "#EC4899", "Breakdown": "#06B6D4",
-    "Bridge": "#A855F7", "Solo": "#84CC16", "Instrumental": "#14B8A6", "Vocal Break": "#E879F9",
-    "Fade Out": "#94A3B8", "Outro": "#64748B", "Trim": "#334155",
+    "Intro": "#22C55E", "Verse": "#3B82F6", "Pre-Chorus": "#6366F1", "Chorus": "#EC4899",
+    "Post-Chorus": "#F43F5E", "Bridge": "#A855F7", "Instrumental": "#14B8A6",
+    "Breakdown": "#06B6D4", "Buildup": "#F59E0B", "Drop": "#EF4444", "Groove": "#10B981",
+    "Break": "#F97316", "Outro": "#64748B",
+    # Finer kinds, which only the listening models tell apart.
+    "Main Drop": "#B91C1C", "Solo": "#84CC16", "Vocal Break": "#E879F9", "Fade Out": "#94A3B8",
+    "Trim": "#334155",
 }
+SECTION_LABELS = tuple(k for k in SECTION_COLORS if k != "Trim")
 # Special kinds that also count as the plainer one: "the second drop" of a cue
 # preset is the second drop, whether or not it is the main one.
 _KIND_OF = {"Main Drop": "Drop", "Fade Out": "Outro", "Vocal Break": "Breakdown",
-            "Solo": "Instrumental"}
-TRACKSENSE_VERSION = 4          # raise to re-analyse everything
-_SIMPLE_VERSION = 2             # the same for the analysis without the models
+            "Break": "Breakdown", "Solo": "Instrumental", "Post-Chorus": "Instrumental"}
+# Raise one to have tracks analysed that way again. Each way has a number of its own, as
+# results are stored under it.
+HYBRID_VERSION = 5              # Gemini listens, this PC measures
+TRACKSENSE_VERSION = 4          # the listening models
+_SIMPLE_VERSION = 6             # quick, on this PC alone
+TRACKSENSE_MODES = {"hybrid": "Hybrid Gemini + Beat-Snap", "models": "Offline listening models",
+                    "offline": "Offline quick"}
 TRACKSENSE_MIN_SECS = 30
 TRACKSENSE_MAX_SECS = 20 * 60    # longer files are mixes, not songs
 VOCAL_SHARE = 0.2               # of a section's bars, to call it vocal
-_TS_SR = 22050
-_TS_HOP = 512
+_TS_SR, _TS_HOP = dsp.SR, dsp.HOP
 
 
 def section_label(name) -> str | None:
-    """A section type by its name, or by the name it had before 3.1."""
-    name = structure.RENAMED.get(name, name)
+    """A section type by its name, or by the one it had in 3.1."""
+    name = "Buildup" if name == "Build-Up" else name
     return name if name in SECTION_COLORS else None
 
 
@@ -66,7 +76,7 @@ def section_colors() -> dict[str, str]:
     saved = load_config().get("section_colors")
     out = dict(SECTION_COLORS)
     for k, v in (saved.items() if isinstance(saved, dict) else ()):
-        k = "Build-Up" if k == "Buildup" else k  # its name before 3.1
+        k = section_label(k) or k
         if k in out and isinstance(v, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", v):
             out[k] = v.upper()
     return out
@@ -86,22 +96,6 @@ def set_section_colors(colors: dict | None) -> dict[str, str]:
                                     if v.upper() != SECTION_COLORS.get(k)}
     save_config(config)
     return section_colors()
-
-
-def _tracksense_libs():
-    """librosa, imported on first use (it takes a few seconds to load)."""
-    os.environ.setdefault("NUMBA_CACHE_DIR", str(CONFIG_DIR / "numba"))
-    try:
-        import librosa
-        import librosa.beat
-        import librosa.decompose
-        import librosa.feature
-        import librosa.onset
-        import scipy.signal
-        return librosa
-    except ImportError as e:
-        raise ValueError(f"Song section detection needs librosa and scipy ({e}). "
-                         "Install with: pip install librosa scipy") from e
 
 
 def _audio_fingerprint(filepath: Path) -> str:
@@ -141,12 +135,48 @@ def _tracksense_cached(filepath: Path) -> tuple[str, dict | None]:
     st = Path(filepath).stat()
     known = cache.get(f"{TRACKSENSE_CACHE_PREFIX}file:{filepath}") or {}
     key = str(known.get("key", ""))
-    version = TRACKSENSE_VERSION if neural.neural_ready() else _SIMPLE_VERSION
-    if known.get("stamp") != [st.st_size, st.st_mtime_ns] or \
-            not key.startswith(f"{TRACKSENSE_CACHE_PREFIX}{version}:"):
-        key = f"{TRACKSENSE_CACHE_PREFIX}{version}:{_audio_fingerprint(filepath)}"
-        _remember_audio(filepath, key)
-    return key, analysis_of(key)
+    sound = key[len(TRACKSENSE_CACHE_PREFIX):].partition(":")[2]
+    if known.get("stamp") != [st.st_size, st.st_mtime_ns] or not sound:
+        sound = _audio_fingerprint(filepath)
+        key = ""
+    # A track is analysed once: whichever good analysis there is counts, before a quick one.
+    order = (TRACKSENSE_VERSION, HYBRID_VERSION) if get_tracksense_mode() == "models" else \
+        (HYBRID_VERSION, TRACKSENSE_VERSION)
+    keys = [f"{TRACKSENSE_CACHE_PREFIX}{v}:{sound}" for v in (*order, _SIMPLE_VERSION)]
+    best = next((k for k in keys if k in catalog()), keys[0])
+    if key != best:
+        _remember_audio(filepath, best)
+    return best, analysis_of(best)
+
+
+def get_tracksense_mode() -> str:
+    mode = load_config().get("tracksense_mode")
+    return mode if mode in TRACKSENSE_MODES else "hybrid"
+
+
+def set_tracksense_mode(mode: str) -> str:
+    if mode not in TRACKSENSE_MODES:
+        raise ValueError(f"Unknown TrackSense mode: {mode}")
+    config = load_config()
+    config["tracksense_mode"] = mode
+    save_config(config)
+    return mode
+
+
+def _usable_mode() -> str:
+    """The mode that will really be used: without a key or models it is the quick one."""
+    mode = get_tracksense_mode()
+    if mode == "hybrid" and hybrid_off() or mode == "models" and not neural.neural_ready():
+        return "offline"
+    return mode
+
+
+def tracksense_status() -> dict:
+    """For Settings and the start of a run."""
+    return {"mode": get_tracksense_mode(), "using": _usable_mode(), "modes": TRACKSENSE_MODES,
+            "models": neural.neural_ready(), "beats": neural.beats_ready(),
+            "hardware": neural.hardware_mode() if neural.beats_ready() else "",
+            "hybrid_off": hybrid_off(), "model": _state_model()}
 
 
 # ── corrections: sections put right by hand stay right ──
@@ -235,20 +265,15 @@ def _beat_grid(y, onset, beats):
     fps = _TS_SR / _TS_HOP
     period0 = float(np.median(np.diff(beats)))
     bpm0 = 60.0 / period0
-    import librosa
     from scipy.ndimage import uniform_filter1d
-    from scipy.signal import butter, find_peaks, sosfilt
+    from scipy.signal import butter, find_peaks, sosfilt, zoom_fft
     # Tempos whose beats, halves and quarters line up over the whole track.
-    t = np.arange(len(onset)) / fps
     env = (onset - onset.mean()).astype(np.float32)
 
     def strength(bpms):
         total = np.zeros(len(bpms))
         for h in (1, 2, 4):
-            out = np.zeros(len(bpms))
-            for i in range(0, len(bpms), 64):
-                out[i:i + 64] = np.abs(np.exp(
-                    (-2j * np.pi * h * np.outer(bpms[i:i + 64] / 60.0, t)).astype(np.complex64)) @ env)
+            out = np.abs(zoom_fft(env, [h * bpms[0] / 60, h * bpms[-1] / 60], len(bpms), fs=fps, endpoint=True))
             total += out / (out.max() + 1e-9)
         return total
 
@@ -262,9 +287,7 @@ def _beat_grid(y, onset, beats):
     # position against the grid in every part (compared at sixteenth notes).
     block = 64
     ffps = _TS_SR / block
-    flux = librosa.onset.onset_strength(
-        S=np.log1p(200 * np.abs(librosa.stft(y, n_fft=512, hop_length=block))),
-        sr=_TS_SR, hop_length=block, center=False)
+    flux = dsp.onset(np.log1p(200 * dsp.stft_mag(y, 512, block)), lag=0)
     flux = np.maximum(flux - np.median(flux), 0)
     hits = np.flatnonzero(flux)
     size = max(int(ffps * 15), 1)
@@ -353,15 +376,17 @@ def _checkerboard_novelty(S, half: int):
                        for i in range(n)], 0) / np.abs(kernel).sum()
 
 
-def _vocal_activity(librosa, mag, freqs):
+def _vocal_activity(mag, freqs):
     """Per-frame vocal likelihood 0–1. Voices are harmonic, sit between 300 Hz
     and 3.4 kHz, and glide in pitch where synths hold still."""
     import numpy as np
-    from scipy.ndimage import uniform_filter1d
+    from scipy.ndimage import median_filter, uniform_filter1d
     band = (freqs >= 300) & (freqs <= 3400)
     B = mag[band]
-    harm, perc = librosa.decompose.hpss(B, kernel_size=(17, 31), margin=1.0)
-    he, pe = (harm ** 2).sum(0), (perc ** 2).sum(0)
+    # Held notes are level along time, hits along frequency.
+    held, hits = median_filter(B, (1, 17)) ** 2, median_filter(B, (31, 1)) ** 2
+    harm = B * held / (held + hits + 1e-20)
+    he, pe = (harm ** 2).sum(0), ((B - harm) ** 2).sum(0)
     total = (mag[(freqs >= 120)] ** 2).sum(0) + 1e-9
     share = he / total
     tonal = he / (he + pe + 1e-9)
@@ -457,32 +482,63 @@ def classify_sections(segs: list[dict], dance: bool) -> list[str]:
 
 
 def analyze_tracksense(filepath: str | Path, use_cache: bool = True, tick=None) -> dict:
-    """Beats, bars, sections, energy and vocal activity of one track.
-
-    Four stems, downbeats and sections come from the models in neural.py;
-    without them a simpler analysis is used. ``tick(share, stage)`` hears how
+    """Beats, bars, sections, energy and vocal activity of one track, in the way chosen
+    in Settings; the quick analysis on this PC when that isn't possible. ``tick(share, stage)`` hears how
     far it is and may raise to stop. Raises ValueError with a readable reason
     when a track can't be analysed. Results are cached by the audio's hash in
     catalog.db.
     """
     filepath = Path(filepath)
     key, cached = _tracksense_cached(filepath)
-    if cached and use_cache:
+    mode, note = _usable_mode(), ""
+    sound = key.rpartition(":")[2]
+    quick = f"{TRACKSENSE_CACHE_PREFIX}{_SIMPLE_VERSION}:{sound}"
+    if cached and use_cache and (key != quick or mode == "offline"):
         return json.loads(json.dumps(cached))
-    if neural.neural_ready():
+    if mode == "hybrid":
+        try:
+            ts = analyze_tracksense_hybrid(filepath, tick)
+        except HybridUnavailable as e:
+            mode, note = "offline", str(e)
+            if cached and use_cache:
+                return {**json.loads(json.dumps(cached)), "note": note}
+    if mode == "models":
         y = neural.decode_stereo(filepath, TRACKSENSE_MAX_SECS + 5)
         _check_length(y.shape[1] / neural.SR)
         if float(abs(y).max()) < 1e-3:
             raise ValueError("silent file")
         heard = neural.listen(y, tick)
         ts = {"version": TRACKSENSE_VERSION, **structure.analyse(heard, y.mean(axis=0))}
-    else:
-        ts = _simple_analysis(filepath)
+    elif mode == "offline":
+        ts = _simple_analysis(filepath, tick=tick)
+    # Stored as what it is: after a quick one, a later run still asks Gemini.
+    key = f"{TRACKSENSE_CACHE_PREFIX}{ts['version']}:{sound}"
     # The finished list too, for anything that reads catalog.db.
     ts["sections"] = [{k: v for k, v in s.items() if k != "color"}
                       for s in build_sections(ts)["sections"]]
     catalog()[key] = {"t": int(time.time()), "ts": ts}
-    return json.loads(json.dumps(_corrected(key, ts)))
+    _remember_audio(filepath, key)
+    return {**json.loads(json.dumps(_corrected(key, ts))), **({"note": note} if note else {})}
+
+
+def analyze_tracksense_hybrid(filepath: str | Path, tick=None) -> dict:
+    """Gemini names the sections, vocals, energy and mood; the bars are measured here, and
+    every section starts on one of them. Raises HybridUnavailable when Gemini can't be used."""
+    filepath = Path(filepath)
+    if hybrid_off():
+        raise HybridUnavailable(hybrid_off())
+    with _MEASURING:  # the network waits for many tracks at once, the processor doesn't
+        ts = measure_track(filepath, sung=False, tick=tick)
+    heard = gemini_listen(filepath, ts["duration"], ts["bpm"], tick)
+    downs = ts["downbeats"]
+    bars = snap_sections(heard["sections"], downs, ts.pop("bars")["change"])
+    start, end = ts["trim"]
+    voices = [[max(start, a), min(end, b)] for a, b in heard["vocal_segments"] if b > start and a < end]
+    return {**ts, "version": HYBRID_VERSION, "model": heard["model"], "mood": heard["mood"],
+            "vocal_segments": voices, "marks": merge_sections(heard["sections"], bars, len(downs))}
+
+
+_MEASURING = threading.Semaphore(max(1, min(3, (os.cpu_count() or 2) // 2)))
 
 
 def _check_length(dur: float) -> None:
@@ -492,18 +548,33 @@ def _check_length(dur: float) -> None:
         raise ValueError("longer than 20 minutes — looks like a mix, not a song")
 
 
-def _simple_analysis(filepath: Path) -> dict:
-    """The analysis without the listening models: from the full mix alone."""
-    librosa = _tracksense_libs()
+def _fold_bars(downbeats, bpm: float, change, genre: str):
+    """Counts bars at half or double speed where the tempo is outside the range set in
+    Settings. Of every two bars, the one where the music changes more starts the long one."""
     import numpy as np
-    from scipy.signal import find_peaks
+    want = fold_bpm(bpm, genre)
+    while want < bpm * 0.75:
+        bpm, downbeats = bpm / 2, downbeats[_novelty_phase(change, 2)::2]
+        change = change[_novelty_phase(change, 2)::2]
+    while want > bpm * 1.5:
+        half = np.append(np.diff(downbeats), 240 / bpm) / 2
+        bpm, downbeats = bpm * 2, np.stack([downbeats, downbeats + half], 1).ravel()
+    return downbeats, round(bpm, 3)
 
+
+def measure_track(filepath: Path, sung: bool = True, tick=None) -> dict:
+    """Beats, bars, loudness and changes, measured on this PC. ``sung``: also look for
+    voices. The beat model finds the beats and bars where it is installed; without it
+    they come from the kick and the changes in the music, which goes wrong more often."""
+    import numpy as np
+
+    say = tick or (lambda share, text: None)
     y = _decode_mono(filepath)
     dur = len(y) / _TS_SR
     _check_length(dur)
     fps = _TS_SR / _TS_HOP
-    mag = np.abs(librosa.stft(y, n_fft=2048, hop_length=_TS_HOP)).astype(np.float32)
-    freqs = librosa.fft_frequencies(sr=_TS_SR, n_fft=2048)
+    mag = dsp.stft_mag(y)
+    freqs = dsp.freqs()
     power = mag ** 2
     rms_db = 10 * np.log10(power.sum(0) / (2048 ** 2 * 0.1875) + 1e-10)
     top_db = float(np.percentile(rms_db, 95))
@@ -512,14 +583,18 @@ def _simple_analysis(filepath: Path) -> dict:
     audible = np.flatnonzero(rms_db > max(top_db - 45, -70))
     t0, t1 = audible[0] / fps, min(dur, (audible[-1] + 1) / fps)
 
-    mel_db = librosa.power_to_db(librosa.feature.melspectrogram(S=power, sr=_TS_SR, n_mels=64))
-    onset = librosa.onset.onset_strength(S=mel_db, sr=_TS_SR, hop_length=_TS_HOP)
-    _, frames = librosa.beat.beat_track(onset_envelope=onset, sr=_TS_SR,
-                                        hop_length=_TS_HOP, start_bpm=124, trim=False)
-    beats = np.asarray(frames) / fps
-    if len(beats) < 32:
-        raise ValueError("no steady beat found")
-    beats, bpm, steady = _beat_grid(y, onset, beats)
+    mel_db = dsp.db(dsp.mel(power))
+    onset = dsp.onset(mel_db)
+    down_odds = None
+    if neural.beats_ready():
+        say(0.1, "Finding downbeats")
+        beat_odds, down_odds = neural.beat_odds(y, _TS_SR)
+        beats, bpm, steady = structure.beat_grid(beat_odds, y, dur, _TS_SR)
+    else:
+        beats = dsp.beat_track(onset, fps) / fps
+        if len(beats) < 32:
+            raise ValueError("no steady beat found")
+        beats, bpm, steady = _beat_grid(y, onset, beats)
     beat_len = 60.0 / bpm
     beats = beats[(beats >= t0 - 0.06) & (beats < t1 - beat_len * 0.5)]
     if len(beats) < 32:
@@ -528,10 +603,10 @@ def _simple_analysis(filepath: Path) -> dict:
     # ── features per beat ──
     bass = 10 * np.log10(power[(freqs >= 30) & (freqs < 150)].sum(0) + 1e-6)
     treble = 10 * np.log10(power[freqs >= 4000].sum(0) + 1e-6)
-    chroma = librosa.feature.chroma_stft(S=power, sr=_TS_SR, tuning=0.0)
-    mfcc = librosa.feature.mfcc(S=mel_db, n_mfcc=13)[1:]
-    flat = librosa.feature.spectral_flatness(S=mag)[0]
-    vocal = _vocal_activity(librosa, mag, freqs)
+    chroma = dsp.chroma(power)
+    mfcc = dsp.mfcc(mel_db, 13)[1:]
+    flat = dsp.flatness(mag)
+    vocal = _vocal_activity(mag, freqs) if sung else np.zeros(mag.shape[1])
     fb = np.clip(np.round(np.append(beats, beats[-1] + beat_len) * fps).astype(int),
                  0, mag.shape[1] - 1)
 
@@ -554,11 +629,18 @@ def _simple_analysis(filepath: Path) -> dict:
 
     # ── bars: the downbeat is where the music changes ──
     change = _change_curve(features(fb), 8)
-    down = _novelty_phase(change, 4)
-    downbeats = beats[down::4]
+    at = np.arange(_novelty_phase(change, 4), len(beats), 4) if down_odds is None \
+        else structure.bar_starts(beats, down_odds)
+    downbeats = beats[at]
     # Up to three beats before the first downbeat belong to an earlier bar.
-    if len(downbeats) > 1 and len(beats) - (down + 4 * (len(downbeats) - 1)) < 3:
-        downbeats = downbeats[:-1]
+    if len(downbeats) > 1 and len(beats) - at[-1] < 3:
+        downbeats, at = downbeats[:-1], at[:-1]
+    try:
+        genre = open_media(filepath).genre or ""
+    except Exception:  # noqa: BLE001 — no readable tags
+        genre = ""
+    downbeats, bpm = _fold_bars(downbeats, bpm, change[at], genre)
+    beat_len = 60.0 / bpm
     n_bars = len(downbeats)
     if n_bars < 8:
         raise ValueError("too short to find sections")
@@ -567,24 +649,11 @@ def _simple_analysis(filepath: Path) -> dict:
     be = np.clip(np.round(edges_t * fps).astype(int), 0, mag.shape[1] - 1)
     F = features(be)
 
-    # ── boundaries: self-similarity, checkerboard novelty, snapped to phrases ──
+    # ── how much the music changes at each bar: self-similarity, checkerboard novelty ──
     dist = np.sqrt(np.maximum(((F[:, :, None] - F[:, None, :]) ** 2).sum(0), 0))
     S = np.exp(-dist / (np.median(dist[dist > 0]) if (dist > 0).any() else 1.0))
     nov = _checkerboard_novelty(S, 4) + _checkerboard_novelty(S, 8)
     nov = nov / (nov.max() + 1e-9) + 0.6 * (lambda c: c / (c.max() + 1e-9))(_change_curve(F, 4))
-    phrase = _novelty_phase(nov, 8) if n_bars >= 24 else 0
-    peaks, _ = find_peaks(np.concatenate([[0], nov, [0]]), prominence=0.16 * nov.max(),
-                          distance=3)
-    cuts = {0}
-    for p in sorted(peaks - 1, key=lambda q: -nov[q]):
-        p = int(p)
-        near8 = phrase + round((p - phrase) / 8) * 8
-        near4 = phrase + round((p - phrase) / 4) * 4
-        cut = near8 if abs(near8 - p) <= 1 else near4 if abs(near4 - p) <= 1 else p
-        if 4 <= cut <= n_bars - 2 and all(abs(cut - c) >= 4 for c in cuts if c):
-            cuts.add(cut)
-    cuts = sorted(cuts) + [n_bars]
-
     # ── measurements per bar ──
     b_rms, b_bass, b_treb = per(rms_db, be), per(bass, be), per(treble, be)
     b_on = per(onset, be)
@@ -602,32 +671,57 @@ def _simple_analysis(filepath: Path) -> dict:
     folded = _fold(low_on, fps, beat_len, 8) if steady else np.ones(8)
     dance = bool(steady and folded.max() > 2.2 * folded.mean() and 100 <= bpm <= 180)
 
-    segs = []
-    for a, b in zip(cuts[:-1], cuts[1:]):
-        q = max(1, (b - a) // 4)
-        lift = lambda x: float(x[b - q:b].mean() - x[a:a + q].mean())  # noqa: E731
-        rise = lift(level) + 0.5 * lift(np.clip(b_on / ref_on, 0, 1.5)) \
-            + 0.3 * lift(np.clip(1 - (b_treb.max() - b_treb) / 24, 0, 1))
-        segs.append({"bars": b - a, "level": float(level[a:b].mean()),
-                     "bass": float(basslv[a:b].mean()), "rise": max(-1.0, min(1.0, rise)),
-                     "vocal": float(b_voc[a:b].mean())})
-    marks = [{"label": lab, "bar": int(a)} for lab, a in zip(classify_sections(segs, dance), cuts)]
-    # Neighbours with the same name are one section.
-    marks = [m for i, m in enumerate(marks) if not i or m["label"] != marks[i - 1]["label"]]
-
     end = float(edges_t[-1]) if t1 < edges_t[-1] + bar_len else float(t1)
-    ts = {
-        "version": _SIMPLE_VERSION, "bpm": bpm, "steady": steady, "dance": dance,
-        "duration": round(dur, 2),
+    return {
+        "bpm": bpm, "steady": steady, "dance": dance, "duration": round(dur, 2),
         "downbeats": [round(float(d), 3) for d in downbeats],
         "bar_energy": [round(float(e), 3) for e in energy],
         "trim": [round(float(t0), 3) if t0 > beat_len else 0.0,
                  round(max(end, float(t1)), 3) if dur - max(end, t1) > beat_len else round(dur, 2)],
-        "vocal_segments": _vocal_segments(vocal, fps, t0, t1),
-        "sound": structure.sound_of(y, sr=_TS_SR),
-        "marks": structure.refine_sections(marks, n_bars, energy, b_voc, b_rms),
+        "camelot": structure.camelot_of(y, _TS_SR), "sound": structure.sound_of(y, sr=_TS_SR),
+        "vocal_segments": _vocal_segments(vocal, fps, t0, t1) if sung else [],
+        # For naming the sections; not stored.
+        "bars": {"change": nov / (nov.max() + 1e-9), "level": level, "bass": basslv, "sung": b_voc,
+                 "hits": np.clip(b_on / ref_on, 0, 1.5),
+                 "treble": np.clip(1 - (b_treb.max() - b_treb) / 24, 0, 1)},
     }
-    return ts
+
+
+def _simple_analysis(filepath: Path, measured: dict | None = None, tick=None) -> dict:
+    """The quick analysis on this PC: sections from where the mix changes and how loud,
+    deep and sung each part is."""
+    import numpy as np
+    from scipy.signal import find_peaks
+    ts = measured or measure_track(filepath, tick=tick)
+    bars = ts["bars"]
+    nov, level = bars["change"], bars["level"]
+    n_bars = len(ts["downbeats"])
+    phrase = _novelty_phase(nov, 8) if n_bars >= 24 else 0
+    peaks, _ = find_peaks(np.concatenate([[0], nov, [0]]), prominence=0.16 * nov.max(),
+                          distance=3)
+    cuts = {0}
+    for p in sorted(peaks - 1, key=lambda q: -nov[q]):
+        p = int(p)
+        near8 = phrase + round((p - phrase) / 8) * 8
+        near4 = phrase + round((p - phrase) / 4) * 4
+        cut = near8 if abs(near8 - p) <= 1 else near4 if abs(near4 - p) <= 1 else p
+        if 4 <= cut <= n_bars - 2 and all(abs(cut - c) >= 4 for c in cuts if c):
+            cuts.add(cut)
+    cuts = sorted(cuts) + [n_bars]
+
+    segs = []
+    for a, b in zip(cuts[:-1], cuts[1:]):
+        q = max(1, (b - a) // 4)
+        lift = lambda x: float(x[b - q:b].mean() - x[a:a + q].mean())  # noqa: E731
+        rise = lift(level) + 0.5 * lift(bars["hits"]) + 0.3 * lift(bars["treble"])
+        segs.append({"bars": b - a, "level": float(level[a:b].mean()),
+                     "bass": float(bars["bass"][a:b].mean()), "rise": max(-1.0, min(1.0, rise)),
+                     "vocal": float(bars["sung"][a:b].mean())})
+    marks = [{"label": lab, "bar": int(a)} for lab, a in zip(classify_sections(segs, ts["dance"]), cuts)]
+    # Neighbours with the same name are one section.
+    marks = [m for i, m in enumerate(marks) if not i or m["label"] != marks[i - 1]["label"]]
+    return {**{k: v for k, v in ts.items() if k != "bars"}, "version": _SIMPLE_VERSION,
+            "marks": marks}
 
 
 def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
@@ -644,7 +738,7 @@ def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
         label, bar = section_label(m.get("label")), int(m.get("bar", -1))
         if label is None or not 0 <= bar < n:
             raise ValueError(f"Not a valid section: {m.get('label')} at bar {bar}")
-        clean[bar] = {"label": label, "bar": bar, "energy": m.get("energy")}
+        clean[bar] = {"label": label, "bar": bar, "energy": m.get("energy"), "heard": m.get("heard")}
     rows = [clean[b] for b in sorted(clean)]
     if not rows:
         raise ValueError("A track needs at least one section")
@@ -674,6 +768,7 @@ def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
         part = ts["bar_energy"][m["bar"]:stop] or [0]
         energy = m["energy"]
         energy = (max(1, min(10, int(energy))) if energy
+                  else m["heard"] if m["heard"]
                   else max(1, min(10, round(1 + 9 * sum(part) / len(part)))))
         end = downs[stop] if stop < n else max(trim_b, downs[-1])
         start = downs[m["bar"]] if i or trim_a > 0 else 0.0
@@ -711,12 +806,14 @@ def track_mood(ts: dict | None, energy: int | None, bpm: float | None, camelot: 
                genre: str = "", hint: str = "") -> str:
     """The mood from everything known: the analysis when there is one, or the energy
     comment, the genre and what the tag sources said."""
+    if ts and mood_named(ts.get("mood") or ""):
+        return ts["mood"]  # Gemini listened to the whole track
     sung, lift = (None if not vocal else 0.35 if vocal == "Vocal" else 0.05), 0.0
     if ts:
         try:
             t = build_sections(ts)
             sung = t["vocal_ratio"]
-            calm = [s["energy_1_to_10"] for s in t["sections"] if s["label"] in ("Breakdown", "Build-Up", "Vocal Break", "Verse")]
+            calm = [s["energy_1_to_10"] for s in t["sections"] if s["label"] in ("Breakdown", "Break", "Buildup", "Vocal Break", "Verse")]
             lift = max(0, t["peak_energy"] - min(calm)) if calm else 0
         except (ValueError, KeyError, IndexError):
             pass
@@ -761,11 +858,11 @@ MAX_CUES = 8
 # Points that are no section starts: {name: (in build_sections(), its colour)}.
 _POINTS = {"Mix-In": ("mix_in", "Intro"), "Mix-Out": ("mix_out", "Outro"),
            "Vocal-In": ("vocal_in", "Vocal Break"), "Vocal-Out": ("vocal_out", "Vocal Break")}
-_BIG = ("Build-Up", "Drop", "Main Drop", "Chorus", "Breakdown", "Vocal Break")
+_BIG = ("Buildup", "Drop", "Main Drop", "Chorus", "Breakdown", "Vocal Break")
 # (section or point, which one, bars from its start), most important first.
 _PRESET_RULES = {
     "mix_points": [("Mix-In", 1, 0), ("Mix-Out", 1, 0), ("Drop", 1, 0), ("Chorus", 1, 0),
-                   ("Vocal-In", 1, 0), ("Vocal-Out", 1, 0), ("Breakdown", 1, 0), ("Build-Up", 1, 0),
+                   ("Vocal-In", 1, 0), ("Vocal-Out", 1, 0), ("Breakdown", 1, 0), ("Buildup", 1, 0),
                    ("Mix-Out", 1, -16), ("Mix-Out", 1, -8), ("Drop", 2, 0), ("Intro", 1, 0),
                    ("Instrumental", 1, 0)],
     "vocal_sections": [("Intro", 1, 0), ("Verse", 1, 0), ("Chorus", 1, 0), ("Outro", 1, 0),
@@ -773,12 +870,12 @@ _PRESET_RULES = {
                        ("Verse", 2, 0), ("Chorus", 2, 0)],
 }
 _CUE_WEIGHT = {"Main Drop": 6, "Drop": 5, "Intro": 4.5, "Chorus": 4.5, "Outro": 4, "Breakdown": 3.5,
-               "Vocal Break": 3.5, "Fade Out": 3, "Build-Up": 3, "Verse": 2.5, "Bridge": 2,
-               "Pre-Chorus": 2, "Solo": 2, "Instrumental": 2}
+               "Vocal Break": 3.5, "Fade Out": 3, "Buildup": 3, "Verse": 2.5, "Bridge": 2,
+               "Pre-Chorus": 2, "Solo": 2, "Groove": 2, "Instrumental": 2, "Post-Chorus": 1.5, "Break": 1.5}
 
 
 def cue_name(label: str, offset: int) -> str:
-    """"Drop", "Build-Up + 8", "Outro - 16"."""
+    """"Drop", "Buildup + 8", "Groove - 2"."""
     return label if not offset else f"{label} {'+' if offset > 0 else '-'} {abs(offset)}"
 
 
@@ -1047,6 +1144,8 @@ def tracksense_payload(filepath: Path, ts: dict, preset: str = "automatic",
     for s in track["sections"]:
         s["cue_slot"] = by_bar.get(s["start_bar"]) if s["label"] != "Trim" else None
     track["lufs"] = ts.get("lufs")
+    track["source"] = {HYBRID_VERSION: "hybrid", TRACKSENSE_VERSION: "models"}.get(ts.get("version"), "offline")
+    track["model"] = ts.get("model", "")
     facts = _facts(Path(filepath), track, ts)
     return {"path": str(filepath), "file": Path(filepath).name, **track, "cues": cues,
             "mood": facts["mood"], "country": facts["country"], "genre": facts["genre"], "year": facts["year"],
@@ -1109,24 +1208,24 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
     files = [f for f in files if _path_key(str(f)) not in skip]
     if not files:
         print("  No audio files found")
-        return {"tracks": 0, "failed": 0, "kept": 0, "cued": 0, "commented": 0, "crates": [],
+        return {"quick": {}, "tracks": 0, "failed": 0, "kept": 0, "cued": 0, "commented": 0, "crates": [],
                 "crate_error": ""}
-    models = neural.neural_ready()
-    if not models and any(f.is_file() and not _tracksense_cached(f)[1] for f in files):
-        _tracksense_libs()  # slow to load, so only when there is something to analyse
-    mode = neural.hardware_mode() if models else ""
+    if not quiet:  # Autopilot's later steps go on with what the first one found out
+        hybrid_reset()
+    now = tracksense_status()
+    mode, models, hybrid = now["using"], now["using"] == "models", now["using"] == "hybrid"
     def say(text: str) -> None:
         if not quiet:
             print(text)
 
     say(f"\n  Finding song sections in {len(files)} track(s)"
           f"  {C_DIM}· cue preset: {CUE_PRESETS.get(preset, preset)}"
-          f"{f' · {mode}' if mode else ''}{C_RESET}")
-    if not models:
-        say(f"  {C_YELLOW}The listening models are not installed: using the simpler, "
-              f"less accurate analysis{C_RESET}")
+          f" · {TRACKSENSE_MODES[mode]}{C_RESET}")
+    if mode != now["mode"]:
+        why = now["hybrid_off"] if now["mode"] == "hybrid" else "the listening models are not installed"
+        say(f"  {C_YELLOW}{why[0].upper() + why[1:]}: using the quick, less accurate analysis on this PC{C_RESET}")
     if not quiet:
-        _report("tracksense_mode", hardware=mode, neural=models)
+        _report("tracksense_mode", **now)
     if dry_run:
         print("  DRY RUN — no files will be changed\n")
 
@@ -1136,8 +1235,10 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
     flow: dict[str, dict] = {}
     plan: list[dict] = []
     crate_error = ""
-    # The models use the whole machine for one track; a second one is prepared.
-    workers = 2 if models else max(1, min(4, (os.cpu_count() or 2) - 1))
+    # The models use the whole machine for one track; a second one is prepared. Gemini
+    # takes many at once, while the tracks after them are being measured.
+    workers = 2 if models else HYBRID_WORKERS if hybrid else max(1, min(4, (os.cpu_count() or 2) - 1))
+    notes: dict[str, int] = {}
     stages: dict[int, str] = {}
     stop = threading.Event()
 
@@ -1181,6 +1282,10 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
                 progress.update(i + 1)
                 continue
             status, error = "preview", ""
+            if ts.get("note"):
+                if ts["note"] not in notes:
+                    print(f"  {C_YELLOW}{ts['note'][0].upper() + ts['note'][1:]}: quick analysis on this PC instead{C_RESET}")
+                notes[ts["note"]] = notes.get(ts["note"], 0) + 1
             try:
                 track = tracksense_payload(f, ts, preset, pin_to_slots,
                                            (edits or {}).get(str(f)))
@@ -1256,7 +1361,7 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
         save_catalog_cache()
         if not dry_run:
             _save_undo("Auto-cue & energy", undo_actions)
-    summary = {"tracks": done, "failed": failed, "kept": kept, "cued": cued,
+    summary = {"quick": notes, "tracks": done, "failed": failed, "kept": kept, "cued": cued,
                "commented": commented, "crates": plan, "crate_error": crate_error}
     if quiet:
         return summary

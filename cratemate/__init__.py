@@ -9,7 +9,7 @@ import sys
 import types
 
 _MODULES = ("safety", "core", "media", "names", "undo", "db", "genres", "moods", "taggers", "audio_quality", "loudness", "importer", "dj_export",
-            "serato_db", "crates", "crate_manager", "crate_command", "tracksense", "exports", "playlists", "assistant",
+            "serato_db", "crates", "crate_manager", "crate_command", "hybrid", "tracksense", "exports", "playlists", "assistant",
             "drops", "healing", "pipeline", "player", "cli")
 
 
@@ -22,8 +22,8 @@ class _Package(types.ModuleType):
                     setattr(m, name, value)
 
 
-# Used as cratemate.neural.x and cratemate.structure.x; their names aren't shared.
-_PLAIN = ("neural", "structure")
+# Used as cratemate.dsp.x and cratemate.structure.x; their names aren't shared.
+_PLAIN = ("dsp", "neural", "structure")
 
 for _m in (*_PLAIN, *_MODULES):  # importlib.reload(cratemate) starts every module afresh
     sys.modules.pop(f"{__name__}.{_m}", None)

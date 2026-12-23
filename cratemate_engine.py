@@ -20,7 +20,6 @@ version and exits.
 """
 from __future__ import annotations
 
-import importlib.util
 import io
 import json
 import os
@@ -346,8 +345,7 @@ class Engine:
             "ffmpeg": cm.check_ffmpeg(),
             "ffmpeg_hint": cm.ffmpeg_install_hint(),
             "numpy": cm._check_numpy() is not None,
-            "librosa": importlib.util.find_spec("librosa") is not None,
-            "neural": {"ready": cm.neural.neural_ready(), "hardware": cm.neural.hardware_mode()},
+            "tracksense": cm.tracksense_status(),
             "cue_presets": {"builtin": cm.CUE_PRESETS, "custom": cm.custom_cue_presets()},
             "section_colors": cm.section_colors(),
             "section_defaults": cm.SECTION_COLORS,
@@ -529,6 +527,10 @@ class Engine:
         return {**cm.get_genre_world(), "countries": [{"name": c, "word": cm.country_word(c), "region": cm.region_of(c)}
                                                       for c in cm.COUNTRIES],
                 "bases": cm.BASE_GENRES, "unknown": cm.countries_to_choose()}
+
+    def m_set_tracksense_mode(self, p):
+        cm.set_tracksense_mode(str(p.get("mode")))
+        return cm.tracksense_status()
 
     def m_set_bpm_range(self, p):
         return cm.set_bpm_range(p.get("low"), p.get("high"))
@@ -754,7 +756,7 @@ def _private_stdin():
     """The request pipe, moved away from the standard input handle.
 
     On Windows, while one thread waits on stdin, anything else that touches
-    that handle waits too. numpy, scipy and librosa do so as they load, which
+    that handle waits too. numpy and scipy do so as they load, which
     froze the engine until the next request came in. They now find an empty
     input instead, and so do programs the engine starts.
     """
@@ -823,12 +825,12 @@ def main(argv: list[str] | None = None) -> None:
         return
     if "--check-audio" in argv:  # packaging test: the audio libraries really run
         import numpy as np
-        librosa = cm._tracksense_libs()
+        from cratemate import dsp
         y = np.zeros(22050 * 20, dtype=np.float32)
         y[::11025] = 1.0  # 120 BPM clicks
-        onset = librosa.onset.onset_strength(y=y, sr=22050)
-        _, beats = librosa.beat.beat_track(onset_envelope=onset, sr=22050)
-        cm._vocal_activity(librosa, np.abs(librosa.stft(y)), librosa.fft_frequencies(sr=22050))
+        mag = dsp.stft_mag(y)
+        beats = dsp.beat_track(dsp.onset(dsp.db(dsp.mel(mag ** 2))), dsp.SR / dsp.HOP)
+        cm._vocal_activity(mag, dsp.freqs())
         print(f"audio OK, {len(beats)} beats")
         return
     if "--check-models" in argv:  # packaging test: the listening models really run

@@ -231,7 +231,7 @@ def test_the_biggest_drop_is_the_main_drop():
             ("Breakdown", 16, 0, 0, 0, .5), ("Buildup", 8, .4, 0, 0, .6), ("Drop", 16, 1, 1, 0, .9),
             ("Outro", 16, .8, 0, 0, .1)]
     assert [x for x, _ in refined(plan, club=True)] == [
-        "Intro", "Build-Up", "Drop", "Breakdown", "Build-Up", "Main Drop", "Outro"]
+        "Intro", "Buildup", "Drop", "Breakdown", "Buildup", "Main Drop", "Outro"]
     assert "Main Drop" not in dict(refined(plan[:4] + plan[6:], club=True))  # one drop is the drop
 
 
@@ -266,9 +266,9 @@ def test_fade_out_is_an_even_fall_not_a_part_that_stops():
 
 
 def test_every_type_can_be_reached():
-    seen = {"Main Drop", "Drop", "Build-Up", "Breakdown", "Vocal Break", "Solo", "Instrumental",
+    seen = {"Main Drop", "Drop", "Buildup", "Breakdown", "Vocal Break", "Solo", "Instrumental",
             "Verse", "Chorus", "Fade Out", "Intro", "Outro"}           # by the tests above
-    assert seen | {"Pre-Chorus", "Bridge"} == set(cm.SECTION_LABELS)
+    assert seen | {"Pre-Chorus", "Bridge", "Post-Chorus", "Groove", "Break"} == set(cm.SECTION_LABELS)
 
 
 # ── repeats ──

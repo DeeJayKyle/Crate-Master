@@ -33,20 +33,33 @@ _lock = threading.RLock()      # one track at a time; each uses the whole machin
 _mode = {"name": ""}
 
 
-def models_dir() -> Path | None:
-    """Where the models are: inside the app, next to it, or in the settings
-    folder. None when they aren't installed."""
+def _folder(*needed: str) -> Path | None:
     for d in (os.environ.get("CRATEMATE_MODELS"), Path(getattr(sys, "_MEIPASS", _SCRIPT_DIR)) / "models",
               _SCRIPT_DIR / "models", core.CONFIG_DIR / "models"):
-        if d and (Path(d) / _SPLIT_FILE).is_file() and (Path(d) / _BEAT_FILE).is_file() \
-                and (Path(d) / _FILTER_FILE).is_file() and any(Path(d).glob(_SECTION_FILES)):
+        if d and all(any(Path(d).glob(f)) for f in needed):
             return Path(d)
     return None
 
 
-def neural_ready() -> bool:
+def models_dir() -> Path | None:
+    """Where the models are: inside the app, next to it, or in the settings
+    folder. None when they aren't installed."""
+    return _folder(_SPLIT_FILE, _BEAT_FILE, _FILTER_FILE, _SECTION_FILES)
+
+
+def _installed(folder: Path | None) -> bool:
     import importlib.util
-    return models_dir() is not None and importlib.util.find_spec("onnxruntime") is not None
+    return folder is not None and importlib.util.find_spec("onnxruntime") is not None
+
+
+def neural_ready() -> bool:
+    """Whether all the listening models are there."""
+    return _installed(models_dir())
+
+
+def beats_ready() -> bool:
+    """Whether the beat model is there. Alone it takes seconds, not minutes."""
+    return _installed(_folder(_BEAT_FILE, _FILTER_FILE))
 
 
 def _providers() -> list[tuple[str, list]]:
@@ -71,9 +84,10 @@ def hardware_mode() -> str:
     return _mode["name"]
 
 
-def _load(providers: list) -> dict:
+def _load(name: str, providers: list):
     import onnxruntime as ort
-    folder = models_dir()
+    files = {"split": _SPLIT_FILE, "beat": _BEAT_FILE, "sections": _SECTION_FILES}[name]
+    folder = _folder(files)
     if folder is None:
         raise ValueError("The listening models are not installed")
     o = ort.SessionOptions()
@@ -84,10 +98,9 @@ def _load(providers: list) -> dict:
         o.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     # The small section models have thousands of tiny steps: quicker on the CPU.
     open_ = lambda f, p: ort.InferenceSession(str(f), o, providers=p)  # noqa: E731
-    return {"split": open_(folder / _SPLIT_FILE, providers),
-            "beat": open_(folder / _BEAT_FILE, providers),
-            "sections": [open_(f, ["CPUExecutionProvider"])
-                         for f in sorted(folder.glob(_SECTION_FILES))]}
+    if name == "sections":
+        return [open_(f, ["CPUExecutionProvider"]) for f in sorted(folder.glob(_SECTION_FILES))]
+    return open_(folder / files, providers)
 
 
 def _run(name: str, feeds: dict) -> list:
@@ -95,12 +108,12 @@ def _run(name: str, feeds: dict) -> list:
     is given up for the processor, for the rest of the run."""
     import numpy as np
     while True:
-        if not _sessions:
+        if name not in _sessions:  # each model is loaded when it is first needed
             for mode, providers in _providers():
                 if mode in _mode.get("failed", ()):
                     continue
                 try:
-                    _sessions.update(_load(providers))
+                    _sessions[name] = _load(name, providers)
                     _mode["name"] = mode
                     break
                 except ValueError:
@@ -218,17 +231,19 @@ def split_stems(y, tick=None):
 def _filters() -> dict:
     import numpy as np
     if not _bank:
-        with np.load(models_dir() / _FILTER_FILE) as z:
+        with np.load(_folder(_FILTER_FILE) / _FILTER_FILE) as z:
             _bank.update({k: z[k] for k in z.files})
     return _bank
 
 
-def beat_odds(sig):
+def beat_odds(sig, rate: int = SR):
     """Beat and downbeat odds (logits, 50 per second) of a mono float signal."""
     import numpy as np
     import soxr
     from scipy import fft
-    x = soxr.resample(sig.astype(np.float32), SR, 22050)
+    x = sig.astype(np.float32)
+    if rate != 22050:
+        x = soxr.resample(x, rate, 22050)
     x = np.pad(x, (512, 512), mode="reflect")
     frames = np.lib.stride_tricks.sliding_window_view(x, 1024)[::441]
     mag = np.abs(fft.rfft(frames * _hann(1024), axis=-1, workers=-1)) / math.sqrt(1024)
@@ -284,9 +299,8 @@ def section_odds(stems) -> dict:
 
 
 def _section_models() -> list:
-    import numpy as np
-    if not _sessions:
-        _run("beat", {"spec": np.zeros((1, 1500, 128), np.float32)})
+    if "sections" not in _sessions:
+        _sessions["sections"] = _load("sections", [])
     return _sessions["sections"]
 
 

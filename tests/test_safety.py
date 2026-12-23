@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def test_a_quick_start_without_heavy_libraries():
     code = ("import time,sys;t=time.perf_counter();import cratemate;d=time.perf_counter()-t;"
-            "print(d, [m for m in ('numpy','scipy','librosa','onnxruntime','PIL.JpegImagePlugin','PIL.ImageMode','urllib3','ytmusicapi') if m in sys.modules])")
+            "print(d, [m for m in ('numpy','scipy','onnxruntime','PIL.JpegImagePlugin','PIL.ImageMode','urllib3','ytmusicapi') if m in sys.modules])")
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
     runs = [subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout.split(" ", 1)
             for _ in range(4)]

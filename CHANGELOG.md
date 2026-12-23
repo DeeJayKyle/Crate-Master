@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Hybrid TrackSense.** Gemini listens to each track and names its sections, vocals, energy and mood; your PC finds the beats and puts every cue on beat 1 of a real bar. Six tracks are worked on at once. It needs a Gemini key and sends a small mono copy of each track to Google, once.
+- **Choose how tracks are listened to** in Settings › TrackSense, or with `--tracksense-mode`: hybrid, the offline listening models, or a quick analysis on your PC. Without a key or internet the quick one steps in, says so, and those tracks are listened to again later. Tracks analysed by 3.1 keep their sections.
+- **Bars are found far more reliably** in the quick analysis, and half or double tempo is put into the range from Settings.
+- **Post-Chorus, Groove and Break are back,** and Build-Up is called Buildup.
+- Sound analysis starts faster and no longer crashes on some PCs.
+
 ## v3.1.0 — Sections and cues that follow the music
 
 - **14 section types for DJs:** Intro, Build-Up, Drop, Main Drop, Verse, Pre-Chorus, Chorus, Breakdown, Bridge, Solo, Instrumental, Vocal Break, Fade Out and Outro. "Groove", "Post-Chorus" and "Break" are gone; saved cue presets and corrections that use them still work.

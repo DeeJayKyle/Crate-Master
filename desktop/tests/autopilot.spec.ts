@@ -89,12 +89,12 @@ test("preview changes nothing until you say so; the track player checks the cues
   await jump("Verse");
   await expect(page.getByTestId("ins-play")).toHaveAttribute("data-playing", "true");
   await expect(page.getByTestId("meter-now")).toHaveText("Verse");
-  await expect(page.getByTestId("meter-next")).toHaveText("bars to Build-Up");
+  await expect(page.getByTestId("meter-next")).toHaveText("bars to Buildup");
   await expect(page.getByTestId("meter-left")).toHaveText("16");
   await expect(page.getByTestId("meter-left")).toHaveText("15", { timeout: 6_000 }); // counts down with the music
-  await jump("Build-Up");
-  await expect(page.getByTestId("meter-next")).toHaveText("bars to Main Drop");
-  await jump("Build-Up"); // on to the second one
+  await jump("Buildup");
+  await expect(page.getByTestId("meter-next")).toHaveText("bars to Drop");
+  await jump("Buildup"); // on to the second one
   await expect(page.getByTestId("meter-next")).toHaveText("bars to Drop");
   await jump("Mix-Out");
   await expect(page.getByTestId("meter-now")).toHaveText("Outro");

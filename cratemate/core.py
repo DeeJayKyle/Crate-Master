@@ -241,7 +241,8 @@ def set_library_dir(path: str | Path) -> Path:
 LIBRARY_DIR = get_library_dir()
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
+GEMINI_MODEL_CHOSEN = bool(os.environ.get("GEMINI_MODEL"))
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL") or "gemini-3.1-flash-lite"
 GEMINI_BATCH_SIZE = 30  # filenames per API call
 
 AUDIO_EXTENSIONS = {".mp3", ".flac", ".aiff", ".aif", ".wav", ".m4a", ".ogg", ".opus", ".aac", ".wma",

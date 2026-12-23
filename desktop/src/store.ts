@@ -19,12 +19,11 @@ export interface AppState {
   config_dir: string;
   keys: Record<KeyName, { set: boolean; masked: string; builtin?: boolean }>;
   tag_sources: { disabled: string[]; google_mode: GoogleMode };
-  neural?: { ready: boolean; hardware: string };
+  tracksense: TrackSense;
   bpm_range: [number, number];
   ffmpeg: boolean;
   ffmpeg_hint: string;
   numpy: boolean;
-  librosa: boolean;
   cue_presets: { builtin: Record<string, string>; custom: Record<string, { slots: CueRule[] }> };
   section_colors: Record<string, string>;
   section_defaults: Record<string, string>;
@@ -37,6 +36,20 @@ export interface AppState {
   watch: { folders: string[]; on: boolean; autopilot: boolean; gemini: boolean; mp3: boolean; new: number };
   spotify: boolean;
   task: TaskInfo | null;
+}
+
+export type TrackSenseMode = "hybrid" | "models" | "offline";
+
+/** How sections are found: the mode chosen, and the one in use (without a key or the models it is the quick one). */
+export interface TrackSense {
+  mode: TrackSenseMode;
+  using: TrackSenseMode;
+  models: boolean;
+  beats: boolean;
+  hardware: string;
+  /** Why Gemini can't be used; empty when it can. */
+  hybrid_off: string;
+  model: string;
 }
 
 export interface AutopilotSettings {

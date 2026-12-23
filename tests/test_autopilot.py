@@ -9,7 +9,7 @@ from pathlib import Path
 import mediafile
 import pytest
 
-pytest.importorskip("librosa")
+pytest.importorskip("scipy")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cratemate as cm  # noqa: E402
 from test_tracksense import club_ts, config, crate_dir, lib, songs  # noqa: E402,F401

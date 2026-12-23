@@ -42,7 +42,9 @@ from .crate_manager import (
     repair_missing_crate_tracks,
 )
 from .serato_db import sync_all_databases
-from .tracksense import CUE_PRESETS, auto_cue, custom_cue_presets, learn_magic_cue_preset
+from .tracksense import (
+    CUE_PRESETS, TRACKSENSE_MODES, auto_cue, custom_cue_presets, learn_magic_cue_preset, set_tracksense_mode,
+)
 from .playlists import compare_song_list, import_playlist
 from .loudness import tag_loudness
 from .exports import export_dj_software
@@ -652,6 +654,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cue-preset", default=None, metavar="PRESET",
                         help="automatic (default), mix_points, vocal_sections, custom (the one "
                              "saved last) or the name of a saved preset (use with --tracksense)")
+    parser.add_argument("--tracksense-mode", choices=list(TRACKSENSE_MODES), default=None,
+                        help="How to listen, remembered for later runs: hybrid (Gemini, with the "
+                             "beats measured here), models (the listening models on this PC) or "
+                             "offline (quick, less accurate) (use with --tracksense)")
     parser.add_argument("--overwrite-cues", action="store_true",
                         help="Replace hot cues tracks already have (use with --tracksense)")
     parser.add_argument("--serato-crates", action="store_true",
@@ -963,6 +969,7 @@ def main(argv: list[str] | None = None):
                             ("--out", args.out, "--crates-to-folders"),
                             ("--numbered", args.numbered, "--crates-to-folders"),
                             ("--cue-preset", args.cue_preset, "--tracksense"),
+                            ("--tracksense-mode", args.tracksense_mode, "--tracksense"),
                             ("--overwrite-cues", args.overwrite_cues, "--tracksense"),
                             ("--serato-crates", args.serato_crates, "--tracksense"),
                             ("--mp3", args.mp3, "folder"),
@@ -1046,6 +1053,8 @@ def main(argv: list[str] | None = None):
             if args.learn_cues:
                 learn_magic_cue_preset(args.learn_cues, library_dir=library_dir)
             else:
+                if args.tracksense_mode:
+                    set_tracksense_mode(args.tracksense_mode)
                 auto_cue(library_dir, args.dry_run, args.tracksense, args.cue_preset,
                            overwrite_cues=args.overwrite_cues or None,
                            serato_crates=args.serato_crates)

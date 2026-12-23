@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-pytest.importorskip("librosa")
+pytest.importorskip("scipy")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cratemate as cm  # noqa: E402
 from cratemate import structure  # noqa: E402
@@ -126,4 +126,4 @@ def test_key_estimate(shift, want):
             for h in (1, 2, 3):
                 y[a:b] += np.sin(2 * np.pi * 440 * 2 ** ((m + shift - 69) / 12) * h * t[a:b]) / h
     z = (y / abs(y).max() * 20000).astype(np.int16)
-    assert structure.camelot_of(np.stack([z * 0, z * 0, z, z * 0])) == want
+    assert structure.camelot_of(z) == structure.camelot_of(z[::2] / 32768, 22050) == want
