@@ -1,5 +1,14 @@
 # Changelog
 
+## v3.3.0 — Faster, never loses its place, and fixes problems by itself
+
+- **Pause and go on later.** Every long task has a Pause button. After closing the app, a crash or a power cut, CrateMate goes on where it stopped, and what was done before stays one step you can undo.
+- **Auto-Cue does about half the work per song.** Three short parts are enough to find the beat of a song with a steady tempo; when they leave any doubt, the whole song is heard as before. In a test with 45 songs marked by people, the bars were right as often as before. Autopilot also listens to songs while it still searches tags for others.
+- **Tags are found faster, and songs aren't left out.** Google is asked about several songs in one request. At its limit, CrateMate slows down instead of giving up, and songs that were missed are tried again later by themselves.
+- **Library health fixes what it finds.** Damaged files are repaired where the sound can be saved, and missing names, genres, years and covers are filled in. What you entered yourself is never changed. What can't be repaired is listed with the reason.
+- **Songs missing from Serato crates are found by themselves,** on all your drives. When several files could be the right one, Gemini helps choose, and the length must match too.
+- These fixes run in the background while nothing else does, never while Serato DJ is open. They are one step in History, and what you undo isn't done again. The switch and a preview are in **Settings → General**.
+
 ## v3.2.0 — Simpler, and it does more by itself
 
 - **Auto-Cue can listen with Gemini,** so your PC no longer has to do the slow part. With a Gemini key, it gets a small mono copy of each track and names the sections, vocals, energy and mood, and your PC puts every cue on beat 1 of a real bar. Autopilot, the track view, energy crates and moods use it too. Without a key your PC does it all, as before; without internet it uses the quick way, says so, and asks Gemini again later. Tracks analysed by 3.1 keep their sections.
