@@ -1060,6 +1060,7 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
             print(f"    lookup failed: {str(e)[:120]}")
             found = None
         found = _with_corrections(artist, title, found)
+        landed.append(name)
         # Counted even when the file was already tagged by another source.
         _stat(name, answered=1, matched=1 if found else 0, seconds=time.monotonic() - t0)
         return found
@@ -1067,6 +1068,7 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
     def complete(found):
         return bool(found) and all(found.get(f) for f in primary)
 
+    landed: list[str] = []  # who answered first, also when several are in at once
     futures = {}
     for n, fn in sources:
         _stat(n, asked=1)
@@ -1087,7 +1089,7 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
                              return_when=FIRST_COMPLETED)
         if not done:  # a source hung: give up on what's left
             break
-        for fut in sorted(done, key=lambda f: order.index(futures[f])):
+        for fut in sorted(done, key=lambda f: landed.index(futures[f])):
             name, found = futures[fut], fut.result()
             if log:
                 log(name, found)

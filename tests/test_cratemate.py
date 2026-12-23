@@ -754,8 +754,8 @@ def test_artist_and_title_corrections_are_safe(cm, parsed, canonical, expected):
 
 # ── The race: all asked at once, first answer wins ────────────────────────────
 
-def _racers(cm, monkeypatch, answers, order):
-    """Stub every source. `order` is the order they finish in."""
+def _racers(cm, monkeypatch, answers, order, late=()):
+    """Stub every source. `order` is the order they finish in; `late` ones are far behind."""
     import threading
     gates = {n: threading.Event() for n in answers}
     finished = []
@@ -780,8 +780,12 @@ def _racers(cm, monkeypatch, answers, order):
         for n in order:
             gates[n].set()
             time.sleep(0.05)
-        for g in gates.values():
-            g.set()
+        for n, g in gates.items():
+            if n not in late:
+                g.set()
+        time.sleep(1.5 if late else 0)
+        for n in late:
+            gates[n].set()
     threading.Thread(target=release, daemon=True).start()
     return finished
 
@@ -791,7 +795,7 @@ def test_the_first_source_with_genre_and_year_tags_the_file(cm, monkeypatch):
         "YouTube Music": _src("YouTube Music", year="2018", art_url="ytm"),   # first, no genre
         "YouTube": _src("YouTube", genre="Tech House", year="2018"),
         "Google Search": _src("Google Search", genre="House", year="2018"),
-    }, order=["YouTube Music", "YouTube", "Google Search"])
+    }, order=["YouTube Music", "YouTube"], late=["Google Search"])
     m = cm.lookup_tags("Fisher", "Losing It")
     assert (m["genre"], m["from"]["names"], m["from"]["genre"]) == (
         "Australian Tech House", "YouTube", "YouTube")
@@ -799,11 +803,26 @@ def test_the_first_source_with_genre_and_year_tags_the_file(cm, monkeypatch):
     assert "Google Search" not in finished               # not waited for: moved on
 
 
+def test_the_first_answer_wins_even_when_all_are_in(cm, monkeypatch):
+    import concurrent.futures as cf
+    real = cf.wait
+
+    def busy(futures, **kw):                             # a busy PC: looks only once everybody answered
+        real(futures)
+        return real(futures, **kw)
+    monkeypatch.setattr(cf, "wait", busy)
+    _racers(cm, monkeypatch, {
+        "YouTube": _src("YouTube", genre="Tech House", year="2018"),
+        "Google Search": _src("Google Search", genre="House", year="2018"),
+    }, order=["YouTube", "Google Search"])
+    assert cm.lookup_tags("Fisher", "Losing It")["from"]["names"] == "YouTube"
+
+
 def test_google_answer_does_not_wait_for_youtube(cm, monkeypatch):
     finished = _racers(cm, monkeypatch, {
         "Google Search": _src("Google Search", genre="Afrobeats", year="2026"),
         "YouTube": _src("YouTube", genre="House", year="2020"),
-    }, order=["Google Search"])
+    }, order=["Google Search"], late=["YouTube", "YouTube Music"])
     m = cm.lookup_tags("Joshua Baraka", "YoYo")
     assert (m["genre"], m["year"], m["from"]["names"]) == ("Ugandan Afrobeat", "2026", "Google Search")
     assert finished == ["Google Search"]                 # YouTube moved on

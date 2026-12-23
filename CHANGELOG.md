@@ -8,6 +8,7 @@
 - **Watch folders run all of Autopilot** on new songs: quality, duplicates, cues and crates too, not only names and tags. Folders you watched without Autopilot are now handled by themselves too.
 - The command line keeps every single step.
 - **Bars are found far more reliably** when a track is analysed the quick way, and half or double tempo is put into the range from Settings.
+- When two tag sources answer at almost the same moment, the first one is now always used.
 - **Post-Chorus, Groove and Break are back,** and Build-Up is called Buildup.
 - Sound analysis starts faster and no longer crashes on some PCs.
 
