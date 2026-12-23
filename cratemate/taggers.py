@@ -1694,7 +1694,7 @@ def _mood_clip(path: Path) -> bytes:
     if ts:
         try:
             s = build_sections(ts)["sections"]
-            main = next((x for x in s if x["label"] in ("Drop", "Chorus")), None)
+            main = next((x for x in s if x["label"] in ("Main Drop", "Drop", "Chorus")), None)
             start = max(0.0, main["start_sec"] - 6) if main else None
         except (ValueError, KeyError):
             pass

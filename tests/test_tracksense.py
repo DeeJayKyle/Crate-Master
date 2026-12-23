@@ -75,13 +75,13 @@ def lib(tmp_path, songs, config, club_ts):
     return d
 
 
-def fake_track(labels, bars=16, energy=5):
+def fake_track(labels, bars=16, energy=5, vocals=()):
     """A track straight from section names, for the cue rules."""
     n = len(labels) * bars
     return cm.build_sections({
         "bpm": 120.0, "steady": True, "duration": n * 2.0, "trim": [0.0, n * 2.0],
         "downbeats": [i * 2.0 for i in range(n)], "bar_energy": [energy / 10] * n,
-        "vocal_segments": [], "marks": [{"label": x, "bar": i * bars}
+        "vocal_segments": list(vocals), "marks": [{"label": x, "bar": i * bars}
                                         for i, x in enumerate(labels)]})
 
 
@@ -90,11 +90,13 @@ def fake_track(labels, bars=16, energy=5):
 def test_finds_grid_and_sections(songs, track):
     assert track["bpm"] == 124 and track["steady"]
     got = [(s["label"], s["start_sec"]) for s in track["sections"]]
-    assert [g[0] for g in got] == ["Trim", "Intro", "Verse", "Buildup", "Drop", "Breakdown",
-                                   "Buildup", "Drop", "Outro", "Trim"]
+    assert [g[0] for g in got] == ["Trim", "Intro", "Verse", "Build-Up", "Main Drop", "Breakdown",
+                                   "Build-Up", "Drop", "Outro", "Trim"]
     for (_, at), (_, want) in zip(got[1:-1], songs["marks"]):
         assert at == pytest.approx(want, abs=0.02)  # on the beat, not just near it
     assert [s["bar_count"] for s in track["sections"][1:-1]] == [16, 16, 8, 16, 16, 8, 16, 16]
+    assert [s["bar_length"] for s in track["sections"][:4]] == ["", "16B", "16B", "8B"]
+    assert [s["start_bar"] for s in track["sections"][1:-1]] == [0, 16, 32, 40, 56, 72, 80, 96]
     assert track["intro_bars"] == 16
     assert all(s["color"] == cm.SECTION_COLORS[s["label"]] for s in track["sections"])
 
@@ -151,7 +153,6 @@ def test_classifier_reaches_every_section_type():
         seg(1, vocal=.9), seg(.2)], dance=False)
     assert pop == ["Intro", "Verse", "Pre-Chorus", "Chorus", "Post-Chorus", "Instrumental",
                    "Chorus", "Bridge", "Chorus", "Outro"]
-    assert set(dance) | set(pop) | {"Trim"} == set(cm.SECTION_LABELS)
 
 
 def test_cache_survives_tag_changes(lib, monkeypatch):
@@ -167,6 +168,16 @@ def test_cache_survives_tag_changes(lib, monkeypatch):
     cm.analyze_tracksense(f)  # unchanged file: not even hashed
 
 
+def test_the_catalog_holds_every_section(songs, config):
+    cm.analyze_tracksense(songs[".flac"])
+    cm.save_catalog_cache()
+    cm.catalog().close()
+    ts = cm._tracksense_cached(songs[".flac"])[1]     # read again from catalog.db
+    built = cm.build_sections(ts)["sections"]
+    assert ts["sections"] == [{k: v for k, v in s.items() if k != "color"} for s in built]
+    assert [s["bar_count"] for s in ts["sections"]][1:-1] == [16, 16, 8, 16, 16, 8, 16, 16]
+
+
 def test_cache_limits_keep_analyses(config):
     old = {f"k{i}": {"t": 9e9, "r": {}} for i in range(cm.CATALOG_CACHE_MAX + 10)}
     for k, v in {**old, "tracksense:1:x": {"t": 1, "ts": {}}}.items():
@@ -179,27 +190,60 @@ def test_cache_limits_keep_analyses(config):
 # ── cues ──
 
 def test_cue_names():
-    assert [cm.cue_name("Buildup", 8), cm.cue_name("Groove", -2), cm.cue_name("Drop", 0)] == \
-        ["Buildup + 8", "Groove - 2", "Drop"]
+    assert [cm.cue_name("Build-Up", 8), cm.cue_name("Verse", -2), cm.cue_name("Drop", 0)] == \
+        ["Build-Up + 8", "Verse - 2", "Drop"]
 
 
 def test_automatic_preset(track):
     cues = cm.generate_magic_cues(track)
     assert [(c["slot"], c["name"]) for c in cues] == list(enumerate(
-        ["Intro", "Verse", "Buildup", "Drop", "Breakdown", "Buildup", "Drop", "Outro"], 1))
-    assert cues[3]["color"] == cm.SECTION_COLORS["Drop"]
+        ["Mix-In", "Vocal-In", "Build-Up", "Main Drop", "Breakdown", "Build-Up", "Drop", "Mix-Out"], 1))
+    assert cues[3]["color"] == cm.SECTION_COLORS["Main Drop"]
+    assert cues[0]["color"] == cm.SECTION_COLORS["Intro"]
+    assert cues[-1]["color"] == cm.SECTION_COLORS["Outro"]
+    assert all(c["sec"] == track["downbeats"][c["bar"]] for c in cues)
+
+
+def test_vocal_warnings_stand_on_downbeats_outside_the_voice():
+    t = fake_track(["Intro", "Instrumental", "Drop", "Outro"], vocals=[[37.2, 60], [70, 84.9]])
+    assert (t["vocal_in"]["bar"], t["vocal_out"]["bar"]) == (18, 43)  # 36 s and 86 s
+    names = {c["name"]: c for c in cm.generate_magic_cues(t)}
+    assert names["Vocal-In"]["bar"] == 18 and names["Vocal-Out"]["bar"] == 43
+    assert names["Vocal-In"]["color"] == names["Vocal-Out"]["color"]
+    assert "Vocal-In" not in [c["name"] for c in cm.generate_magic_cues(fake_track(["Intro", "Drop"]))]
+
+
+def test_special_cues_keep_their_names_when_edited():
+    t = fake_track(["Intro", "Drop", "Outro"], vocals=[[37.5, 60]])
+    cues = [{"slot": c["slot"], "bar": c["bar"], "name": c["name"]}
+            for c in cm.generate_magic_cues(t, "mix_points")]
+    assert [c["name"] for c in cm._manual_cues(t, cues)] == [c["name"] for c in cues]
+    moved = cm._manual_cues(t, [{"slot": 1, "bar": 20, "name": "Mix-Out"}])
+    assert moved[0]["name"] == "Drop + 4"        # no longer where one mixes out
+
+
+def test_names_from_before_still_work():
+    """Edits, presets and colours saved by an earlier version."""
+    t = fake_track(["Intro", "Groove", "Buildup", "Drop", "Break", "Outro"])
+    assert [s["label"] for s in t["sections"]] == ["Intro", "Instrumental", "Build-Up", "Drop",
+                                                   "Breakdown", "Outro"]
+    cm.save_config({"section_colors": {"Buildup": "#010203", "Groove": "#040506"},
+                    "cue_presets": {"Old": {"slots": [
+                        {"slot": 2, "section": "Buildup", "nth": 1, "offset": 0}]}}})
+    assert cm.section_colors()["Build-Up"] == "#010203"
+    assert [(c["slot"], c["name"]) for c in cm.generate_magic_cues(t, "Old")] == [(2, "Build-Up")]
 
 
 def test_mix_points_and_vocal_presets():
-    t = fake_track(["Intro", "Groove", "Buildup", "Drop", "Breakdown", "Verse", "Outro"], 32)
+    t = fake_track(["Intro", "Instrumental", "Build-Up", "Drop", "Breakdown", "Verse", "Outro"], 32)
     cues = cm.generate_magic_cues(t, "mix_points")
-    assert [c["name"] for c in cues] == ["Intro", "Groove", "Buildup", "Drop", "Breakdown",
-                                         "Outro - 16", "Outro - 8", "Outro"]
+    assert [c["name"] for c in cues] == ["Intro", "Mix-In", "Build-Up", "Drop", "Breakdown",
+                                         "Mix-Out - 16", "Mix-Out - 8", "Mix-Out"]
     outro = cues[-1]["bar"]
     assert [c["bar"] for c in cues[-3:]] == [outro - 16, outro - 8, outro]
-    t = fake_track(["Intro", "Verse", "Pre-Chorus", "Chorus", "Post-Chorus", "Bridge", "Outro"])
+    t = fake_track(["Intro", "Verse", "Pre-Chorus", "Chorus", "Vocal Break", "Bridge", "Outro"])
     assert [c["name"] for c in cm.generate_magic_cues(t, "vocal_sections")] == [
-        "Intro", "Verse", "Pre-Chorus", "Chorus", "Post-Chorus", "Bridge", "Outro"]
+        "Intro", "Verse", "Pre-Chorus", "Chorus", "Vocal Break", "Bridge", "Outro"]
 
 
 def test_custom_preset_pins_pads():
@@ -218,14 +262,14 @@ def test_custom_preset_pins_pads():
 
 
 def test_edits_relabel_split_and_place_cues(club_ts):
-    marks = [{"label": "Intro", "bar": 0}, {"label": "Groove", "bar": 16, "energy": 7},
+    marks = [{"label": "Intro", "bar": 0}, {"label": "Solo", "bar": 16, "energy": 7},
              {"label": "Chorus", "bar": 24}]
     p = cm.tracksense_payload(Path("a.mp3"), club_ts, edit={
         "sections": marks, "cues": [{"slot": 3, "bar": 20}, {"slot": 1, "bar": 16}]})
     music = [s for s in p["sections"] if s["label"] != "Trim"]
-    assert [(s["label"], s["bar_count"]) for s in music][:2] == [("Intro", 16), ("Groove", 8)]
+    assert [(s["label"], s["bar_count"]) for s in music][:2] == [("Intro", 16), ("Solo", 8)]
     assert music[1]["energy_1_to_10"] == 7
-    assert [(c["slot"], c["name"]) for c in p["cues"]] == [(1, "Groove"), (3, "Groove + 4")]
+    assert [(c["slot"], c["name"]) for c in p["cues"]] == [(1, "Solo"), (3, "Solo + 4")]
     assert music[1]["cue_slot"] == 1
     with pytest.raises(ValueError):
         cm.build_sections(club_ts, [{"label": "Nope", "bar": 0}])
@@ -306,7 +350,8 @@ def test_loops_colour_grid_and_old_tag_are_kept(lib):
 def test_comment_text(track):
     assert cm.energy_comment(track) == (
         f"[E{track['peak_energy']}] [Vocal] [16B Intro] "
-        "Intro→Verse→Buildup→Drop→Breakdown→Buildup→Drop→Outro")
+        "Intro→Verse→Build-Up→Main-Drop→Breakdown→Build-Up→Drop→Outro")
+    assert cm.merge_energy_comment(cm.energy_comment(track), "new") == "new"  # found again, whole
 
 
 def test_comment_keeps_notes():
@@ -463,6 +508,7 @@ def test_learns_a_preset(lib, track):
                                 {"slot": 3, "section": "Drop", "nth": 2, "offset": 0}]
     cues = cm.generate_magic_cues(track, "My cues")
     assert [c["bar"] for c in cues] == [40, 48, 80]
+    assert [c["name"] for c in cues] == ["Main Drop", "Main Drop + 8", "Drop"]
 
 
 def test_learn_needs_cues(lib):
@@ -473,10 +519,13 @@ def test_learn_needs_cues(lib):
 def test_section_colours():
     cm.set_section_colors({"Drop": "#00ff00"})
     assert cm.section_colors()["Drop"] == "#00FF00"
-    assert cm.generate_magic_cues(fake_track(["Intro", "Drop"]))[1]["color"] == "#00FF00"
+    assert cm.generate_magic_cues(fake_track(["Intro", "Drop", "Outro"]))[1]["color"] == "#00FF00"
     with pytest.raises(ValueError):
         cm.set_section_colors({"Drop": "red"})
     assert cm.set_section_colors(None) == cm.SECTION_COLORS
+    assert len(cm.SECTION_LABELS) == len(set(cm.SECTION_LABELS)) == 14
+    assert set(cm.SECTION_COLORS) == {*cm.SECTION_LABELS, "Trim"}
+    assert len(set(cm.SECTION_COLORS.values())) == 15
 
 
 def test_cli_flags(lib, monkeypatch, capsys):
@@ -508,12 +557,22 @@ def test_engine_protocol(lib, config):
         edit = {"cues": [{"slot": 1, "bar": 40}]}
         new = e.call("tracksense_update", path=path, preset="automatic", edit=edit)
         new = new.get("result", new)
-        assert [c["name"] for c in new["cues"]] == ["Drop"]
+        assert [c["name"] for c in new["cues"]] == ["Main Drop"]
         e.call("run_task", task="tracksense_apply",
                options={"targets": [path], "edits": {path: edit}, "comments": False})
         done = e.next(lambda m: m.get("event") == "task_finished", timeout=120)
         assert done["status"] == "done", done
-        assert [c["name"] for c in cm.read_serato_cues(path)] == ["Drop"]
+        assert [c["name"] for c in cm.read_serato_cues(path)] == ["Main Drop"]
+        track = e.call("inspect_track", path=path)
+        track = track.get("result", track)["track"]
+        names = [s["label"] for s in track["sections"]]
+        assert set(names) <= {*cm.SECTION_LABELS, "Trim"}
+        for s in track["sections"]:
+            assert {"start_sec", "end_sec", "start_bar", "bar_count", "bar_length", "has_vocals",
+                    "stem_energy", "energy_1_to_10", "color"} <= set(s)
+            if s["bar_count"] and s["start_bar"]:
+                assert s["start_sec"] == track["downbeats"][s["start_bar"]]
+        assert track["mix_out"]["bar"] == 96 and track["vocal_in"]["bar"] == 16
         e.call("run_task", task="tracksense_learn_preset", options={"source": path, "name": "L"})
         assert e.next(lambda m: m.get("event") == "task_finished", timeout=60)["status"] == "done"
         state = e.call("get_state")

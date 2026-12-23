@@ -1,7 +1,7 @@
 // Auto-Cue & Energy Crates: pick tracks, preview their sections and cues on a
 // timeline, adjust them, then write everything to the files and Serato.
 import { useEffect, useMemo, useState } from "react";
-import { GraduationCap, Eye, ListStart, Loader2, Merge, Minus, Palette, Play, Plus, RotateCcw, Scissors, ShieldCheck, Trash2, X } from "lucide-react";
+import { GraduationCap, Eye, ListStart, Loader2, Merge, Mic2, Minus, Palette, Play, Plus, RotateCcw, Scissors, ShieldCheck, Trash2, X } from "lucide-react";
 import { engine } from "./engine";
 import { Nav, PageHead, RunStatus, usePersisted } from "./pages";
 import { refresh, Run, runKey, runTask, setSectionColors, toast, useStore } from "./store";
@@ -15,7 +15,14 @@ export interface Section {
   bar_count: number;
   energy_1_to_10: number;
   has_vocals: boolean;
+  /** 0–1 per stem; null without the listening models. */
+  stem_energy?: Record<"drums" | "bass" | "vocals" | "other", number> | null;
   color: string;
+}
+/** What a section is, in one line. */
+export function about(s: Section) {
+  const stems = s.stem_energy && ` · ${Object.entries(s.stem_energy).map(([k, v]) => `${k} ${Math.round(v * 100)}%`).join(", ")}`;
+  return `${s.label} · ${s.bar_count} bars · ${clock(s.start_sec)}–${clock(s.end_sec)} · energy ${s.energy_1_to_10} · ${s.has_vocals ? "vocals" : "no vocals"}${stems || ""}`;
 }
 export interface Cue {
   slot: number;
@@ -23,6 +30,10 @@ export interface Cue {
   bar: number;
   sec: number;
   color: string;
+}
+export interface Point {
+  bar: number;
+  sec: number;
 }
 export interface Track {
   path: string;
@@ -39,6 +50,11 @@ export interface Track {
   peak_energy: number;
   intro_bars: number;
   vocal_tag: string;
+  lufs?: number | null;
+  mix_in?: Point | null;
+  mix_out?: Point | null;
+  vocal_in?: Point | null;
+  vocal_out?: Point | null;
   comment_preview: string;
   serato_crates: string[];
   has_cues: boolean;
@@ -210,10 +226,10 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
             {chosen in custom
               ? custom[chosen].slots.map((r) => `${r.slot} ${r.section}${r.nth > 1 ? ` (${r.nth})` : ""}${r.offset ? ` ${r.offset > 0 ? "+" : "−"} ${Math.abs(r.offset)}` : ""}`).join(" · ")
               : chosen === "mix_points"
-                ? "Intro, groove, buildup, drop, breakdown and outro, with warnings 16 and 8 bars before the outro."
+                ? "Where to mix in and out, the drop or chorus, where vocals come and go, breakdown and build-up; free pads warn 16 and 8 bars before mixing out."
                 : chosen === "vocal_sections"
-                  ? "Intro, verses, choruses, bridge and outro."
-                  : "The up to eight most important moments of each track, in order."}
+                  ? "Intro, verses, choruses, vocal break, bridge and outro."
+                  : "Mix-in and mix-out, where vocals come and go, and the biggest moments of each track, in order. All on the first beat of a bar."}
           </div>
 
           <Option title="Write Serato hot cues (1–8)" help="Into MP3 and FLAC files, with a beatgrid when the file has none." on={opts.cues} onChange={(v) => setOpts({ ...opts, cues: v })} />
@@ -444,7 +460,7 @@ function TrackCard({ track: t, edit, editable, skip, onSkip, onEdit }: { track: 
               style={{ width: `${((s.end_sec - s.start_sec) / t.duration) * 100}%`, background: s.color, color: ink(s.color) }}
               disabled={!editable || s.bar_count === 0}
               onClick={() => setOpen(open === s.start_bar ? null : s.start_bar)}
-              title={`${s.label} · ${s.bar_count} bars · ${clock(s.start_sec)}–${clock(s.end_sec)} · energy ${s.energy_1_to_10}`}
+              title={about(s)}
               data-testid="ts-section"
             >
               {s.bar_count > 0 && (
@@ -452,7 +468,10 @@ function TrackCard({ track: t, edit, editable, skip, onSkip, onEdit }: { track: 
                   <span className="ts-label">
                     {s.label} · {s.bar_count}B
                   </span>
-                  <span className="ts-time">{clock(s.start_sec)}</span>
+                  <span className="ts-time">
+                    {clock(s.start_sec)}
+                    {s.has_vocals && <Mic2 size={11} aria-label="Has vocals" />}
+                  </span>
                 </>
               )}
             </button>

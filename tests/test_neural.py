@@ -74,6 +74,15 @@ def make(plan, offset=0.3, club=0.95, vocal_bleed=0.0, beat_noise=0.0, seed=1):
     return heard, stems.sum(axis=0), marks, downs
 
 
+def named(marks):
+    """The known structure in the names CrateMate shows; of equal drops the first is the main one."""
+    out = [(structure.RENAMED.get(name, name), bar) for name, bar in marks]
+    drops = [i for i, (name, _) in enumerate(out) if name == "Drop"]
+    if len(drops) > 1:
+        out[drops[0]] = ("Main Drop", out[drops[0]][1])
+    return out
+
+
 @pytest.fixture(scope="module")
 def club():
     heard, mix, marks, downs = make(CLUB)
@@ -89,7 +98,7 @@ def test_downbeats_are_exact(club):
 
 def test_club_sections_with_risers_the_models_do_not_name(club):
     track, marks, _ = club
-    assert [(s["label"], s["start_bar"]) for s in track["sections"] if s["label"] != "Trim"] == marks
+    assert [(s["label"], s["start_bar"]) for s in track["sections"] if s["label"] != "Trim"] == named(marks)
 
 
 def test_a_drop_after_a_riser_is_a_drop_whatever_the_models_say():
@@ -97,7 +106,7 @@ def test_a_drop_after_a_riser_is_a_drop_whatever_the_models_say():
     drop, groove = (neural.CLUB_LABELS.index(x) for x in ("drop", "buildup"))
     heard["club"][[drop, groove]] = heard["club"][[groove, drop]]   # the models say "groove"
     track = cm.build_sections(structure.analyse(heard, mix))
-    assert [s["start_bar"] for s in track["sections"] if s["label"] == "Drop"] == \
+    assert [s["start_bar"] for s in track["sections"] if s["label"] in ("Drop", "Main Drop")] == \
         [b for name, b in marks if name == "Drop"]
 
 
@@ -106,8 +115,9 @@ def test_energy_follows_drums_and_bass(club):
     by = {}
     for s in track["sections"]:
         by.setdefault(s["label"], []).append(s["energy_1_to_10"])
-    assert min(by["Drop"]) >= 8 > max(by["Breakdown"]) + 3
-    assert track["peak_energy"] == max(by["Drop"])
+    drops = by["Drop"] + by["Main Drop"]
+    assert min(drops) >= 8 > max(by["Breakdown"]) + 3
+    assert track["peak_energy"] == max(drops)
 
 
 def test_no_vocals_without_a_voice_however_loud_the_rest():
@@ -196,4 +206,108 @@ def test_kick_without_the_bass_line_is_no_drop():
     plan = [CLUB[0], ("Drop", 16, .8, 0, .1, 0, 0), CLUB[1], ("Drop", 16, .8, .45, .2, 0, 0), CLUB[-1]]
     heard, mix, _, _ = make(plan)
     assert [s["label"] for s in cm.build_sections(structure.analyse(heard, mix))["sections"]
-            if s["label"] != "Trim"] == ["Intro", "Groove", "Breakdown", "Drop", "Outro"]
+            if s["label"] != "Trim"] == ["Intro", "Instrumental", "Breakdown", "Drop", "Outro"]
+
+
+# ── the 14 section types ──
+
+def refined(plan, level=None, club=False, solo=(), energy=None):
+    """[(first name, bars, drums, bass, vocals, other)] -> [(section type, bar)]"""
+    marks, rows = [], {k: [] for k in structure.STEMS}
+    for name, bars, *stems in plan:
+        marks.append({"label": name, "bar": len(rows["drums"])})
+        for k, v in zip(("drums", "bass", "vocals", "other"), stems):
+            rows[k] += [v] * bars
+    n = len(rows["drums"])
+    rows = {k: np.array(v, float) for k, v in rows.items()}
+    e = (rows["drums"] + rows["bass"] + rows["other"]) / 3 if energy is None else energy
+    out = structure.refine_sections(marks, n, e, (rows["vocals"] > .3).astype(float), level, rows,
+                                    solo, club)
+    return [(m["label"], m["bar"]) for m in out]
+
+
+def test_the_biggest_drop_is_the_main_drop():
+    plan = [("Intro", 16, .8, 0, 0, .2), ("Buildup", 8, .4, 0, 0, .6), ("Drop", 16, .8, .7, 0, .5),
+            ("Breakdown", 16, 0, 0, 0, .5), ("Buildup", 8, .4, 0, 0, .6), ("Drop", 16, 1, 1, 0, .9),
+            ("Outro", 16, .8, 0, 0, .1)]
+    assert [x for x, _ in refined(plan, club=True)] == [
+        "Intro", "Build-Up", "Drop", "Breakdown", "Build-Up", "Main Drop", "Outro"]
+    assert "Main Drop" not in dict(refined(plan[:4] + plan[6:], club=True))  # one drop is the drop
+
+
+def test_a_voice_without_the_beat_is_a_vocal_break():
+    beat = ("Drop", 16, .9, .9, 0, .5)
+    plan = [("Intro", 8, .8, 0, 0, .2), beat, ("Breakdown", 16, .1, .1, .9, .4), beat,
+            ("Breakdown", 16, .1, .1, 0, .6), beat, ("Verse", 8, .1, .1, .9, .3), beat]
+    assert [x for x, _ in refined(plan, club=True)][2::2] == ["Vocal Break", "Breakdown", "Vocal Break"]
+    # In a song the verse stays the verse, and nothing breaks before the beat came.
+    assert dict((b, x) for x, b in refined(plan))[88] == "Verse"
+    assert refined([("Breakdown", 8, 0, 0, .9, .4), beat])[0][0] == "Breakdown"
+
+
+def test_solos_and_grooves():
+    plan = [("Verse", 16, .8, .8, .9, .3), ("Instrumental", 8, .8, .8, 0, .9),
+            ("Groove", 8, .8, .8, 0, .4), ("Groove", 8, .8, .8, .9, .4),
+            ("Post-Chorus", 8, .8, .8, .9, .4), ("Outro", 8, .5, 0, 0, 0)]
+    assert [x for x, _ in refined(plan, solo=range(16, 24))] == [
+        "Verse", "Solo", "Instrumental", "Verse", "Chorus", "Outro"]
+
+
+def test_fade_out_is_an_even_fall_not_a_part_that_stops():
+    chorus = [("Verse", 16, .8, .8, .9, .3), ("Chorus", 24, .9, .9, .9, .9)]
+    level = np.zeros(40)
+    assert refined(chorus, level)[-1] == ("Chorus", 16)
+    level[24:] = np.linspace(0, -24, 16)
+    assert refined(chorus, level)[-2:] == [("Chorus", 16), ("Fade Out", 24)]
+    level[24:32], level[32:] = 0, -12                     # the drums stop: no fade
+    assert refined(chorus, level)[-1] == ("Chorus", 16)
+    level[32:] = np.linspace(-2, -26, 8)
+    assert refined([("Chorus", 32, .9, .9, 0, .9), ("Outro", 8, .5, .5, 0, .5)], level)[-1] == ("Fade Out", 32)
+
+
+def test_every_type_can_be_reached():
+    seen = {"Main Drop", "Drop", "Build-Up", "Breakdown", "Vocal Break", "Solo", "Instrumental",
+            "Verse", "Chorus", "Fade Out", "Intro", "Outro"}           # by the tests above
+    assert seen | {"Pre-Chorus", "Bridge"} == set(cm.SECTION_LABELS)
+
+
+# ── bars and phrases ──
+
+def test_boundaries_heard_off_the_beat_snap_to_the_nearest_downbeat():
+    heard, mix, marks, downs = make(CLUB)
+    cut = np.zeros_like(heard["cut"])
+    rng = np.random.default_rng(3)
+    for name, b in marks:
+        if name != "Buildup":
+            at = int((downs[b] + rng.uniform(-.4, .4) * 4 * BEAT) * 100)  # up to 1.6 beats off
+            cut[max(0, at - 2):max(3, at + 3)] = .9
+    heard["cut"] = cut
+    track = cm.build_sections(structure.analyse(heard, mix))
+    music = [s for s in track["sections"] if s["label"] != "Trim"]
+    assert [(s["label"], s["start_bar"]) for s in music] == named(marks)
+    assert all(s["start_sec"] == track["downbeats"][s["start_bar"]] for s in music[1:])
+    assert [s["bar_length"] for s in music] == [f"{p[1]}B" for p in CLUB]
+
+
+def test_phrases_win_over_a_doubtful_bar_but_not_over_a_sure_one():
+    heard = np.zeros(64)
+    heard[[16, 33, 48]] = .3, .1, .3
+    heard[32] = .08
+    assert structure.align_to_phrases([0, 16, 33, 48], 64, heard) == [0, 16, 32, 48]
+    heard[33] = .9
+    assert structure.align_to_phrases([0, 16, 33, 48], 64, heard) == [0, 16, 33, 48]
+    # A song with an extra bar shifts everything after it: only one odd section.
+    assert structure.align_to_phrases([0, 16, 25, 41], 57, np.zeros(57)) == [0, 16, 25, 41]
+
+
+def test_stem_energy_and_vocal_flags_per_section():
+    heard, mix, marks, _ = make(POP, club=0.02)
+    track = cm.build_sections(structure.analyse(heard, mix))
+    by = {s["label"]: s for s in track["sections"]}
+    assert set(by["Verse"]["stem_energy"]) == {"drums", "bass", "vocals", "other"}
+    assert all(0 <= v <= 1 for s in track["sections"] if s["bar_count"] for v in s["stem_energy"].values())
+    assert by["Chorus"]["stem_energy"]["vocals"] > .8 > .2 > by["Instrumental"]["stem_energy"]["vocals"]
+    assert by["Chorus"]["stem_energy"]["drums"] > by["Verse"]["stem_energy"]["drums"]
+    assert by["Verse"]["has_vocals"] and not by["Instrumental"]["has_vocals"]
+    flat = cm.build_sections({**structure.analyse(heard, mix), "bar_stems": None})
+    assert flat["sections"][1]["stem_energy"] is None      # an analysis without the models

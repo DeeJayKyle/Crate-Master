@@ -29,21 +29,25 @@ from .dj_export import (
 
 # ── SONG SECTIONS & CUE POINTS ──────────────────────────────────────────────
 #
-# Finds a track's beats, bars and sections (Intro, Buildup, Drop...), scores
+# Finds a track's beats, bars and sections (Intro, Build-Up, Drop...), scores
 # energy 1–10, marks where vocals are active, and turns the sections into hot
 # cues for Serato. Beats, bars and energy are measured; the section names are
 # an estimate, which is why everything can be previewed and edited first.
 
-SECTION_COLORS = {  # the 14 section types and their default colours
-    "Verse": "#3B82F6", "Pre-Chorus": "#6366F1", "Chorus": "#EC4899",
-    "Post-Chorus": "#F43F5E", "Bridge": "#A855F7", "Instrumental": "#14B8A6",
-    "Breakdown": "#06B6D4", "Buildup": "#F59E0B", "Drop": "#EF4444",
-    "Groove": "#10B981", "Intro": "#22C55E", "Outro": "#64748B",
-    "Break": "#F97316", "Trim": "#334155",
+SECTION_LABELS = ("Intro", "Build-Up", "Drop", "Main Drop", "Verse", "Pre-Chorus", "Chorus",
+                  "Breakdown", "Bridge", "Solo", "Instrumental", "Vocal Break", "Fade Out", "Outro")
+SECTION_COLORS = {  # default colours; Trim is the silence around the music, not a section
+    "Intro": "#22C55E", "Build-Up": "#F59E0B", "Drop": "#EF4444", "Main Drop": "#B91C1C",
+    "Verse": "#3B82F6", "Pre-Chorus": "#6366F1", "Chorus": "#EC4899", "Breakdown": "#06B6D4",
+    "Bridge": "#A855F7", "Solo": "#84CC16", "Instrumental": "#14B8A6", "Vocal Break": "#E879F9",
+    "Fade Out": "#94A3B8", "Outro": "#64748B", "Trim": "#334155",
 }
-SECTION_LABELS = tuple(SECTION_COLORS)
-TRACKSENSE_VERSION = 3          # raise to re-analyse everything
-_SIMPLE_VERSION = 1             # the same for the analysis without the models
+# Special kinds that also count as the plainer one: "the second drop" of a cue
+# preset is the second drop, whether or not it is the main one.
+_KIND_OF = {"Main Drop": "Drop", "Fade Out": "Outro", "Vocal Break": "Breakdown",
+            "Solo": "Instrumental"}
+TRACKSENSE_VERSION = 4          # raise to re-analyse everything
+_SIMPLE_VERSION = 2             # the same for the analysis without the models
 TRACKSENSE_MIN_SECS = 30
 TRACKSENSE_MAX_SECS = 20 * 60    # longer files are mixes, not songs
 VOCAL_SHARE = 0.2               # of a section's bars, to call it vocal
@@ -51,11 +55,18 @@ _TS_SR = 22050
 _TS_HOP = 512
 
 
+def section_label(name) -> str | None:
+    """A section type by its name, or by the name it had before 3.1."""
+    name = structure.RENAMED.get(name, name)
+    return name if name in SECTION_COLORS else None
+
+
 def section_colors() -> dict[str, str]:
     """The palette in use: the defaults plus the user's own colours."""
     saved = load_config().get("section_colors")
     out = dict(SECTION_COLORS)
     for k, v in (saved.items() if isinstance(saved, dict) else ()):
+        k = "Build-Up" if k == "Buildup" else k  # its name before 3.1
         if k in out and isinstance(v, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", v):
             out[k] = v.upper()
     return out
@@ -346,6 +357,7 @@ def classify_sections(segs: list[dict], dance: bool) -> list[str]:
     A segment holds: bars, level (loudness against the loudest part, 0–1),
     bass (same, for the low end), rise (loudness change across it, -1–1),
     vocal (share of it with vocals, 0–1). ``dance`` = a steady club beat.
+    structure.refine_sections turns these names into the 14 section types.
     """
     n = len(segs)
     high = [s["level"] >= 0.72 and s["bass"] >= 0.6 for s in segs]
@@ -415,6 +427,9 @@ def analyze_tracksense(filepath: str | Path, use_cache: bool = True, tick=None) 
         ts = {"version": TRACKSENSE_VERSION, **structure.analyse(heard, y.mean(axis=0))}
     else:
         ts = _simple_analysis(filepath)
+    # The finished list too, for anything that reads catalog.db.
+    ts["sections"] = [{k: v for k, v in s.items() if k != "color"}
+                      for s in build_sections(ts)["sections"]]
     catalog()[key] = {"t": int(time.time()), "ts": ts}
     return json.loads(json.dumps(ts))
 
@@ -545,7 +560,9 @@ def _simple_analysis(filepath: Path) -> dict:
         segs.append({"bars": b - a, "level": float(level[a:b].mean()),
                      "bass": float(basslv[a:b].mean()), "rise": max(-1.0, min(1.0, rise)),
                      "vocal": float(b_voc[a:b].mean())})
-    labels = classify_sections(segs, dance)
+    marks = [{"label": lab, "bar": int(a)} for lab, a in zip(classify_sections(segs, dance), cuts)]
+    # Neighbours with the same name are one section.
+    marks = [m for i, m in enumerate(marks) if not i or m["label"] != marks[i - 1]["label"]]
 
     end = float(edges_t[-1]) if t1 < edges_t[-1] + bar_len else float(t1)
     ts = {
@@ -557,12 +574,8 @@ def _simple_analysis(filepath: Path) -> dict:
                  round(max(end, float(t1)), 3) if dur - max(end, t1) > beat_len else round(dur, 2)],
         "vocal_segments": _vocal_segments(vocal, fps, t0, t1),
         "sound": structure.sound_of(y, sr=_TS_SR),
-        "marks": [{"label": lab, "bar": int(a)} for lab, a in zip(labels, cuts[:-1])
-                  ],
+        "marks": structure.refine_sections(marks, n_bars, energy, b_voc, b_rms),
     }
-    # Neighbours with the same name are one section.
-    ts["marks"] = [m for i, m in enumerate(ts["marks"])
-                   if not i or m["label"] != ts["marks"][i - 1]["label"]]
     return ts
 
 
@@ -577,9 +590,9 @@ def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
     n = len(downs)
     clean: dict[int, dict] = {}
     for m in marks if marks is not None else ts["marks"]:
-        label, bar = m.get("label"), int(m.get("bar", -1))
-        if label not in SECTION_COLORS or not 0 <= bar < n:
-            raise ValueError(f"Not a valid section: {label} at bar {bar}")
+        label, bar = section_label(m.get("label")), int(m.get("bar", -1))
+        if label is None or not 0 <= bar < n:
+            raise ValueError(f"Not a valid section: {m.get('label')} at bar {bar}")
         clean[bar] = {"label": label, "bar": bar, "energy": m.get("energy")}
     rows = [clean[b] for b in sorted(clean)]
     if not rows:
@@ -587,6 +600,7 @@ def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
     rows[0]["bar"] = 0
     trim_a, trim_b = ts["trim"]
     vocals = ts["vocal_segments"]
+    stems = ts.get("bar_stems")  # only with the listening models
 
     def section(label, start, end, bar, bars, energy):
         # Sung bars: at least a quarter of the bar has a voice in it.
@@ -594,7 +608,10 @@ def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
         sung = sum(sum(max(0.0, min(z, b) - max(y, a)) for a, b in vocals) >= 0.25 * (z - y)
                    for y, z in zip(lines, lines[1:]))
         return {"label": label, "start_sec": round(start, 3), "end_sec": round(end, 3),
-                "start_bar": bar, "bar_count": bars, "energy_1_to_10": energy,
+                "start_bar": bar, "bar_count": bars, "bar_length": f"{bars}B" if bars else "",
+                "stem_energy": {k: round(sum(v[bar:bar + bars]) / bars, 2)
+                                for k, v in stems.items()} if stems and bars else None,
+                "energy_1_to_10": energy,
                 "has_vocals": sung > 0 and sung >= VOCAL_SHARE * max(1, len(lines) - 1),
                 "color": colors[label]}
 
@@ -622,9 +639,12 @@ def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
             break
         intro += s["bar_count"]
     mix_in, mix_out = mix_points(music, n)
+    vocal_in, vocal_out = vocal_points(vocals, downs)
     return {
         "mix_in": {"bar": mix_in, "sec": downs[mix_in]},
         "mix_out": {"bar": mix_out, "sec": downs[mix_out]},
+        "vocal_in": None if vocal_in is None else {"bar": vocal_in, "sec": downs[vocal_in]},
+        "vocal_out": None if vocal_out is None else {"bar": vocal_out, "sec": downs[vocal_out]},
         "bpm": ts["bpm"], "steady": ts["steady"], "duration": ts["duration"],
         "downbeats": downs, "sections": out, "vocal_segments": vocals,
         "peak_energy": max((s["energy_1_to_10"] for s in music), default=1),
@@ -644,7 +664,7 @@ def track_mood(ts: dict | None, energy: int | None, bpm: float | None, camelot: 
         try:
             t = build_sections(ts)
             sung = t["vocal_ratio"]
-            calm = [s["energy_1_to_10"] for s in t["sections"] if s["label"] in ("Breakdown", "Buildup", "Break", "Verse")]
+            calm = [s["energy_1_to_10"] for s in t["sections"] if s["label"] in ("Breakdown", "Build-Up", "Vocal Break", "Verse")]
             lift = max(0, t["peak_energy"] - min(calm)) if calm else 0
         except (ValueError, KeyError, IndexError):
             pass
@@ -660,7 +680,7 @@ def mix_points(music: list[dict], n: int) -> tuple[int, int]:
     leaves 16 bars."""
     first = next((s["start_bar"] for s in music if s["label"] != "Intro"), 0)
     mix_in = max(0, first - MIX_BARS)
-    outro = next((s for s in music if s["label"] == "Outro"), None)
+    outro = next((s for s in music if s["label"] in ("Outro", "Fade Out")), None)
     if outro and n - outro["start_bar"] >= MIX_BARS:
         return mix_in, outro["start_bar"]
     latest = max(0, n - MIX_BARS)
@@ -669,45 +689,66 @@ def mix_points(music: list[dict], n: int) -> tuple[int, int]:
     return mix_in, max(mix_in, start + (latest - start) // 8 * 8)
 
 
+def vocal_points(vocals: list, downs: list[float]) -> tuple[int | None, int | None]:
+    """The bar line the first voice comes in at, and the one where the last has gone:
+    between them another singer would clash. A pickup or a tail of up to a beat
+    belongs to the bar line it leads to or hangs over."""
+    if not vocals:
+        return None, None
+    beat = (downs[-1] - downs[0]) / max(1, len(downs) - 1) / 4
+    start = max((i for i, d in enumerate(downs) if d <= vocals[0][0] + beat), default=0)
+    end = next((i for i, d in enumerate(downs) if d >= vocals[-1][1] - beat), None)
+    return start, end
+
+
 # ── cue points from sections ──
 
 CUE_PRESETS = {"automatic": "Automatic", "mix_points": "Mix points",
                "vocal_sections": "Vocal sections"}
 MAX_CUES = 8
-# (section, which one, bars from its start), most important first.
+# Points that are no section starts: {name: (in build_sections(), its colour)}.
+_POINTS = {"Mix-In": ("mix_in", "Intro"), "Mix-Out": ("mix_out", "Outro"),
+           "Vocal-In": ("vocal_in", "Vocal Break"), "Vocal-Out": ("vocal_out", "Vocal Break")}
+_BIG = ("Build-Up", "Drop", "Main Drop", "Chorus", "Breakdown", "Vocal Break")
+# (section or point, which one, bars from its start), most important first.
 _PRESET_RULES = {
-    "mix_points": [("Intro", 1, 0), ("Drop", 1, 0), ("Outro", 1, 0), ("Outro", 1, -16),
-                   ("Outro", 1, -8), ("Breakdown", 1, 0), ("Buildup", 1, 0), ("Groove", 1, 0),
-                   ("Drop", 2, 0)],
+    "mix_points": [("Mix-In", 1, 0), ("Mix-Out", 1, 0), ("Drop", 1, 0), ("Chorus", 1, 0),
+                   ("Vocal-In", 1, 0), ("Vocal-Out", 1, 0), ("Breakdown", 1, 0), ("Build-Up", 1, 0),
+                   ("Mix-Out", 1, -16), ("Mix-Out", 1, -8), ("Drop", 2, 0), ("Intro", 1, 0),
+                   ("Instrumental", 1, 0)],
     "vocal_sections": [("Intro", 1, 0), ("Verse", 1, 0), ("Chorus", 1, 0), ("Outro", 1, 0),
-                       ("Pre-Chorus", 1, 0), ("Post-Chorus", 1, 0), ("Bridge", 1, 0),
+                       ("Pre-Chorus", 1, 0), ("Bridge", 1, 0), ("Vocal Break", 1, 0),
                        ("Verse", 2, 0), ("Chorus", 2, 0)],
 }
-_CUE_WEIGHT = {"Drop": 5, "Intro": 4.5, "Chorus": 4.5, "Outro": 4, "Breakdown": 3.5,
-               "Buildup": 3, "Verse": 2.5, "Bridge": 2, "Pre-Chorus": 2, "Groove": 2,
-               "Post-Chorus": 1.5, "Instrumental": 1.5, "Break": 1}
+_CUE_WEIGHT = {"Main Drop": 6, "Drop": 5, "Intro": 4.5, "Chorus": 4.5, "Outro": 4, "Breakdown": 3.5,
+               "Vocal Break": 3.5, "Fade Out": 3, "Build-Up": 3, "Verse": 2.5, "Bridge": 2,
+               "Pre-Chorus": 2, "Solo": 2, "Instrumental": 2}
 
 
 def cue_name(label: str, offset: int) -> str:
-    """"Drop", "Buildup + 8", "Outro - 16"."""
+    """"Drop", "Build-Up + 8", "Outro - 16"."""
     return label if not offset else f"{label} {'+' if offset > 0 else '-'} {abs(offset)}"
 
 
 def custom_cue_presets() -> dict[str, dict]:
     saved = load_config().get("cue_presets")
-    return saved if isinstance(saved, dict) else {}
+    if not isinstance(saved, dict):
+        return {}
+    return {name: {**p, "slots": [{**r, "section": section_label(r.get("section")) or r.get("section")}
+                                  for r in p.get("slots", [])]} for name, p in saved.items()}
 
 
 def _valid_rules(slots) -> list[dict]:
     out, used = [], set()
     for r in slots or []:
         slot, nth, offset = int(r.get("slot", 0)), int(r.get("nth", 1)), int(r.get("offset", 0))
-        if r.get("section") not in SECTION_COLORS or r["section"] == "Trim":
+        section = section_label(r.get("section"))
+        if section not in SECTION_LABELS:
             raise ValueError(f"Not a section: {r.get('section')}")
         if not 1 <= slot <= MAX_CUES or slot in used or nth < 1 or abs(offset) > 128:
             raise ValueError(f"Not a valid rule for pad {slot}")
         used.add(slot)
-        out.append({"slot": slot, "section": r["section"], "nth": nth, "offset": offset})
+        out.append({"slot": slot, "section": section, "nth": nth, "offset": offset})
     return sorted(out, key=lambda r: r["slot"])
 
 
@@ -757,36 +798,48 @@ def generate_magic_cues(track: dict, preset: str = "automatic",
     preset = resolve_cue_preset(preset)
     secs = [s for s in track["sections"] if s["label"] != "Trim"]
     downs = track["downbeats"]
-    nth: dict[str, int] = {}
+    colors = section_colors()
     where = {}
     for s in secs:
-        nth[s["label"]] = nth.get(s["label"], 0) + 1
-        where[s["label"], nth[s["label"]]] = s
+        for kind in {s["label"], _KIND_OF.get(s["label"], s["label"])}:
+            where[kind, sum(k == kind for k, _ in where) + 1] = s
 
     def cue(label, which, offset):
-        s = where.get((label, which))
-        if s is None or not 0 <= s["start_bar"] + offset < len(downs):
+        if label in _POINTS:
+            point, color = track[_POINTS[label][0]], colors[_POINTS[label][1]]
+            start, name = (point or {}).get("bar"), label
+        else:
+            s = where.get((label, which))
+            start, name, color = (s["start_bar"], s["label"], s["color"]) if s else (None, "", "")
+        if start is None or not 0 <= start + offset < len(downs):
             return None
-        bar = s["start_bar"] + offset
-        return {"slot": 0, "name": cue_name(label, offset), "section": label,
-                "offset": offset, "bar": bar, "sec": downs[bar], "color": s["color"]}
+        bar = start + offset
+        return {"slot": 0, "name": cue_name(name, offset), "section": name,
+                "offset": offset, "bar": bar, "sec": downs[bar], "color": color}
 
     if preset in CUE_PRESETS:
         if preset == "automatic":
-            ranked = []
+            # Where to mix comes first, then the big moments and the voice, then the
+            # sections by weight and by how much the energy changes there.
+            ranked = [(-20.0, 0, "Mix-In", 1), (-19.0, 0, "Mix-Out", 1),
+                      (-5.4, 0, "Vocal-In", 1), (-4.2, 0, "Vocal-Out", 1)]
+            nth: dict[str, int] = {}
             for i, s in enumerate(secs):
+                label, kind = s["label"], _KIND_OF.get(s["label"], s["label"])
+                nth[kind] = nth.get(kind, 0) + 1
                 jump = abs(s["energy_1_to_10"] - secs[i - 1]["energy_1_to_10"]) if i else 0
-                again = 2 if i and secs[i - 1]["label"] == s["label"] else 0  # chorus, chorus
-                ranked.append((-(_CUE_WEIGHT[s["label"]] + 0.4 * jump - again), i))
-            rules = []
-            for _, i in sorted(ranked):
-                label = secs[i]["label"]
-                rules.append((label, sum(1 for s in secs[:i + 1] if s["label"] == label), 0))
+                again = 2 if i and secs[i - 1]["label"] == label else 0  # chorus, chorus
+                ranked.append((-(_CUE_WEIGHT[label] + 0.4 * jump - again), i, kind, nth[kind]))
+            rules = [(label, which, 0) for _, _, label, which in sorted(ranked)]
         else:
             rules = _PRESET_RULES[preset]
+        # On the first bar of a big moment, its own name says more than "Vocal-Out".
+        big = {s["start_bar"] for s in secs if s["label"] in _BIG}
         cues: list[dict] = []
         for r in rules:
             c = cue(*r)
+            if c and c["name"] in ("Vocal-In", "Vocal-Out") and c["bar"] in big:
+                continue
             if c and len(cues) < MAX_CUES and all(c["bar"] != o["bar"] for o in cues):
                 cues.append(c)
         pinned = False
@@ -817,6 +870,14 @@ def _manual_cues(track: dict, wanted: list[dict]) -> list[dict]:
         if s is None:
             continue
         offset, name = bar - s["start_bar"], w.get("name")
+        point = _POINTS.get(re.sub(r" - \d+$", "", str(name or "")))
+        if point and track[point[0]]:  # "Mix-Out - 8" keeps its name where it still fits
+            label = re.sub(r" - \d+$", "", name)
+            away = bar - track[point[0]]["bar"]
+            if cue_name(label, away) == name:
+                out[slot] = {"slot": slot, "name": name, "section": label, "offset": away, "bar": bar,
+                             "sec": track["downbeats"][bar], "color": section_colors()[point[1]]}
+                continue
         nxt = re.fullmatch(r"(.+) - (\d+)", str(name or ""))
         if nxt:  # a warning cue keeps its "Outro - 8" name while it still fits
             for x in secs:
@@ -905,12 +966,13 @@ def _cue_rules_at(track: dict, sec: float) -> list[tuple[str, int, int]]:
     for s in track["sections"]:
         if s["label"] == "Trim":
             continue
-        count[s["label"]] = count.get(s["label"], 0) + 1
+        kind = _KIND_OF.get(s["label"], s["label"])
+        count[kind] = count.get(kind, 0) + 1
         start, end = s["start_bar"], s["start_bar"] + s["bar_count"]
         if start <= bar < end:
-            out.append((s["label"], count[s["label"]], bar - start))
+            out.append((kind, count[kind], bar - start))
         elif 0 < start - bar <= 32:
-            out.append((s["label"], count[s["label"]], bar - start))
+            out.append((kind, count[kind], bar - start))
             break
     exact = [r for r in out if r[2] == 0]
     return exact or out

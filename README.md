@@ -151,9 +151,10 @@ Finds each track's tempo, bars and sections, scores its energy 1–10, and write
 </p>
 
 - **Cues you already have are kept** unless you turn on overwriting. Loops, track colour and existing beatgrids are always kept.
-- **Presets:** `automatic`, `mix_points` (with warnings 16 and 8 bars before the outro), `vocal_sections`, or one learned from tracks you cued yourself.
+- **Presets:** `automatic`, `mix_points` (with warnings 16 and 8 bars before mixing out), `vocal_sections`, or one learned from tracks you cued yourself.
 - **How it listens:** three open models run on your PC. [Demucs](https://github.com/facebookresearch/demucs) separates drums, bass, vocals and the rest, [Beat This!](https://github.com/CPJKU/beat_this) finds beats and bars, and [All-In-One](https://github.com/mir-aidj/all-in-one) names the sections. A graphics card makes it much faster; without one expect a few minutes per song.
-- **Track view:** play a song, see its waveform, sections and vocals, jump between cues, and correct names or cues before saving.
+- **Sections:** Intro, Build-Up, Drop, Main Drop, Verse, Pre-Chorus, Chorus, Breakdown, Bridge, Solo, Instrumental, Vocal Break, Fade Out and Outro. Each starts on a downbeat and has its length in bars, the energy of its drums, bass, vocals and other sounds, and a vocal flag.
+- **Track view:** play a song, see its waveform, sections and vocals, watch the section meter count the bars to the next change, jump to any section or cue, and correct names or cues before saving.
 - Section names are an estimate made by listening. The desktop app shows them on a timeline where you can correct them before anything is written.
 - Slow songs can be read at double tempo (75 BPM as 150). Files under 30 seconds or over 20 minutes are skipped.
 - Crates are only written while Serato DJ is closed, after a ZIP backup in the settings folder.

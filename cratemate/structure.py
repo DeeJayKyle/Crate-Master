@@ -239,8 +239,32 @@ def boundaries(cut, labels, bars: dict, downbeats, longest: int = 32) -> list[in
         soft = [i for a, b in zip(edges, edges[1:]) if b - a >= longest
                 for i in range(a + 8, b - 7) if score[i] >= SOFT]
         if not soft:
-            return edges[:-1]
+            return align_to_phrases(edges[:-1], n, heard)
         cuts.append(max(soft, key=lambda i: score[i]))
+
+
+def align_to_phrases(cuts: list[int], n: int, heard) -> list[int]:
+    """Move a boundary by one bar where that makes the sections around it whole
+    phrases (4, 8, 16 bars). ``heard``: how sure the model is of a boundary at
+    each bar; one it is sure of stays, so a real 9-bar section stays 9 bars."""
+    def odd(length: int, edge: bool) -> float:
+        cost = 0.0 if length % 8 == 0 else 0.1 if length % 4 == 0 else 1.0
+        return cost / 2 if edge else cost  # intros and outros are cut anywhere
+
+    best = {cuts[0]: (0.0, [cuts[0]])}
+    for k, c in enumerate(cuts[1:], 1):
+        step = {}
+        for at in (c, c - 1, c + 1):
+            if at >= n - 1:
+                continue
+            move = 0.0 if at == c else 0.6 + 6 * max(0.0, float(heard[c] - heard[at]))
+            options = [(cost + move + odd(at - a, k == 1), path) for a, (cost, path) in best.items()
+                       if at - a >= 2]
+            if options:
+                cost, path = min(options, key=lambda o: o[0])
+                step[at] = (cost, [*path, at])
+        best = step or best
+    return min(best.values(), key=lambda o: o[0] + odd(n - o[1][-1], True))[1]
 
 
 def riser_start(bars: dict, a: int, b: int, low_top: float) -> int | None:
@@ -413,6 +437,100 @@ def _name_pop(segs: list[dict], quiet: float, loud: float, top: float) -> None:
             s["label"] = "Pre-Chorus"
 
 
+# The names above are the ones the models and the measurements give. These are the
+# names CrateMate shows; the ones not listed here keep theirs.
+RENAMED = {"Buildup": "Build-Up", "Groove": "Instrumental", "Post-Chorus": "Instrumental",
+           "Break": "Breakdown"}
+STEMS = ("drums", "bass", "vocals", "other")
+
+
+def stem_levels(bars: dict) -> dict:
+    """How loud each stem is in each bar, 0-1: against its own loudest bars, or
+    against the whole track's for a stem that is hardly there."""
+    import numpy as np
+    top = np.percentile(bars["all"], 95)
+    return {k: _scaled(bars[k], max(np.percentile(bars[k], 95), top - 18), 30) for k in STEMS}
+
+
+def fade_start(level, a: int, n: int) -> int | None:
+    """The bar where a track that ends by fading starts to: loudness (dB per bar)
+    falls evenly to the end. None when it doesn't, or when parts just drop out."""
+    import numpy as np
+    level = np.asarray(level, float)
+    found = None
+    for size in (4, 8, 12, 16):
+        s = n - size
+        if s < 0:
+            break
+        part = level[s:n]
+        t = np.arange(size)
+        slope, base = np.polyfit(t, part, 1)
+        off = part - (slope * t + base)
+        spread = float(((part - part.mean()) ** 2).sum()) + 1e-9
+        # Each half falls too: a single step down is a part that stops.
+        halves = np.diff([x.mean() for x in np.array_split(part, 4)])
+        if -slope * size >= 9 and 1 - float((off ** 2).sum()) / spread > 0.85 and \
+                (halves < -0.12 * -slope * size).all():
+            found = s
+    return None if found is None else max(a, found)
+
+
+def refine_sections(marks: list[dict], n: int, energy, sung, level=None, stems=None,
+                    solo=(), club: bool = False) -> list[dict]:
+    """The 14 section types from the first names and what the stems do.
+
+    Per bar: ``energy`` 0-1, ``sung`` the share with a voice, ``level`` loudness
+    in dB, ``stems`` {drums, bass, vocals, other: 0-1} (None without the models).
+    ``solo``: bars where a lead instrument was heard. ``club``: a club track, where a
+    verse without the beat is a break; in a song it is still the verse.
+    """
+    import numpy as np
+    segs = [{"raw": m["label"], "a": m["bar"], "b": z} for m, z in
+            zip(marks, [*(m["bar"] for m in marks[1:]), n])]
+
+    def mean(row, s) -> float:
+        return float(np.mean(row[s["a"]:s["b"]]))
+
+    beat_heard = False  # drums and bass played together before this section
+    for i, s in enumerate(segs):
+        raw, voice = s["raw"], mean(sung, s)
+        s["label"] = RENAMED.get(raw, raw)
+        if raw == "Groove" and voice >= 0.5:
+            s["label"] = "Verse"
+        elif raw == "Post-Chorus" and voice >= 0.35:
+            s["label"] = "Chorus"
+        elif s["label"] == "Instrumental" and any(s["a"] <= b < s["b"] for b in solo):
+            share = sum(s["a"] <= b < s["b"] for b in solo) / (s["b"] - s["a"])
+            if share >= 0.5 and voice < 0.35:
+                s["label"] = "Solo"
+        if stems is not None:
+            drums, bass = mean(stems["drums"], s), mean(stems["bass"], s)
+            # The beat stops and a voice carries on.
+            alone = drums < 0.35 and bass < 0.45 and voice >= 0.4
+            if alone and beat_heard and i < len(segs) - 1 and (
+                    s["label"] in ("Breakdown", "Bridge", "Instrumental")
+                    or club and s["label"] in ("Verse", "Chorus") and s["b"] - s["a"] <= 8):
+                s["label"] = "Vocal Break"
+            beat_heard = beat_heard or drums >= 0.6 and bass >= 0.5
+
+    if level is not None and len(segs) > 1:
+        last = segs[-1]
+        at = fade_start(level, last["a"], n)
+        if at is not None:
+            at = last["a"] + round((at - last["a"]) / 4) * 4  # from a phrase line
+            if last["label"] == "Outro" or at - last["a"] < 4 or n - at < 4:
+                last["label"] = "Fade Out"
+            else:
+                last["b"] = at
+                segs.append({"a": at, "b": n, "label": "Fade Out"})
+
+    # Of several drops, the biggest one is the main drop; of equals, the first.
+    drops = [s for s in segs if s["label"] == "Drop"]
+    if len(drops) > 1:
+        max(drops, key=lambda s: (round(mean(energy, s) / 0.03), -s["a"]))["label"] = "Main Drop"
+    return [{"label": s["label"], "bar": int(s["a"])} for s in segs]
+
+
 def bar_energy(bars: dict, loudness: float):
     """0-1 per bar: drums, bass and vocals against the track's own loudest
     part, and the whole track by how loud it is."""
@@ -553,15 +671,21 @@ def analyse(heard: dict, mix) -> dict:
     kicks = bars["drums"] > np.percentile(bars["drums"], 95) - 8
     if t1 >= downs[-1] + bar_len:
         end = float(t1)
+    energy = bar_energy(bars, float(np.percentile(whole, 90)))
+    stem = stem_levels(bars)
+    lead = pop[POP_LABELS.index("solo")]
+    solo = np.flatnonzero((lead > 0.3) & (lead > pop[POP_LABELS.index("inst")])).tolist()
+    marks = refine_sections(_worth_two(marks, n), n, energy, bars["sung"], bars["all"], stem, solo,
+                            is_club)
     return {
         "bpm": bpm, "steady": steady,
         "dance": bool(steady and heard["is_club"] >= 0.5 and kicks.mean() > 0.3),
         "duration": round(dur, 2), "camelot": camelot_of(stems), "sound": sound_of(mix, stems),
         "downbeats": [round(float(d), 3) for d in downs],
-        "bar_energy": [round(float(e), 3) for e in
-                       bar_energy(bars, float(np.percentile(whole, 90)))],
+        "bar_energy": [round(float(e), 3) for e in energy],
+        "bar_stems": {k: [round(float(v), 2) for v in stem[k]] for k in STEMS},
         "trim": [round(float(t0), 3) if t0 > beat_len else 0.0,
                  round(max(end, float(t1)), 3) if dur - max(end, t1) > beat_len else round(dur, 2)],
         "vocal_segments": vocal_segments(sung, t0, t1),
-        "marks": _worth_two(marks, n),
+        "marks": marks,
     }

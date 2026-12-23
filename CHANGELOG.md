@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **14 section types for DJs:** Intro, Build-Up, Drop, Main Drop, Verse, Pre-Chorus, Chorus, Breakdown, Bridge, Solo, Instrumental, Vocal Break, Fade Out and Outro. "Groove", "Post-Chorus" and "Break" are gone; saved cue presets and corrections that use them still work.
+- **Sections in whole phrases.** Every section starts exactly on a downbeat, and lengths of 4, 8 or 16 bars are preferred unless the change is clearly heard elsewhere.
+- **Each section shows its drums, bass, vocals and other energy,** and a microphone where someone sings.
+- **Better cues.** The automatic and mix-point presets now mark Mix-In, Mix-Out, and where vocals come in and go out. Your own cues are still kept unless you choose to overwrite them.
+- **Track view:** bar lengths on the waveform, a section meter that counts the bars to the next section while you play, and a button for every kind of section.
+- Tracks are listened to once more for this, the next time they go through Auto-Cue.
+
 ## v3.0.0 — Serato, crates, a library browser and an assistant
 
 ### Autopilot: drop music, get it done

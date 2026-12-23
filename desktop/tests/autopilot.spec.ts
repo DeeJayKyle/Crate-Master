@@ -72,7 +72,7 @@ test("preview changes nothing until you say so; the track player checks the cues
   await page.getByTestId("autopilot-show").click();
   await expect(page.getByTestId("library-total")).toHaveText("1 track(s)");
   await page.getByTestId("track-row").click();
-  await expect(page.getByTestId("ins-pad-1")).toContainText("Intro");
+  await expect(page.getByTestId("ins-pad-1")).toContainText("Mix-In");
   await expect(page.getByTestId("ins-section").filter({ hasText: "Drop" }).first()).toBeVisible();
 
   // Pads jump and play
@@ -80,6 +80,25 @@ test("preview changes nothing until you say so; the track player checks the cues
   await page.keyboard.press("3");
   await expect(page.getByTestId("ins-play")).toHaveAttribute("data-playing", "true");
   await expect(page.getByTestId("ins-time")).not.toHaveText(/^0:0/);
+  await page.keyboard.press("Space");
+  await expect(page.getByTestId("ins-play")).toHaveAttribute("data-playing", "false");
+
+  // Bar lengths on the waveform, the section meter, and jumps to sections
+  await expect(page.getByTestId("ins-region")).toHaveText(["16B", "16B", "8B", "16B", "16B", "8B", "16B", "16B"]);
+  const jump = (name: string) => page.getByTestId("jump").filter({ hasText: name }).click();
+  await jump("Verse");
+  await expect(page.getByTestId("ins-play")).toHaveAttribute("data-playing", "true");
+  await expect(page.getByTestId("meter-now")).toHaveText("Verse");
+  await expect(page.getByTestId("meter-next")).toHaveText("bars to Build-Up");
+  await expect(page.getByTestId("meter-left")).toHaveText("16");
+  await expect(page.getByTestId("meter-left")).toHaveText("15", { timeout: 6_000 }); // counts down with the music
+  await jump("Build-Up");
+  await expect(page.getByTestId("meter-next")).toHaveText("bars to Main Drop");
+  await jump("Build-Up"); // on to the second one
+  await expect(page.getByTestId("meter-next")).toHaveText("bars to Drop");
+  await jump("Mix-Out");
+  await expect(page.getByTestId("meter-now")).toHaveText("Outro");
+  await expect(page.getByTestId("meter-next")).toHaveText("bars to the end");
   await page.keyboard.press("Space");
   await expect(page.getByTestId("ins-play")).toHaveAttribute("data-playing", "false");
 

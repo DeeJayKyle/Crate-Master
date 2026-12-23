@@ -322,7 +322,7 @@ _ENERGY_COMMENT = re.compile(
 
 def energy_comment(track: dict) -> str:
     """"[E8] [Vocal] [16B Intro] [-8 LUFS] Intro→Verse→Drop→Outro"""
-    flow = "→".join(s["label"] for s in track["sections"] if s["label"] != "Trim")
+    flow = "→".join(s["label"].replace(" ", "-") for s in track["sections"] if s["label"] != "Trim")
     text = f"[E{track['peak_energy']}] [{track['vocal_tag']}] [{track['intro_bars']}B Intro]"
     if track.get("lufs") is not None:
         text += f" [{track['lufs']:.0f} LUFS]"

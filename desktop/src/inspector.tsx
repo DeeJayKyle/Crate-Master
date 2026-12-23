@@ -1,8 +1,9 @@
 // One track up close: player, waveform in section colours, vocals, hot cues,
 // and corrections that are written to the file.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AudioWaveform, ChevronRight, Loader2, Pause, PencilLine, Play, RotateCcw, Save, Volume2, X } from "lucide-react";
-import { clock, Cue, Edit, ink, Section, SectionEditor, Track as Analysed } from "./autocue";
+import { AudioWaveform, ChevronRight, Loader2, Mic2, Pause, PencilLine, Play, RotateCcw, Save, Volume2, X } from "lucide-react";
+import { about, clock, Cue, Edit, ink, Section, SectionEditor, Track as Analysed } from "./autocue";
+import { SectionJumps, SectionMeter } from "./sections";
 import { engine } from "./engine";
 import { usePersisted } from "./pages";
 import { runTask, toast, useStore } from "./store";
@@ -13,12 +14,8 @@ interface Wave {
   peaks: number[];
 }
 interface Inspect {
-  track: (Analysed & { lufs?: number | null; mix_in?: Mix | null; mix_out?: Mix | null }) | null;
+  track: Analysed | null;
   cues: Omit<Cue, "bar">[];
-}
-interface Mix {
-  bar: number;
-  sec: number;
 }
 
 // One player for the whole app: opening another track stops the last one.
@@ -331,6 +328,11 @@ export function Inspector({ track, onClose, onTags, onPlay }: { track: Track; on
             jump(((e.clientX - r.left) / r.width) * duration);
           }}
         >
+          {sections.map((s, i) => (
+            <span key={i} className="ins-region" style={{ left: at(s.start_sec), width: `${((s.end_sec - s.start_sec) / (duration || 1)) * 100}%`, "--c": s.color } as React.CSSProperties} data-testid={s.bar_count ? "ins-region" : undefined}>
+              {s.bar_count > 0 && <b>{s.bar_count}B</b>}
+            </span>
+          ))}
           {wave.data ? <Waveform wave={wave.data} sections={sections} duration={duration} /> : <div className="small muted ins-none">{wave.error || "Reading the sound…"}</div>}
           <div className="ins-dim" ref={dim} />
           {cues.map((c) => (
@@ -350,28 +352,22 @@ export function Inspector({ track, onClose, onTags, onPlay }: { track: Track; on
                   jump(s.start_sec);
                   setOpen(open === s.start_bar ? null : s.start_bar);
                 }}
-                title={`${s.label} · ${s.bar_count} bars · ${clock(s.start_sec)}–${clock(s.end_sec)} · energy ${s.energy_1_to_10}`}
+                title={about(s)}
                 data-testid="ins-section"
               >
                 {s.bar_count > 0 && (
                   <span className="ts-label">
-                    {s.label} {s.bar_count}B
+                    {s.has_vocals && <Mic2 size={11} aria-label="Has vocals" />} {s.label}
                   </span>
                 )}
               </button>
             ))}
           </div>
         )}
-        {data?.track?.mix_in && !edited && (
-          <div className="ins-mix small muted">
-            <button className="link" onClick={() => jump(data.track!.mix_in!.sec, true)}>
-              Mix in {clock(data.track.mix_in.sec)}
-            </button>
-            {data.track.mix_out && (
-              <button className="link" onClick={() => jump(data.track!.mix_out!.sec, true)}>
-                Mix out {clock(data.track.mix_out.sec)}
-              </button>
-            )}
+        {analysed && sections.length > 0 && (
+          <div className="row wrap ins-now">
+            <SectionMeter track={analysed} player={player} playing={playing} />
+            <SectionJumps track={analysed} player={player} disabled={state !== "ready"} jump={(sec) => jump(sec, true)} />
           </div>
         )}
       </div>
