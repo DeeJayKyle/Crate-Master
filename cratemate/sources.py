@@ -55,6 +55,7 @@ def _get_json(source: str, url: str, data: dict | None = None, **params) -> dict
                  else _session.get(url, params=params, timeout=15))
         except (requests.ConnectionError, requests.Timeout):
             _catalog_state[off] = True
+            _catalog_state["net_errors"] += 1
             print(f"    {source} can't be reached — skipping it for the rest of this run")
             return None
         try:

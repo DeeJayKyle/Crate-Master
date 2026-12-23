@@ -913,11 +913,12 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
                preset: str = "automatic", pin_to_slots: bool = True,
                write_cues: bool = True, overwrite_cues: bool | None = None,
                write_comments: bool = True, serato_crates: bool = False,
-               edits: dict | None = None, exclude=None) -> None:
+               edits: dict | None = None, exclude=None, quiet: bool = False) -> dict:
     """Find song sections, then write Serato cues, an energy comment and
     (optionally) energy crates. ``targets``: folders, tracks or Serato crates;
     the whole library when empty. ``edits``: {path: edit}, see
-    tracksense_payload. ``exclude``: paths to leave alone."""
+    tracksense_payload. ``exclude``: paths to leave alone.
+    ``quiet``: only say what changed. Returns what the summary reports."""
     import concurrent.futures
     library_dir = Path(library_dir)
     preset = resolve_cue_preset(preset)
@@ -934,18 +935,24 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
     files = [f for f in files if _path_key(str(f)) not in skip]
     if not files:
         print("  No audio files found")
-        return
+        return {"tracks": 0, "failed": 0, "kept": 0, "cued": 0, "commented": 0, "crates": [],
+                "crate_error": ""}
     models = neural.neural_ready()
-    if not models:
-        _tracksense_libs()
+    if not models and any(f.is_file() and not _tracksense_cached(f)[1] for f in files):
+        _tracksense_libs()  # slow to load, so only when there is something to analyse
     mode = neural.hardware_mode() if models else ""
-    print(f"\n  Finding song sections in {len(files)} track(s)"
+    def say(text: str) -> None:
+        if not quiet:
+            print(text)
+
+    say(f"\n  Finding song sections in {len(files)} track(s)"
           f"  {C_DIM}· cue preset: {CUE_PRESETS.get(preset, preset)}"
           f"{f' · {mode}' if mode else ''}{C_RESET}")
     if not models:
-        print(f"  {C_YELLOW}The listening models are not installed: using the simpler, "
+        say(f"  {C_YELLOW}The listening models are not installed: using the simpler, "
               f"less accurate analysis{C_RESET}")
-    _report("tracksense_mode", hardware=mode, neural=models)
+    if not quiet:
+        _report("tracksense_mode", hardware=mode, neural=models)
     if dry_run:
         print("  DRY RUN — no files will be changed\n")
 
@@ -1007,16 +1014,16 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
                 own = bool(read_serato_cues(f)) if can_cue else False
                 track["has_cues"], track["can_cue"] = own, can_cue
                 will = write_cues and can_cue and (overwrite_cues or not own)
-                print(f"  {f.name}  {C_DIM}{track['bpm']:g} BPM · E{track['peak_energy']} · "
+                say(f"  {f.name}  {C_DIM}{track['bpm']:g} BPM · E{track['peak_energy']} · "
                       f"{track['vocal_tag']}{C_RESET}")
-                print(f"    {_bar_text(track)}")
+                say(f"    {_bar_text(track)}")
                 if write_cues:
-                    print("    cues: " + (", ".join(
+                    say("    cues: " + (", ".join(
                         f"{c['slot']} {c['name']} {_clock(c['sec'])}" for c in track["cues"])
                         if will else "kept — this track has cues of its own" if own
                         else f"not possible in {f.suffix[1:].upper()} files"))
                 if write_comments:
-                    print(f"    comment: {track['comment_preview']}")
+                    say(f"    comment: {track['comment_preview']}")
                 if not dry_run:
                     status = "analyzed"
                     key = _tracksense_cached(f)[0]
@@ -1049,7 +1056,8 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
                 track = {"path": str(f), "file": f.name}
                 failed += 1
                 print(f"    {C_RED}not changed: {error}{C_RESET}")
-            _report("tracksense_track", **track, status=status, error=error)
+            if not quiet or error:
+                _report("tracksense_track", **track, status=status, error=error)
             if (i + 1) % 25 == 0:
                 save_catalog_cache()  # hours of work: never lose it to a crash
             progress.update(i + 1)
@@ -1069,8 +1077,11 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
         save_catalog_cache()
         if not dry_run:
             _save_undo("Auto-cue & energy", undo_actions)
-    _report("tracksense_summary", dry_run=dry_run, tracks=done, failed=failed, kept=kept,
-            cued=cued, commented=commented, crates=plan, crate_error=crate_error)
+    summary = {"tracks": done, "failed": failed, "kept": kept, "cued": cued,
+               "commented": commented, "crates": plan, "crate_error": crate_error}
+    if quiet:
+        return summary
+    _report("tracksense_summary", dry_run=dry_run, **summary)
     if dry_run:
         print(f"\n  {done} track(s) ready, {kept} keep their own cues, {failed} skipped")
     else:
@@ -1078,3 +1089,5 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
               f", {kept} kept their own cues, {failed} skipped")
         if undo_actions:
             print(f"  {C_DIM}Undo with 'u' in the menu or --undo{C_RESET}")
+    return summary
+

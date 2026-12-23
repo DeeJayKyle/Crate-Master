@@ -36,7 +36,10 @@ from .dj_export import (
 from .crates import CRATE_ORDERS, build_template, manage_crate, refresh_smart_crates
 from .tracksense import CUE_PRESETS, auto_cue, custom_cue_presets, learn_magic_cue_preset
 from .playlists import compare_song_list, import_playlist
-from .pipeline import import_watched
+from .loudness import tag_loudness
+from .exports import export_dj_software
+from .healing import retry_failed
+from .pipeline import import_watched, run_autopilot
 
 
 def _splash_animation(hold: bool = False):
@@ -589,7 +592,19 @@ def build_parser() -> argparse.ArgumentParser:
         description="CrateMate — clean up music files and organize your library. "
                     "Run with no arguments for the interactive menu.",
     )
-    parser.add_argument("folder", nargs="?", help="Folder of music to import")
+    parser.add_argument("targets", nargs="*", metavar="target",
+                        help="Folder, song, playlist or Serato crate: Autopilot cleans names, finds "
+                             "tags, checks the sound, removes duplicates, sets cue points and "
+                             "fills Serato crates, all in one undoable run")
+    parser.add_argument("--import-only", action="store_true",
+                        help="Only copy a folder into the library with clean names and tags")
+    parser.add_argument("--rekordbox", action="store_true",
+                        help="Write rekordbox.xml with cues, grids and playlists")
+    parser.add_argument("--traktor", action="store_true", help="The same as a Traktor .nml file")
+    parser.add_argument("--loudness", nargs="*", metavar="PATH",
+                        help="Measure loudness and write LUFS and ReplayGain tags")
+    parser.add_argument("--retry-tags", action="store_true",
+                        help="Search again for tracks whose tags couldn't be found")
     parser.add_argument("--version", action="version", version=f"CrateMate {VERSION}")
     parser.add_argument("--dry-run", action="store_true",
                         help="Preview what would happen without changing any files")
@@ -772,7 +787,9 @@ def main(argv: list[str] | None = None):
                   f"fpcalc next to the program; going on without it{C_RESET}")
 
     actions = [name for name, on in (
-        ("folder", bool(args.folder)), ("--fix-covers", args.fix_covers),
+        ("folder", bool(args.targets)), ("--retry-tags", args.retry_tags),
+        ("--loudness", args.loudness is not None),
+        ("--rekordbox/--traktor", (args.rekordbox or args.traktor) and not args.targets), ("--fix-covers", args.fix_covers),
         ("--fix-tags", args.fix_tags), ("--remove-dupes", args.remove_dupes),
         ("--clean-source", bool(args.clean_source)),
         ("--convert-flac", args.convert_flac), ("--ai-genres", args.ai_genres),
@@ -796,6 +813,7 @@ def main(argv: list[str] | None = None):
                             ("--overwrite-cues", args.overwrite_cues, "--tracksense"),
                             ("--serato-crates", args.serato_crates, "--tracksense"),
                             ("--mp3", args.mp3, "folder"),
+                            ("--import-only", args.import_only, "folder"),
                             ("--gemini", args.gemini, "folder")):
         if on and needs not in actions:
             parser.error(f"{flag} only works together with "
@@ -890,7 +908,29 @@ def main(argv: list[str] | None = None):
                                 target_paths=targets)
         return
 
-    folder = Path(os.path.expanduser(_clean_path_input(args.folder)))
+    try:
+        if args.retry_tags:
+            retry_failed(args.dry_run)
+            return
+        if args.loudness is not None:
+            tag_loudness(args.loudness or [library_dir], args.dry_run, quality=True)
+            return
+        if not args.targets:
+            export_dj_software([k for k in ("rekordbox", "traktor") if getattr(args, k)],
+                               dry_run=args.dry_run)
+            return
+        if not (args.import_only or args.mp3 or args.gemini):
+            run_autopilot(args.targets, args.dry_run, args.rekordbox or None,
+                          args.traktor or None, library_dir)
+            return
+    except ValueError as e:
+        _abort_active_progress()
+        print(f"  {C_RED}{e}{C_RESET}")
+        sys.exit(1)
+
+    if len(args.targets) > 1:
+        parser.error("import one folder at a time")
+    folder = Path(os.path.expanduser(_clean_path_input(args.targets[0])))
     if not folder.is_dir():
         print(f"Not a directory: {folder}")
         sys.exit(1)

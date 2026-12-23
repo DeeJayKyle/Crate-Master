@@ -242,6 +242,7 @@ GEMINI_BATCH_SIZE = 30  # filenames per API call
 AUDIO_EXTENSIONS = {".mp3", ".flac", ".aiff", ".aif", ".wav", ".m4a", ".ogg", ".opus"}
 
 ART_MAX_SIZE = 800        # Max pixel dimension for embedded art
+ART_GOOD_SIZE = 500       # Smaller covers are replaced when a better one is found
 ART_JPEG_QUALITY = 92     # JPEG compression quality for embedded art
 ART_JUNK_THRESHOLD = 5000 # Bytes — art smaller than this is likely junk/placeholder
 
@@ -280,6 +281,28 @@ def fetch_art(url: str, max_size: int = ART_MAX_SIZE) -> bytes | None:
     except Exception as e:
         print(f"    Failed to fetch art: {e}")
         return None
+
+
+def art_size(data: bytes | None) -> int:
+    """The shorter side of a cover in pixels (0 when there is none)."""
+    try:
+        return min(Image.open(BytesIO(data)).size) if data else 0
+    except Exception:  # noqa: BLE001 — not a picture
+        return 0
+
+
+def fetch_best_art(urls) -> tuple[bytes | None, str]:
+    """The first cover of at least ART_GOOD_SIZE, else the largest: (data, url)."""
+    best, best_url, size = None, "", -1
+    for url in dict.fromkeys(u for u in urls if u):
+        data = fetch_art(url)
+        n = art_size(data)
+        if data and n > size:
+            best, best_url, size = data, url, n
+        if n >= ART_GOOD_SIZE:
+            break
+    return best, best_url
+
 
 USER_AGENT = "CrateMate/2.0 (+https://github.com/deejaykyle/crate-master)"
 

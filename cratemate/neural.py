@@ -78,9 +78,9 @@ def _load(providers: list) -> dict:
         raise ValueError("The listening models are not installed")
     o = ort.SessionOptions()
     o.log_severity_level = 3
-    o.intra_op_num_threads = max(1, (os.cpu_count() or 4) - (1 if (os.cpu_count() or 4) > 4 else 0))
+    # Kept memory would grow to over 10 GB on a long track, for no speed.
+    o.enable_cpu_mem_arena = o.enable_mem_pattern = False
     if "DmlExecutionProvider" in providers:   # DirectML's own requirements
-        o.enable_mem_pattern = False
         o.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     # The small section models have thousands of tiny steps: quicker on the CPU.
     open_ = lambda f, p: ort.InferenceSession(str(f), o, providers=p)  # noqa: E731
@@ -188,7 +188,7 @@ def split_stems(y, tick=None):
     n = y.shape[1]
     ref = y.mean(0)
     mean, std = float(ref.mean()), float(ref.std()) + 1e-8
-    step = int(_SEGMENT * 0.9)
+    step = int(_SEGMENT * 0.95)
     lap = _SEGMENT - step
     fade = np.linspace(0, 1, lap + 2, dtype=np.float32)[1:-1]
     out = np.zeros((4, n), np.int16)

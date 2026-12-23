@@ -457,7 +457,7 @@ def _library_follow(actions: list[dict], undo: bool) -> None:
         for x in actions:
             if x.get("type") in ("copy", "move"):
                 touched[x["dest"]] = touched[x["src"]] = None
-            elif x.get("path") and x.get("type") != "crate":
+            elif x.get("path") and x.get("type") not in ("crate", "playlist"):
                 touched[x["path"]] = None
         folders = music_folders()
         serato = _serato_values()

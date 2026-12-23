@@ -10,10 +10,10 @@ from pathlib import Path
 import mediafile
 
 from .core import (
-    ART_JUNK_THRESHOLD, AUDIO_EXTENSIONS, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, FORMAT_RANK,
+    ART_GOOD_SIZE, ART_JUNK_THRESHOLD, AUDIO_EXTENSIONS, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, FORMAT_RANK,
     GEMINI_API_KEY, TRASH_DIRNAME, UNSORTED_GENRE, _DEDUP_FEAT, _DEDUP_MIX, _DEDUP_NORM,
     _DEDUP_SEP, _SUBPROCESS_FLAGS, _confirm, _end_progress, _is_within, _library_filename, _report,
-    _safe_rename, _same_name, _start_progress, check_ffmpeg, fetch_art, ffmpeg_install_hint,
+    _safe_rename, _same_name, _start_progress, art_size, check_ffmpeg, fetch_best_art, ffmpeg_install_hint,
     find_audio_files, parse_library_filename, search_cover_art,
 )
 from .names import parse_filename, smart_title
@@ -24,7 +24,7 @@ from .loudness import (
     OTHER_SOUND, quality_rank, quality_text, sound_groups, sound_similarity,
 )
 from .taggers import (
-    LookupAhead, GOOGLE_PARALLEL, gemini_fix_names, lookup_tags, prefetch_google, report_source_stats,
+    CATALOG_CANONICAL_CONF, LookupAhead, GOOGLE_PARALLEL, gemini_fix_names, lookup_tags, prefetch_google, report_source_stats,
     reset_source_stats, stop_google_prefetch,
 )
 
@@ -168,8 +168,10 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
         got = match["from"]
         print(f"    Tagged by {got['names']}")
         if match.get("art_url"):
-            art_data = fetch_art(match["art_url"])
+            covers = [(match["art_url"], got["art_url"]), *match.get("covers", ())]
+            art_data, url = fetch_best_art(u for u, _ in covers)
             if art_data:
+                sources["art_url"] = got["art_url"] = dict(reversed(covers))[url]
                 print(f"    Cover art: {got['art_url']}")
                 if stats:
                     stats.cover_youtube += 1
@@ -441,191 +443,194 @@ def fix_covers(library_dir: str | Path, dry_run: bool = False) -> None:
     print(f"\nDone! Library: {library_dir}")
 
 
-def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
+def library_names(filepath: str | Path) -> tuple[str, str, str]:
+    """Artist, title and mix of a library file; "" for an unknown artist."""
+    artist, title, mix = parse_library_filename(filepath)
+    return "" if artist.lower() == "unknown artist" else artist, title, mix
+
+
+def _apply_tags(filepath: Path, names: tuple[str, str, str], match: dict | None, dry_run: bool,
+                undo_actions: list[dict], sync: bool = False) -> str:
+    """Write what the sources found into one file and rename it to match.
+    ``sync``: the artist and title tags must follow ``names`` even when no
+    source corrects them. Returns "updated", "good", "none" or "failed"."""
+    artist, title_clean, mix = names
+    try:
+        mf = mediafile.MediaFile(str(filepath))
+    except Exception as e:
+        print(f"    Error reading file: {e}")
+        return "failed"
+    match = match or {}
+    mix = mix or match.get("mix") or ""
+    # Artist/title: only a source's confident correction (see lookup_tags).
+    new_artist = match.get("artist") or artist
+    new_base_title = match.get("title") or title_clean
+    artist_changed = new_artist != artist
+    title_changed = new_base_title != title_clean
+    full_title = new_base_title + (f" ({mix})" if mix else "")
+    if match:
+        print(f"    Tagged by {match['from']['names']}  "
+              f"{C_DIM}(conf {match['confidence']:.0%}){C_RESET}")
+    # Empty artist and title tags are always filled in from the name.
+    set_artist = new_artist and (sync or not (mf.artist or "").strip())
+    set_title = new_base_title and new_artist and (sync or not (mf.title or "").strip())
+    # An album is only filled in: which release a DJ files a song under is their call.
+    new_album = (match.get("album_name") if not (mf.album or "").strip()
+                 and match.get("confidence", 0) >= CATALOG_CANONICAL_CONF else None)
+
+    if not any([match.get("genre"), match.get("art_url"), match.get("year"), new_album,
+                title_changed, artist_changed, set_artist, set_title]):
+        print("    No match found — skipping")
+        return "none"
+
+    # Determine what actually needs changing
+    changes = []
+    if artist_changed or (set_artist and (mf.artist or "") != new_artist):
+        changes.append(("artist", artist if artist_changed else mf.artist, new_artist))
+    if title_changed or (set_title and (mf.title or "") != full_title):
+        changes.append(("title", title_clean if title_changed else mf.title,
+                        new_base_title if title_changed else full_title))
+    if new_album:
+        changes.append(("album", mf.album, new_album))
+    if match.get("year"):
+        try:
+            if mf.year != int(match["year"]):
+                changes.append(("year", mf.year, int(match["year"])))
+        except (ValueError, TypeError):
+            pass
+    if match.get("genre") and mf.genre != match["genre"]:
+        changes.append(("genre", mf.genre, match["genre"]))
+
+    got = dict(match.get("from") or {})
+    art_data = None
+    if match.get("art_url"):
+        have = art_size(mf.art)
+        junk = not mf.art or len(mf.art) < ART_JUNK_THRESHOLD
+        if junk or 0 < have < ART_GOOD_SIZE:
+            covers = [(match["art_url"], got.get("art_url", "")), *match.get("covers", ())]
+            art_data, url = fetch_best_art(u for u, _ in covers)
+            if art_data and not junk and art_size(art_data) < ART_GOOD_SIZE:
+                art_data = None  # no better than what's there
+            if art_data:
+                got["art_url"] = dict(reversed(covers)).get(url, got.get("art_url", ""))
+                label = ("missing" if not mf.art else f"replacing junk ({len(mf.art)} bytes)"
+                         if junk else f"replacing a small one ({have} px)")
+                changes.append(("art", label, "found"))
+
+    if not changes:
+        print("    Tags already good")
+        return "good"
+    for field, old, new in changes:
+        print(f"    {field}: {old or '(empty)'} → {new}")
+    field_key = {"art": "art_url", "album": "names"}
+    _report("tag_change", file=filepath.name, path=str(filepath), dry_run=dry_run,
+            art=match.get("art_url", "") if art_data else "",
+            changes=[{"field": f_, "old": "" if o is None else str(o),
+                      "new": str(n), "source": got.get(field_key.get(f_, f_), "")}
+                     for f_, o, n in changes])
+    if dry_run:
+        print("    (dry run — not writing)")
+        return "updated"
+
+    snapshot = tag_snapshot(mf, with_art=bool(art_data))
+    fields = {f_: n for f_, _, n in changes}
+    try:
+        if "artist" in fields:
+            mf.artist = new_artist
+        if "title" in fields:
+            mf.title = full_title
+        for f_ in ("album", "year", "genre"):
+            if f_ in fields:
+                setattr(mf, f_, fields[f_])
+        if art_data:
+            mf.art = art_data
+        mf.save()
+    except Exception as e:
+        print(f"    Warning: couldn't write tags: {e}")
+        return "failed"
+    print("    Tags updated!")
+    undo_actions.append({"type": "tags", "path": str(filepath), **snapshot})
+    # Rename the file to match the corrected artist/title (mix preserved).
+    if (artist_changed or title_changed) and new_artist:
+        new_name = _library_filename(new_artist, new_base_title, mix, filepath.suffix,
+                                     filepath.parent)
+        try:
+            renamed_to = _safe_rename(filepath, new_name)
+            if renamed_to is None:
+                print(f"    {C_YELLOW}tags fixed; rename skipped "
+                      f"(a different file named {new_name} exists){C_RESET}")
+            elif not _same_name(renamed_to, filepath):
+                undo_actions.append({"type": "rename", "src": str(filepath),
+                                     "dest": str(renamed_to)})
+        except OSError as e:
+            # e.g. the file is open in Rekordbox/Serato on Windows
+            print(f"    {C_YELLOW}tags fixed; rename failed: {e}{C_RESET}")
+    return "updated"
+
+
+def fix_tags(library_dir: str | Path, dry_run: bool = False, files: list[Path] | None = None,
+             names: dict | None = None, sync=()) -> dict:
     """Update genre, year, artist and title (and missing cover art) from the
     tag sources.
 
     Every switched-on source is asked at once; the first to answer tags the
     file. Artist and title change only on a confident match (casing,
     punctuation, full credits), and the file is renamed to match, keeping its
-    mix. Never touches: album, duration, BPM, key, track number — DJ software
-    analyses those.
+    mix. An empty album is filled in. Never touches: duration, BPM, key, track
+    number — DJ software analyses those.
+
+    ``files``: only these; ``names`` ({path: (artist, title, mix)}) when they
+    are known better than by file name; ``sync``: paths whose artist and title
+    tags must follow the name. Returns {path: match}.
     """
     reset_source_stats()
     library_dir = Path(library_dir)
-    files = find_audio_files(library_dir)
+    files = find_audio_files(library_dir) if files is None else list(files)
+    names = names or {}
 
     if not files:
         print(f"No music files found in {library_dir}")
-        return
+        return {}
 
     print(f"Found {len(files)} file(s) in {library_dir}")
     if dry_run:
         print("DRY RUN — no files will be modified\n")
 
-    updated = 0
-    skipped = 0
+    def who(f: Path) -> tuple[str, str, str]:
+        artist, title, mix = names.get(str(f)) or library_names(f)
+        # Normalize an all-lower/all-upper mix to title case (matches the import
+        # parser); mixed-case mixes like "TMU Extended Mix" are left untouched.
+        if mix and (mix == mix.lower() or mix == mix.upper()):
+            mix = smart_title(mix)
+        return artist, title, mix
+
+    counts = {"updated": 0, "good": 0, "none": 0, "failed": 0}
     undo_actions: list[dict] = []
+    found: dict[str, dict | None] = {}
 
     progress = _start_progress(len(files), "Fixing tags")
-    ahead = LookupAhead(files, lambda f: parse_library_filename(f)[:2])
+    ahead = LookupAhead(files, lambda f: who(f)[:2])
     try:
         for i, filepath in enumerate(files, 1):
             progress.set_message(f"Fixing {filepath.name[:40]}")
             # Google is searched a few files ahead, several at a time.
-            prefetch_google(parse_library_filename(f)[:2]
-                            for f in files[i - 1:i - 1 + GOOGLE_PARALLEL * 2])
-            artist, title_clean, mix = parse_library_filename(filepath)
-            # Normalize an all-lower/all-upper mix to title case (matches the import
-            # parser); mixed-case mixes like "TMU Extended Mix" are left untouched.
-            if mix and (mix == mix.lower() or mix == mix.upper()):
-                mix = smart_title(mix)
-
+            prefetch_google(who(f)[:2] for f in files[i - 1:i - 1 + GOOGLE_PARALLEL * 2])
             print(f"\n  {filepath.name}")
-
-            try:
-                mf = mediafile.MediaFile(str(filepath))
-            except Exception as e:
-                print(f"    Error reading file: {e}")
-                skipped += 1
-                progress.update(i)
-                continue
-
-            # Accumulate candidate values from each source
-            new_album = new_albumartist = new_genre = new_art_url = new_year = None
-
-            # ── All sources asked at once: the first to answer tags the file ──
-            match = ahead.get(filepath, artist, title_clean)
-            if match:
-                mix = mix or match.get("mix") or ""
-                new_year = match.get("year") or None
-                new_genre = match.get("genre") or None
-                new_art_url = match.get("art_url") or None
-                print(f"    Tagged by {match['from']['names']}  "
-                      f"{C_DIM}(conf {match['confidence']:.0%}){C_RESET}")
-
-            # Artist/title: only a source's confident correction (see lookup_tags).
-            new_artist = (match or {}).get("artist") or artist
-            new_base_title = (match or {}).get("title") or title_clean
-            artist_changed = new_artist != artist
-            title_changed = new_base_title != title_clean
-            final_artist = new_artist
-
-            if not any([new_album, new_albumartist, new_genre, new_art_url, new_year,
-                        title_changed, artist_changed]):
-                print(f"    No match found — skipping")
-                skipped += 1
-                progress.update(i)
-                continue
-
-            # Determine what actually needs changing
-            changes = []
-
-            if artist_changed:
-                changes.append(("artist", artist, new_artist))
-
-            if title_changed:
-                changes.append(("title", title_clean, new_base_title))
-
-            if new_album and mf.album != new_album:
-                changes.append(("album", mf.album, new_album))
-
-            if new_albumartist and mf.albumartist != new_albumartist:
-                changes.append(("album artist", mf.albumartist, new_albumartist))
-
-            if new_year:
-                try:
-                    year_int = int(new_year)
-                    if mf.year != year_int:
-                        changes.append(("year", mf.year, year_int))
-                except (ValueError, TypeError):
-                    pass
-
-            if new_genre and mf.genre != new_genre:
-                changes.append(("genre", mf.genre, new_genre))
-
-            art_data = None
-            if new_art_url:
-                needs_art = not mf.art or (mf.art and len(mf.art) < ART_JUNK_THRESHOLD)
-                if needs_art:
-                    label = f"replacing junk ({len(mf.art)} bytes)" if mf.art else "missing"
-                    changes.append(("art", label, "fetching"))
-                    art_data = fetch_art(new_art_url)
-
-            if not changes:
-                print(f"    Tags already good")
-                progress.update(i)
-                continue
-
-            for field, old, new in changes:
-                print(f"    {field}: {old or '(empty)'} → {new}")
-            got = match["from"] if match else {}
-            field_key = {"artist": "artist", "title": "title", "album": "album_name",
-                         "album artist": "album_artist", "year": "year",
-                         "genre": "genre", "art": "art_url"}
-            _report("tag_change", file=filepath.name, path=str(filepath), dry_run=dry_run,
-                    art=new_art_url if art_data else "",
-                    changes=[{"field": f_, "old": "" if o is None else str(o),
-                              "new": str(n), "source": got.get(field_key.get(f_, ""), "")}
-                             for f_, o, n in changes])
-
-            if dry_run:
-                print(f"    (dry run — not writing)")
-                progress.update(i)
-                continue
-
-            snapshot = tag_snapshot(mf, with_art=bool(art_data))
-            try:
-                if artist_changed:
-                    mf.artist = new_artist
-                if title_changed:
-                    mf.title = new_base_title + (f" ({mix})" if mix else "")
-                if new_album:
-                    mf.album = new_album
-                if new_albumartist:
-                    mf.albumartist = new_albumartist
-                if new_year:
-                    try:
-                        mf.year = int(new_year)
-                    except (ValueError, TypeError):
-                        pass
-                if new_genre:
-                    mf.genre = new_genre
-                if art_data:
-                    mf.art = art_data
-                mf.save()
-            except Exception as e:
-                print(f"    Warning: couldn't write tags: {e}")
-                skipped += 1
-                progress.update(i)
-                continue
-            print(f"    Tags updated!")
-            updated += 1
-            undo_actions.append({"type": "tags", "path": str(filepath), **snapshot})
-            # Rename the file to match the corrected artist/title (mix preserved).
-            if (artist_changed or title_changed) and final_artist:
-                ext = filepath.suffix
-                new_name = _library_filename(final_artist, new_base_title, mix, ext,
-                                             filepath.parent)
-                try:
-                    renamed_to = _safe_rename(filepath, new_name)
-                    if renamed_to is None:
-                        print(f"    {C_YELLOW}tags fixed; rename skipped "
-                              f"(a different file named {new_name} exists){C_RESET}")
-                    elif not _same_name(renamed_to, filepath):
-                        undo_actions.append({"type": "rename", "src": str(filepath),
-                                             "dest": str(renamed_to)})
-                except OSError as e:
-                    # e.g. the file is open in Rekordbox/Serato on Windows
-                    print(f"    {C_YELLOW}tags fixed; rename failed: {e}{C_RESET}")
+            match = ahead.get(filepath, *who(filepath)[:2])
+            found[str(filepath)] = match
+            counts[_apply_tags(filepath, who(filepath), match, dry_run, undo_actions,
+                               str(filepath) in sync)] += 1
             progress.update(i)
     finally:
         ahead.close()
         stop_google_prefetch()
         _end_progress(progress)
-        _save_undo("Fix tags", undo_actions)
+        if not dry_run:
+            _save_undo("Fix tags", undo_actions)
     report_source_stats()
-    print(f"\nDone! Updated {updated} file(s), skipped {skipped}. Library: {library_dir}")
+    print(f"\nDone! {'Would update' if dry_run else 'Updated'} {counts['updated']} file(s), "
+          f"skipped {counts['none'] + counts['failed']}. Library: {library_dir}")
+    return found
 
 
 def _dedup_remix_key(mix: str) -> str:
@@ -644,7 +649,34 @@ def _dedup_remix_key(mix: str) -> str:
     return re.sub(r"\s+", " ", _DEDUP_NORM.sub("", mix.lower())).strip()
 
 
-def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
+_COPY_NUMBER = re.compile(r" \((\d)\)$")
+
+
+def _show_path(f: Path, library_dir: Path) -> str:
+    try:
+        return str(Path(f).relative_to(library_dir))
+    except ValueError:
+        return str(f)  # tracks of a crate can live anywhere
+
+
+def _worth_hearing(files: list[Path], only: set[Path]) -> list[Path]:
+    """``only``, and the files about as long as one of them: nothing else can
+    be the same recording."""
+    from .db import _db
+    with _db() as con:
+        length = dict(con.execute("SELECT path, duration FROM tracks WHERE duration>0").fetchall())
+    mine = []
+    for f in only:
+        try:
+            mine.append(mediafile.MediaFile(str(f)).length or 0)
+        except Exception:  # noqa: BLE001 — unreadable: compared by name only
+            pass
+    near = {round(x) + d for x in mine for d in range(-5, 6)}
+    return [f for f in files if f in only or str(f) not in length or round(length[str(f)]) in near]
+
+
+def remove_duplicates(library_dir: str | Path, dry_run: bool = False,
+                      only: list[Path] | None = None) -> dict[str, str]:
     """Find and remove duplicate tracks, keeping the highest-quality version.
 
     Duplicates are found in two passes:
@@ -660,22 +692,28 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
     The file that really sounds best is kept: a true 320 kbps MP3 beats a FLAC
     made from a 128 kbps one. Then FLAC > AIFF/WAV > M4A > MP3 > OGG, files in
     genre folders over loose ones, and the largest.
+
+    ``only``: look just for duplicates of these files (anywhere in the library).
+    Returns {removed path: kept path}.
     """
     import difflib
 
     library_dir = Path(library_dir)
     files = find_audio_files(library_dir)
+    mine = set(files if only is None else map(Path, only))
+    files += sorted(mine - set(files))
 
     if not files:
         print(f"No music files found in {library_dir}")
-        return
+        return {}
 
     def _norm(s: str) -> str:
         s = _DEDUP_NORM.sub("", s.lower())
         return re.sub(r"\s+", " ", s).strip()
 
     def canonical_key(filepath: Path) -> tuple[str, str]:
-        artist, title, mix = parse_library_filename(filepath)
+        artist, title, mix = parse_library_filename(
+            _COPY_NUMBER.sub("", filepath.stem) + filepath.suffix)  # "Song (2).mp3"
         title = _DEDUP_MIX.sub("", title)
         title = _DEDUP_FEAT.sub("", title)
         artist_parts = sorted(_DEDUP_SEP.split(artist))
@@ -703,7 +741,8 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
         key = canonical_key(f)
         groups.setdefault(key, []).append(f)
 
-    dupes: dict[tuple[str, str], list[Path]] = {k: v for k, v in groups.items() if len(v) > 1}
+    dupes: dict[tuple[str, str], list[Path]] = {k: v for k, v in groups.items()
+                                                if len(v) > 1 and not mine.isdisjoint(v)}
 
     # ── Pass 2: fuzzy clustering on unmatched files ──────────────────────────
     unmatched = [f for f, key in ((f, canonical_key(f)) for f in files)
@@ -724,7 +763,7 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
                 continue
             cluster = [f_i]
             for j, (cs_j, f_j) in enumerate(bucket[i + 1:], i + 1):
-                if j in used:
+                if j in used or (f_i not in mine and f_j not in mine):
                     continue
                 # "Part 1" vs "Part 2", "Vol. 3" vs "Vol. 4" are different tracks
                 if re.findall(r"\d+", cs_i) != re.findall(r"\d+", cs_j):
@@ -740,10 +779,11 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
     # ── Pass 3: by sound ─────────────────────────────────────────────────────
     sound_only: list[list[Path]] = []
     if fpcalc_ready():
-        progress = _start_progress(len(files), "Comparing sound")
+        heard = files if only is None else _worth_hearing(files, mine)
+        progress = _start_progress(len(heard), "Comparing sound")
         try:
             same, prints = sound_groups(
-                files, lambda i, f: progress.update(i, f"Listening to {f.name[:40]}"))
+                heard, lambda i, f: progress.update(i, f"Listening to {f.name[:40]}"))
         finally:
             _end_progress(progress)
             save_catalog_cache()
@@ -761,13 +801,15 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
         fuzzy_groups = [g for v in fuzzy_groups if len(g := really_same(v)) > 1]
         taken = {f for g in [*dupes.values(), *fuzzy_groups] for f in g}
         for g in same:
+            if mine.isdisjoint(g):
+                continue
             rest = [f for f in g if f not in taken]
             if len(rest) > 1:
                 sound_only.append(rest)
 
     if not dupes and not fuzzy_groups and not sound_only:
         print(f"No duplicates found in {library_dir} ({len(files)} tracks scanned)")
-        return
+        return {}
 
     total_exact = sum(len(v) - 1 for v in dupes.values())
     total_fuzzy = sum(len(g) - 1 for g in fuzzy_groups)
@@ -788,14 +830,14 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
     def _show_group(group: list[Path], match_type: str = "") -> None:
         keeper = group[0]
         to_delete = group[1:]
-        keeper_rel = keeper.relative_to(library_dir)
+        keeper_rel = _show_path(keeper, library_dir)
         label = f"  {C_DIM}{match_type}{C_RESET}" if match_type else ""
         print(f"{label}")
         print(f"    {C_GREEN}keep{C_RESET}   {keeper_rel}  "
               f"{C_DIM}({keeper.suffix[1:].upper()}, {keeper.stat().st_size // 1024}KB"
               f"{', ' + quality_text(keeper) if can_hear else ''}){C_RESET}")
         for f in to_delete:
-            rel = f.relative_to(library_dir)
+            rel = _show_path(f, library_dir)
             size_kb = f.stat().st_size // 1024
             print(f"    {C_RED}delete{C_RESET} {rel}  "
                   f"{C_DIM}({f.suffix[1:].upper()}, {size_kb}KB"
@@ -822,9 +864,9 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
         print()
     _report("dedup_plan", dry_run=dry_run, bytes=freed, groups=[
         {"label": label,
-         "keep": str(g[0].relative_to(library_dir)),
+         "keep": _show_path(g[0], library_dir),
          "keep_quality": quality_text(g[0]) if can_hear else "",
-         "remove": [{"path": str(f.relative_to(library_dir)),
+         "remove": [{"path": _show_path(f, library_dir),
                      "quality": quality_text(f) if can_hear else "",
                      "size": f.stat().st_size} for f in g[1:]]}
         for g, label in all_groups])
@@ -833,12 +875,13 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
         if not _confirm(f"  {C_YELLOW}Type YES to move {total_dupes} duplicate(s) "
                         f"to the CrateMate trash: {C_RESET}"):
             print(f"  {C_DIM}Cancelled — nothing removed.{C_RESET}")
-            return
+            return {}
 
     undo_actions: list[dict] = []
     if not dry_run:
         freed = 0
         session = _new_trash_session(library_dir)
+        homes: dict[Path, Path] = {}
         progress = _start_progress(len(all_groups), "Removing duplicates")
         try:
             for i, (group, label) in enumerate(all_groups, 1):
@@ -846,7 +889,12 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
                 for f in group[1:]:
                     try:
                         size = f.stat().st_size
-                        trashed = move_to_trash(f, library_dir, session)
+                        if not _is_within(f, library_dir):  # stay on the file's own drive
+                            if f.parent not in homes:
+                                homes[f.parent] = _new_trash_session(f.parent)
+                            trashed = move_to_trash(f, f.parent, homes[f.parent])
+                        else:
+                            trashed = move_to_trash(f, library_dir, session)
                         undo_actions.append({"type": "move", "src": str(f),
                                              "dest": str(trashed), "keeper": str(group[0])})
                         freed += size
@@ -862,7 +910,7 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
     # Clean up empty directories left behind by deletions
     if not dry_run and deleted_dirs:
         for d in sorted(deleted_dirs, key=lambda p: len(p.parts), reverse=True):
-            if d == library_dir:
+            if d == library_dir or not _is_within(d, library_dir):
                 continue
             try:
                 if d.exists() and not any(d.iterdir()):
@@ -878,6 +926,7 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
               f"Library: {library_dir}")
         print(f"  {C_DIM}Undo with 'u' / --undo. To free the space for good: "
               f"'t' (Empty trash) / --empty-trash{C_RESET}")
+    return {a["src"]: a["keeper"] for a in undo_actions}
 
 
 # ── CLEAN SOURCE FOLDER ─────────────────────────────────────────────────────

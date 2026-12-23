@@ -1,6 +1,7 @@
 """The undo history and the trash."""
 
 import base64
+import contextlib
 import json
 import shutil
 import time
@@ -183,6 +184,10 @@ def _save_undo(operation: str, actions: list[dict]) -> None:
     if not actions:
         return
     history = _load_history()
+    if _batch:
+        _add_to_batch(history, operation, actions)
+        _after_changes(actions)
+        return
     history.append({
         "operation": operation,
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -190,6 +195,43 @@ def _save_undo(operation: str, actions: list[dict]) -> None:
     })
     _write_history(history)
     _after_changes(actions)
+
+
+_batch: dict = {}   # {"id", "operation", "stage", "seen"} while a batch is open
+
+
+@contextlib.contextmanager
+def undo_batch(operation: str):
+    """Everything saved inside becomes one step of the undo history, with a
+    checkpoint for each stage (set ``batch["stage"]``). It is on disk after every
+    stage, so a crash or Cancel leaves what was done so far undoable. Yields
+    the batch; ``batch["actions"]`` lists what was saved."""
+    if _batch:  # already part of a larger one
+        yield _batch
+        return
+    _batch.update(id=f"{time.time_ns():x}", operation=operation, stage="", actions=[],
+                  at=time.strftime("%Y-%m-%d %H:%M:%S"))
+    try:
+        yield _batch
+    finally:
+        _batch.clear()
+
+
+def _add_to_batch(history: list[dict], operation: str, actions: list[dict]) -> None:
+    entry = next((e for e in reversed(history) if e.get("id") == _batch["id"]), None)
+    if entry is None:
+        entry = {"operation": _batch["operation"], "timestamp": _batch["at"], "id": _batch["id"],
+                 "checkpoints": [], "actions": []}
+        history.append(entry)
+    stage = _batch["stage"] or operation
+    points = entry["checkpoints"]
+    if points and points[-1]["stage"] == stage:
+        points[-1]["count"] += len(actions)
+    else:
+        points.append({"stage": stage, "from": len(entry["actions"]), "count": len(actions)})
+    entry["actions"] += actions
+    _batch["actions"] += actions
+    _write_history(history)
 
 
 def _load_undo() -> dict | None:
@@ -221,6 +263,8 @@ def _describe_action(a: dict) -> str:
     if t == "auto_cues":
         what = " and ".join(w for w, on in (("cues", "serato" in a), ("comment", "comments" in a)) if on)
         return f"restore {what} on {Path(a['path']).name}"
+    if t == "playlist":
+        return f"restore playlist {Path(a['path']).name}"
     if t == "crate":
         return f"restore crate {Path(a['path']).stem.replace('%%', ' › ')}"
     return str(t)
@@ -246,7 +290,7 @@ def _undo_one(a: dict) -> str | None:
 
     if t == "auto_cues":
         return _undo_auto_cues(a)
-    if t == "crate":
+    if t in ("crate", "playlist"):
         return _undo_crate(a)
 
     src = Path(a["src"])
@@ -281,8 +325,9 @@ def _remove_if_empty(d: Path) -> None:
         pass
 
 
-def undo_last_operation() -> None:
-    """Reverse the most recent undoable operation."""
+def undo_last_operation(keep_stages: int = 0) -> None:
+    """Reverse the most recent undoable operation. Of an Autopilot run, the
+    first ``keep_stages`` stages can stay as they are."""
     history = _load_history()
     if not history:
         print(f"  {C_DIM}Nothing to undo.{C_RESET}")
@@ -291,7 +336,11 @@ def undo_last_operation() -> None:
 
     op = entry.get("operation", "unknown")
     ts = entry.get("timestamp", "")
-    actions = entry.get("actions", [])
+    points = entry.get("checkpoints") or []
+    keep = (points[keep_stages]["from"] if 0 < keep_stages < len(points) else 0)
+    actions = entry.get("actions", [])[keep:]
+    if keep:
+        op += f" (back to after {points[keep_stages - 1]['stage']})"
 
     print(f"\n  Last operation: {C_BOLD}{op}{C_RESET}  {C_DIM}({ts}){C_RESET}")
     if len(history) > 1:
@@ -338,10 +387,13 @@ def undo_last_operation() -> None:
 
     _end_progress(progress)
     _clear_undo()
+    if keep:
+        _write_history([*_load_history(), {**entry, "actions": entry["actions"][:keep],
+                                           "checkpoints": points[:keep_stages]}])
     _after_changes(done, undo=True)
     print(f"\n  {C_GREEN}Undone {undone} action(s){C_RESET}" +
           (f", {C_RED}{errors} error(s){C_RESET}" if errors else ""))
-    remaining = len(history) - 1
+    remaining = len(history) - (not keep)
     if remaining:
         print(f"  {C_DIM}{remaining} earlier operation(s) can still be undone.{C_RESET}")
 

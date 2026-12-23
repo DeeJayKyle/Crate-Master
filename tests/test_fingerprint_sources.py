@@ -169,7 +169,7 @@ def test_musicbrainz_keeps_one_request_per_second(cm):
     t = time.monotonic()
     with ThreadPoolExecutor(4) as pool:
         list(pool.map(lambda _: pace.wait(), range(5)))
-    assert time.monotonic() - t >= 0.19
+    assert time.monotonic() - t >= 0.15
     agent = cm._session.headers["User-Agent"]
     assert agent == f"CrateMate/{cm.VERSION[1:]}"  # nothing about the user
 

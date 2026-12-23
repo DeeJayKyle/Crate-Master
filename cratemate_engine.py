@@ -133,7 +133,21 @@ def _task_tracksense(o, dry_run: bool):
         edits=o.get("edits"), exclude=o.get("exclude"))
 
 
+def _task_autopilot(o):
+    targets = [str(t) for t in (o.get("targets") or []) if t]
+    if not targets:
+        raise ValueError("Drop a folder, playlist, crate or song first.")
+    cm.run_autopilot(targets, bool(o.get("dry_run")), o.get("rekordbox"), o.get("traktor"))
+
+
 TASKS = {
+    "autopilot": (_task_autopilot, "Autopilot"),
+    "retry_failed": (lambda o: cm.retry_failed(bool(o.get("dry_run"))), "Retry missing tags"),
+    "loudness": (lambda o: cm.tag_loudness(o.get("paths") or [_library(o)],
+                                           bool(o.get("dry_run")), quality=True), "Loudness"),
+    "dj_exports": (lambda o: cm.export_dj_software(
+        [k for k in cm.EXPORT_KINDS if k in (o.get("kinds") or [])], o.get("folder") or None,
+        bool(o.get("dry_run"))), "Export for DJ software"),
     "tracksense_analyze": (lambda o: _task_tracksense(o, True), "Auto-cue"),
     "tracksense_apply": (lambda o: _task_tracksense(o, bool(o.get("dry_run"))), "Auto-cue"),
     "tracksense_learn_preset": (lambda o: cm.learn_magic_cue_preset(
@@ -179,11 +193,11 @@ TASKS = {
     "spotify_login": (lambda o: cm.spotify_sign_in(str(o.get("client_id") or "")),
                       "Spotify sign-in"),
     "watch_import": (lambda o: cm.import_watched(bool(o.get("dry_run"))), "Import new songs"),
-    "crates_catch_up": (lambda o: cm.refresh_own_crates(), "Refresh crates"),
+    "crates_catch_up": (lambda o: cm.catch_up_crates(), "Refresh crates"),
     "moods": (lambda o: cm.detect_moods(o.get("paths"), bool(o.get("again")),
                                         int(o.get("limit") or 0)), "Mood"),
     "sound": (lambda o: cm.analyze_sound(), "Listen to library"),
-    "undo": (lambda o: cm.undo_last_operation(), "Undo"),
+    "undo": (lambda o: cm.undo_last_operation(int(o.get("keep_stages") or 0)), "Undo"),
     "empty_trash": (lambda o: cm.empty_trash(_library(o), bool(o.get("dry_run"))),
                     "Empty trash"),
 }
@@ -288,13 +302,17 @@ class Engine:
             "section_defaults": cm.SECTION_COLORS,
             "history": [{"operation": e.get("operation", "?"),
                          "timestamp": e.get("timestamp", ""),
-                         "count": len(e.get("actions", []))}
+                         "count": len(e.get("actions", [])),
+                         "stages": [{"stage": p["stage"], "count": p["count"]}
+                                    for p in e.get("checkpoints") or []]}
                         for e in reversed(cm._load_history())],
             "trash": {"files": trash_files, "bytes": trash_bytes},
             "serato": {"found": bool(cm.find_serato_dirs(lib)),
                        "follow": bool(cm.load_config().get("serato_follow", True)),
                        "waiting": cm.serato_queue_size()},
             "music_folders": [{"path": str(f), "online": f.is_dir()} for f in cm.music_folders()],
+            "autopilot": cm.get_autopilot_settings(),
+            "failed_tags": len(cm.failed_tags()),
             "watch": {**cm.get_watch_settings(), "new": self.watch_new},
             "spotify": bool(cm._spotify_state().get("refresh")),
             "task": self._task_info(),
@@ -457,7 +475,8 @@ class Engine:
         if cm.serato_queue_size() and not cm.serato_running():
             cm.flush_serato_queue(quiet=True)
             self.ch.send({"event": "changed"})
-        if cm.load_config().get("crates_waiting") and not cm.serato_running():
+        config = cm.load_config()
+        if (config.get("crates_waiting") or config.get("autopilot_crates")) and not cm.serato_running():
             self._start("crates_catch_up", {})
             return
         n = len(cm.watch_new_files())
@@ -479,6 +498,12 @@ class Engine:
             target.mkdir(parents=True, exist_ok=True)
         cm.open_folder(target)
         return {"ok": target.exists()}
+
+    def m_failed_tags(self, p):
+        return cm.failed_tags()
+
+    def m_set_autopilot(self, p):
+        return cm.set_autopilot_settings(**{k: p.get(k) for k in ("preview", "rekordbox", "traktor")})
 
     def m_inspect_paths(self, p):
         """Dropped files/folders: which are folders, which exist."""

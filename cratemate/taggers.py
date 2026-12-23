@@ -57,7 +57,7 @@ DEFAULT_GENRES = [g for g in ELECTRONIC_GENRES if g != "Other"] + [
     "Dancehall", "Reggae", "Reggaeton",
 ]
 _catalog_state = {"ytmusic_disabled": False, "google_disabled": False,
-                  "google_structured": True, "ytmusic_client": None}
+                  "google_quota": False, "net_errors": 0, "google_structured": True, "ytmusic_client": None}
 
 
 def _ytmusic_client():
@@ -98,6 +98,7 @@ def _ytmusic_query(artist_q: str, title_q: str) -> list:
     try:
         items = yt.search(query, filter="songs", limit=10)
     except (requests.ConnectionError, requests.Timeout):
+        _catalog_state["net_errors"] += 1
         _catalog_state["ytmusic_disabled"] = True
         print("    YouTube Music can't be reached — skipping it for the rest of this run")
         return []
@@ -294,6 +295,7 @@ def _youtube_query(artist_q: str, title_q: str) -> list:
     try:
         items = yt.search(f"{artist_q} {title_q}".strip(), filter="videos", limit=10)
     except (requests.ConnectionError, requests.Timeout):
+        _catalog_state["net_errors"] += 1
         _catalog_state["ytmusic_disabled"] = True
         print("    YouTube can't be reached — skipping it for the rest of this run")
         return []
@@ -390,6 +392,40 @@ _GENRE_ALIASES = {
 }
 
 
+# Regional and club styles, and what each is filed under: the first name that is
+# in the user's genre list.
+_REGIONAL_GENRES = {
+    "3 step": ("3-Step", "Amapiano"), "3step": ("3-Step", "Amapiano"),
+    "private school": ("Amapiano",), "piano log drum": ("Amapiano",),
+    "bacardi": ("Bacardi", "Amapiano"), "barcadi": ("Bacardi", "Amapiano"),
+    "sgubhu": ("Amapiano", "Gqom"), "gqom tech": ("Gqom",),
+    "afro tech": ("Afro Tech", "Afro House"), "ancestral house": ("Afro House",),
+    "afro deep": ("Afro House", "Deep House"), "afro latin": ("Afro House",),
+    "alte": ("Afrobeats",), "afro fusion": ("Afrobeats",), "afro swing": ("Afroswing", "Afrobeats"),
+    "afroswing": ("Afroswing", "Afrobeats"), "street pop": ("Afrobeats",),
+    "azonto": ("Afrobeats",), "highlife": ("Highlife", "Afrobeats"), "hiplife": ("Highlife", "Afrobeats"),
+    "coupe decale": ("Coupé-Décalé", "Afrobeats"), "ndombolo": ("Ndombolo", "Afrobeats"),
+    "kuduro": ("Kuduro", "Afro House"), "singeli": ("Singeli", "Bongo Flava"),
+    "gengetone": ("Gengetone", "Dancehall"), "arbantone": ("Gengetone", "Dancehall"),
+    "kompa": ("Kompa", "Zouk"), "zouk": ("Zouk", "Kompa"), "kizomba": ("Kizomba", "Zouk"),
+    "soca": ("Soca", "Dancehall"), "bouyon": ("Bouyon", "Soca", "Dancehall"),
+    "dembow": ("Dembow", "Reggaeton"), "neo perreo": ("Reggaeton",), "perreo": ("Reggaeton",),
+    "urbano latino": ("Reggaeton",), "baile funk": ("Baile Funk", "Brazilian Funk", "Reggaeton"),
+    "funk carioca": ("Baile Funk", "Brazilian Funk", "Reggaeton"),
+    "brazilian bass": ("Brazilian Bass", "Tech House"), "guaracha": ("Guaracha", "Tech House"),
+    "jersey club": ("Jersey Club", "House"), "baltimore club": ("Jersey Club", "Breakbeat"),
+    "trap": ("Trap", "Hip Hop"), "uk drill": ("Drill", "Hip Hop"), "drill": ("Drill", "Hip Hop"),
+    "grime": ("Grime", "Hip Hop"), "boom bap": ("Hip Hop",), "new jack swing": ("R&B",),
+    "neo soul": ("R&B",), "lovers rock": ("Reggae",), "ragga": ("Dancehall",),
+    "bassline": ("Bassline", "Speed Garage", "UK Garage"), "uk funky": ("UK Funky", "UK Garage"),
+    "organic house": ("Organic House", "Deep House"), "latin house": ("Latin House", "House"),
+    "slap house": ("Slap House", "House"), "piano house": ("House",), "big room": ("Big Room", "House"),
+    "electro house": ("Electro House", "House"), "french house": ("French House", "House"),
+    "peak time techno": ("Techno",), "melodic house": ("Melodic House", "Progressive House"),
+    "jungle": ("Jungle", "Drum & Bass"), "gabber": ("Hardcore",), "frenchcore": ("Hardcore",),
+}
+
+
 def get_genre_list() -> list[str]:
     """The genres tracks may be tagged with (Settings → Genres)."""
     custom = load_config().get("genres")
@@ -427,7 +463,9 @@ def _genre_vocab():
     v = _genre_vocab_memo.get(genres)
     if v is None:
         names = {g.lower(): g for g in genres}
-        words = {**{a: names[t.lower()] for a, t in _GENRE_ALIASES.items() if t.lower() in names},
+        words = {**{a: next(names[t.lower()] for t in to if t.lower() in names)
+                    for a, to in _REGIONAL_GENRES.items() if any(t.lower() in names for t in to)},
+                 **{a: names[t.lower()] for a, t in _GENRE_ALIASES.items() if t.lower() in names},
                  **names}
         rx = re.compile(r"(?<![\w&'])(" + "|".join(
             re.escape(w) for w in sorted(words, key=len, reverse=True)) + r")(?![\w&'])")
@@ -648,10 +686,10 @@ def _google_post(prompt: str, structured: bool = True):
 
 
 def _google_fetch_inner(artist_q: str, title_q: str, cache_key: str,
-                        deep: bool = False) -> list:
+                        deep: bool = False, prompt: str = "") -> list:
     if _catalog_state["google_disabled"]:
         return []
-    prompt = (GOOGLE_DEEP_PROMPT if deep else GOOGLE_SEARCH_PROMPT).format(
+    prompt = prompt or (GOOGLE_DEEP_PROMPT if deep else GOOGLE_SEARCH_PROMPT).format(
         artist=artist_q or "(unknown)", title=title_q,
         genres=", ".join(get_genre_list()))
     try:
@@ -667,7 +705,7 @@ def _google_fetch_inner(artist_q: str, title_q: str, cache_key: str,
         if resp.status_code == 429:
             # Still refused after the retries: the quota is used up.
             if not _catalog_state["google_disabled"]:
-                _catalog_state["google_disabled"] = True
+                _catalog_state["google_disabled"] = _catalog_state["google_quota"] = True
                 print("    Google Search (AI): Gemini quota reached — skipping it for the rest of this run")
             return []
         if resp.status_code >= 500:
@@ -685,6 +723,7 @@ def _google_fetch_inner(artist_q: str, title_q: str, cache_key: str,
         _report_gemini_error(e)
         return []
     except (requests.ConnectionError, requests.Timeout):
+        _catalog_state["net_errors"] += 1
         print("    Google Search (AI) didn't answer in time")
         return []
     except Exception as e:
@@ -936,6 +975,10 @@ _source_stats_lock = threading.Lock()
 def reset_source_stats() -> None:
     with _source_stats_lock:
         _source_stats.clear()
+    # A source that was down or over its limit gets another chance in each run.
+    for k in _catalog_state:
+        if k.endswith("_disabled") or k in ("google_quota", "net_errors"):
+            _catalog_state[k] = 0 if k == "net_errors" else False
 
 
 def _stat(name: str, **inc) -> None:
@@ -1070,6 +1113,8 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None,
                     merged[f] = res[f]
                     merged["from"][f] = src
                     break
+        # Every cover found, should the first turn out small.
+        merged["covers"] = [(r["art_url"], n) for n, r in [winner] + arrived if r.get("art_url")]
 
     if filepath and (fingerprint or _catalog_state.get("fingerprint_all")
                      or load_config().get("fingerprint_all") or not artist or merged is None

@@ -147,8 +147,9 @@ def write_loudness(filepath: str | Path, found: dict) -> dict | None:
     return action
 
 
-def tag_loudness(targets: list[str | Path], dry_run: bool = False) -> dict:
-    """Measure files (or folders) and write their loudness tags."""
+def tag_loudness(targets: list[str | Path], dry_run: bool = False, quality: bool = False) -> dict:
+    """Measure files (or folders) and write their loudness tags; with
+    ``quality`` also check that they are the bitrate they claim to be."""
     import concurrent.futures
     import os
     if not check_ffmpeg():
@@ -159,15 +160,21 @@ def tag_loudness(targets: list[str | Path], dry_run: bool = False) -> dict:
     files = list(dict.fromkeys(files))
     if not files:
         print("  No audio files found")
-        return {"files": 0, "written": 0}
+        return {"files": 0, "written": 0, "failed": 0, "fake": 0}
     print(f"\n  Measuring loudness of {len(files)} track(s)")
     undo: list[dict] = []
-    failed = 0
+    failed = fake = 0
+
+    def look(f: Path) -> tuple[dict | None, dict | None]:
+        return measure_loudness(f), true_quality(f) if quality else None
+
     progress = _start_progress(len(files), "Measuring loudness")
     pool = concurrent.futures.ThreadPoolExecutor(max(1, min(8, os.cpu_count() or 2)))
     try:
-        for i, (f, found) in enumerate(zip(files, pool.map(measure_loudness, files)), 1):
+        for i, (f, (found, true)) in enumerate(zip(files, pool.map(look, files)), 1):
             error = ""
+            is_fake = bool(true) and true["verdict"] == "LIKELY FAKE"
+            fake += is_fake
             if found is None:
                 failed, error = failed + 1, "silent or unreadable"
                 print(f"  {f.name}\n    {C_YELLOW}{error}{C_RESET}")
@@ -176,6 +183,8 @@ def tag_loudness(targets: list[str | Path], dry_run: bool = False) -> dict:
                         (("silence_start", "start"), ("silence_end", "end")) if found[k] >= 1]
                 print(f"  {f.name}  {C_DIM}{found['lufs']:.1f} LUFS"
                       f"{' · ' + ', '.join(ends) if ends else ''}{C_RESET}")
+                if is_fake:
+                    print(f"    {C_YELLOW}{quality_text(f)}{C_RESET}")
                 if not dry_run:
                     try:
                         action = write_loudness(f, found)
@@ -184,7 +193,8 @@ def tag_loudness(targets: list[str | Path], dry_run: bool = False) -> dict:
                     except Exception as e:  # noqa: BLE001 — e.g. open in Serato
                         failed, error = failed + 1, str(e) or e.__class__.__name__
                         print(f"    {C_YELLOW}not changed: {error}{C_RESET}")
-            _report("loudness", path=str(f), file=f.name, error=error, **(found or {}))
+            _report("loudness", path=str(f), file=f.name, error=error, fake=is_fake,
+                    quality=quality_text(f) if true else "", **(found or {}))
             progress.update(i, f"Measuring {f.name[:40]}")
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
@@ -194,7 +204,7 @@ def tag_loudness(targets: list[str | Path], dry_run: bool = False) -> dict:
             _save_undo("Loudness tags", undo)
     print(f"\n  {C_GREEN}Loudness tags written to {len(undo)} track(s){C_RESET}"
           + (f", {failed} skipped" if failed else ""))
-    return {"files": len(files), "written": len(undo), "failed": failed}
+    return {"files": len(files), "written": len(undo), "failed": failed, "fake": fake}
 
 
 # ── THE SAME RECORDING ──────────────────────────────────────────────────────

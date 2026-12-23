@@ -109,7 +109,7 @@ def parse_filename(filepath: str | Path) -> tuple[str, str, str]:
         stem = re.sub(r"^(?:\d{1,3}[A-Za-z]?|[A-Z]\d{1,2})\s*[.\-–)\]]\s*", "", stem).strip()
     # "01 Title" with no separator (only if followed by a capital letter)
     if numbered:
-        stem = re.sub(r"^(\d{1,3})\s+(?=[A-Z])", "", stem).strip()
+        stem = re.sub(r"^(?:\d{1,3}\s+(?=[A-Z])|0\d\s+(?=\S))", "", stem).strip()
     # "Track 01 - "
     stem = re.sub(r"^Track\s*\d+\s*[-–.]\s*", "", stem, flags=re.IGNORECASE).strip()
 
