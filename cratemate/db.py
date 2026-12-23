@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -23,33 +24,137 @@ _catalog_cache: dict[str, list] = {}
 CATALOG_CACHE_TTL = 60 * 86400          # matches: 60 days
 CATALOG_CACHE_EMPTY_TTL = 7 * 86400     # "no match": retry after a week
 CATALOG_CACHE_MAX = 5000                # entries kept (newest win)
+TRACKSENSE_CACHE_PREFIX = "tracksense:"
+TRACKSENSE_CACHE_MAX = 200000            # song analyses: two entries per track
 _CATALOG_KEEP_FIELDS = ("trackName", "artistName", "albumArtist", "collectionName", "albumId",
                         "artistId", "untrusted", "videoId", "official", "peerIds",
                         "albumType", "primaryGenreName", "releaseDate",
                         "artworkUrl", "tags", "released", "published")
-_catalog_disk = {"loaded": False, "dirty": False, "data": {}}
 
 
-def _catalog_cache_file() -> Path:
-    return CONFIG_DIR / "catalog_cache.json"
+class CatalogStore:
+    """catalog.db: online lookups and song analyses, read one entry at a time.
 
+    New entries wait in memory and go to disk together in save(). Copies of
+    the app can use the file at the same time (WAL)."""
 
-def _catalog_disk_load() -> dict:
-    if not _catalog_disk["loaded"]:
-        _catalog_disk["loaded"] = True
+    def __init__(self, folder: Path):
+        self.folder = folder
+        self.path = folder / "catalog.db"
+        self._lock = threading.RLock()
+        self._new: dict[str, dict] = {}
+        self._con = None
+
+    def _open(self):
+        if self._con is None:
+            import sqlite3
+            self.folder.mkdir(parents=True, exist_ok=True)
+            con = sqlite3.connect(str(self.path), timeout=30, check_same_thread=False,
+                                  isolation_level=None)
+            con.executescript("""
+                PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA mmap_size=268435456;
+                CREATE TABLE IF NOT EXISTS cache(
+                    key TEXT PRIMARY KEY, t INTEGER, data TEXT) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS failed_tags(
+                    path TEXT PRIMARY KEY, missing TEXT, reason TEXT, tries INTEGER, t INTEGER);
+            """)
+            self._con = con
+            self._import_json()
+        return self._con
+
+    def _import_json(self) -> None:
+        """Take over catalog_cache.json from versions before the database."""
+        old = self.folder / "catalog_cache.json"
         try:
-            data = json.loads(_catalog_cache_file().read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                _catalog_disk["data"] = data
+            data = json.loads(old.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            pass
-    return _catalog_disk["data"]
+            return
+        if isinstance(data, dict):
+            self._write({k: v for k, v in data.items() if isinstance(v, dict)}, "IGNORE")
+        try:
+            os.replace(old, old.with_suffix(".json.bak"))
+        except OSError:
+            pass  # read again next time; entries already there are kept
+
+    def _write(self, rows: dict, clash: str = "REPLACE") -> None:
+        con = self._con
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            con.executemany(f"INSERT OR {clash} INTO cache VALUES(?,?,?)",
+                            [(k, int(v.get("t") or 0), json.dumps(v, separators=(",", ":")))
+                             for k, v in rows.items()])
+            # Song analyses are slow to redo, so they have a limit of their own.
+            for test, limit in (("NOT ", CATALOG_CACHE_MAX), ("", TRACKSENSE_CACHE_MAX)):
+                con.execute(f"""DELETE FROM cache WHERE key IN (
+                    SELECT key FROM cache WHERE {test}(key >= ? AND key < ?)
+                    ORDER BY t DESC LIMIT -1 OFFSET ?)""",
+                            (TRACKSENSE_CACHE_PREFIX, TRACKSENSE_CACHE_PREFIX + "\uffff", limit))
+            con.execute("COMMIT")
+        except BaseException:
+            con.execute("ROLLBACK")
+            raise
+
+    def get(self, key: str, default=None):
+        with self._lock:
+            if key in self._new:
+                return self._new[key]
+            try:
+                row = self._open().execute("SELECT data FROM cache WHERE key=?", (key,)).fetchone()
+                return json.loads(row[0]) if row else default
+            except (OSError, ValueError, _sqlite_error()):
+                return default  # a broken cache only means looking things up again
+
+    def __contains__(self, key: str) -> bool:
+        return self.get(key) is not None
+
+    def __setitem__(self, key: str, value: dict) -> None:
+        with self._lock:
+            self._new[key] = value
+
+    def save(self) -> None:
+        with self._lock:
+            if self._new:
+                try:
+                    self._open()
+                    self._write(self._new)
+                    self._new = {}
+                except (OSError, _sqlite_error()):
+                    pass
+
+    def run(self, sql: str, args=()) -> list:
+        with self._lock:
+            return self._open().execute(sql, args).fetchall()
+
+    def close(self) -> None:
+        self.save()
+        with self._lock:
+            if self._con is not None:
+                self._con.close()
+                self._con = None
+
+
+def _sqlite_error():
+    import sqlite3
+    return sqlite3.Error
+
+
+_catalog_store: list[CatalogStore] = []
+
+
+def catalog() -> CatalogStore:
+    if not _catalog_store or _catalog_store[0].folder != CONFIG_DIR:
+        for old in _catalog_store:
+            old.close()
+        _catalog_store[:] = [CatalogStore(CONFIG_DIR)]
+        import atexit
+        atexit.register(_catalog_store[0].close)
+    return _catalog_store[0]
 
 
 def _catalog_cache_get(key: str) -> list | None:
     if key in _catalog_cache:
         return _catalog_cache[key]
-    entry = _catalog_disk_load().get(key)
+    entry = catalog().get(key)
     if not isinstance(entry, dict):
         return None
     results = entry.get("r")
@@ -64,44 +169,13 @@ def _catalog_cache_put(key: str, results: list) -> None:
     trimmed = [{k: r.get(k) for k in _CATALOG_KEEP_FIELDS if r.get(k) not in (None, "")}
                for r in results if isinstance(r, dict)]
     _catalog_cache[key] = trimmed
-    data = _catalog_disk_load()
-    data[key] = {"t": int(time.time()), "r": trimmed}
-    _catalog_mark_dirty()
-
-
-def _catalog_mark_dirty() -> None:
-    if not _catalog_disk["dirty"]:
-        _catalog_disk["dirty"] = True
-        import atexit
-        atexit.register(save_catalog_cache)
+    catalog()[key] = {"t": int(time.time()), "r": trimmed}
 
 
 def save_catalog_cache() -> None:
-    """Write the catalog lookup cache to disk (called automatically at exit)."""
-    if not _catalog_disk["dirty"]:
-        return
-    # Song analyses (slow to redo, never out of date) have a limit of their own.
-    # list() first: another thread may still be adding an analysis.
-    items = list(_catalog_disk["data"].items())
-    songs = [kv for kv in items if kv[0].startswith(TRACKSENSE_CACHE_PREFIX)]
-    found = [kv for kv in items if not kv[0].startswith(TRACKSENSE_CACHE_PREFIX)]
-    if len(found) > CATALOG_CACHE_MAX or len(songs) > TRACKSENSE_CACHE_MAX:
-        def age(kv):
-            return kv[1].get("t", 0)
-        songs = sorted(songs, key=age)[-TRACKSENSE_CACHE_MAX:]
-        found = sorted(found, key=age)[-CATALOG_CACHE_MAX:]
-    data = dict(found + songs)
-    _catalog_disk["data"] = data
-    try:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = _catalog_cache_file().with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-        os.replace(tmp, _catalog_cache_file())
-        _catalog_disk["dirty"] = False
-    except OSError:
-        pass
-TRACKSENSE_CACHE_PREFIX = "tracksense:"
-TRACKSENSE_CACHE_MAX = 100000    # two entries per track
+    """Write new cache entries to catalog.db (also happens at exit)."""
+    if _catalog_store:
+        catalog().save()
 
 
 # ── TRACK DATABASE ──────────────────────────────────────────────────────────
@@ -130,6 +204,8 @@ def _db():
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(LIBRARY_DB), timeout=30)
     con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA synchronous=NORMAL")
     con.executescript(_DB_SCHEMA)
 
     @contextlib.contextmanager
@@ -241,7 +317,7 @@ def _live_fields(path: Path, row, serato: dict | None) -> dict:
         if own.get("initial_key"):
             out["key"] = own["initial_key"]
     out["camelot"] = camelot_key(out.get("key", row["key"]))
-    cache = _catalog_disk_load()
+    cache = catalog()
     known = cache.get(f"{TRACKSENSE_CACHE_PREFIX}file:{path}") or {}
     ts = (cache.get(known.get("key")) or {}).get("ts")
     m = re.search(r"\[E(\d+)\] \[(Vocal|Inst)\w*\] \[(\d+)B Intro\]", row["comment"] or "")

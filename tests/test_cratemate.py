@@ -414,8 +414,29 @@ def test_catalog_results_cached_on_disk(cm, monkeypatch):
     cm._catalog_cache_put("youtube:a b", [{"trackName": "B", "artistName": "A", "x": 1}])
     cm.save_catalog_cache()
     monkeypatch.setattr(cm, "_catalog_cache", {})
-    cm._catalog_disk.update(loaded=False, data={})
+    cm.catalog().close()
     assert cm._catalog_cache_get("youtube:a b") == [{"trackName": "B", "artistName": "A"}]
+
+
+def test_json_cache_moves_to_the_database(cm):
+    old = cm.CONFIG_DIR / "catalog_cache.json"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    now = int(cm.time.time())
+    old.write_text(json.dumps({"youtube:a b": {"t": now, "r": [{"trackName": "B"}]},
+                               "tracksense:1:x": {"t": 1, "ts": {"bpm": 124}}, "junk": 5}))
+    assert cm._catalog_cache_get("youtube:a b") == [{"trackName": "B"}]
+    assert cm.catalog().get("tracksense:1:x")["ts"] == {"bpm": 124}
+    assert "junk" not in cm.catalog()
+    assert not old.exists() and old.with_suffix(".json.bak").exists()
+    assert cm.catalog().run("PRAGMA journal_mode") == [("wal",)]
+
+
+def test_broken_cache_file_is_not_fatal(cm):
+    cm.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    (cm.CONFIG_DIR / "catalog.db").write_bytes(b"not a database" * 100)
+    assert cm._catalog_cache_get("youtube:a b") is None
+    cm._catalog_cache_put("youtube:a b", [{"trackName": "B"}])
+    cm.save_catalog_cache()
 
 
 def test_empty_trash_drops_undo_steps_that_need_it(cm, tmp_path, monkeypatch):

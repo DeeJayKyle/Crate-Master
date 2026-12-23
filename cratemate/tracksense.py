@@ -14,7 +14,7 @@ from .core import (
     find_audio_files, get_library_dir, load_config, save_config,
 )
 from .undo import _save_undo
-from .db import TRACKSENSE_CACHE_PREFIX, _catalog_disk_load, _catalog_mark_dirty, save_catalog_cache
+from .db import TRACKSENSE_CACHE_PREFIX, catalog, save_catalog_cache
 from .dj_export import (
     SERATO_CUE_EXTENSIONS, energy_comment, energy_crates_for, export_serato_crates,
     read_serato_cues, resolve_cue_targets, write_energy_comment, write_serato_cues,
@@ -110,13 +110,12 @@ def _remember_audio(filepath: Path, key: str) -> None:
     """Note which analysis a file has, so it needn't be read again while its
     size and date stay the same."""
     st = Path(filepath).stat()
-    _catalog_disk_load()[f"{TRACKSENSE_CACHE_PREFIX}file:{filepath}"] = {
+    catalog()[f"{TRACKSENSE_CACHE_PREFIX}file:{filepath}"] = {
         "t": int(time.time()), "stamp": [st.st_size, st.st_mtime_ns], "key": key}
-    _catalog_mark_dirty()
 
 
 def _tracksense_cached(filepath: Path) -> tuple[str, dict | None]:
-    cache = _catalog_disk_load()
+    cache = catalog()
     st = Path(filepath).stat()
     known = cache.get(f"{TRACKSENSE_CACHE_PREFIX}file:{filepath}") or {}
     key = str(known.get("key", ""))
@@ -386,7 +385,7 @@ def analyze_tracksense(filepath: str | Path, use_cache: bool = True) -> dict:
     """Beats, bars, sections, energy and vocal activity of one track.
 
     Raises ValueError with a readable reason when it can't be analysed.
-    Results are cached by the audio's hash in catalog_cache.json.
+    Results are cached by the audio's hash in catalog.db.
     """
     filepath = Path(filepath)
     key, cached = _tracksense_cached(filepath)
@@ -529,9 +528,8 @@ def analyze_tracksense(filepath: str | Path, use_cache: bool = True) -> dict:
     # Neighbours with the same name are one section.
     ts["marks"] = [m for i, m in enumerate(ts["marks"])
                    if not i or m["label"] != ts["marks"][i - 1]["label"]]
-    data = _catalog_disk_load()
+    data = catalog()
     data[key] = {"t": int(time.time()), "ts": ts}
-    _catalog_mark_dirty()
     return json.loads(json.dumps(ts))
 
 

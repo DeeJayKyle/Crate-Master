@@ -44,7 +44,6 @@ def config(tmp_path, monkeypatch):
                 cm.CONFIG_DIR in value.parents:
             monkeypatch.setattr(cm, name, cfg / value.name)
     monkeypatch.setattr(cm, "CONFIG_DIR", cfg)
-    monkeypatch.setattr(cm, "_catalog_disk", {"loaded": True, "dirty": False, "data": {}})
     monkeypatch.setattr(cm, "serato_running", lambda: False)
     monkeypatch.setattr(cm, "_confirm", lambda text: True)
     monkeypatch.setattr(cm.Path, "home", lambda: tmp_path / "home")
@@ -69,7 +68,7 @@ def lib(tmp_path, songs, config, club_ts):
     for ext in (".mp3", ".flac"):
         shutil.copy(songs[ext], d / f"DJ - Song{ext}")
         key = cm._tracksense_cached(d / f"DJ - Song{ext}")[0]
-        cm._catalog_disk["data"][key] = {"t": 1, "ts": json.loads(json.dumps(club_ts))}
+        cm.catalog()[key] = {"t": 1, "ts": json.loads(json.dumps(club_ts))}
     serato = tmp_path / "drive" / "_Serato_"
     (serato / "Subcrates").mkdir(parents=True)
     cm.save_config({"library_dir": str(d), "serato_dir": str(serato)})
@@ -162,18 +161,19 @@ def test_cache_survives_tag_changes(lib, monkeypatch):
     cm.write_energy_comment(f, "[E5] [Inst] [8B Intro]")
     cm.analyze_tracksense(f)
     cm.save_catalog_cache()
-    cm._catalog_disk.update(loaded=False, data={})
-    cm.analyze_tracksense(f)  # from catalog_cache.json
+    cm.catalog().close()
+    cm.analyze_tracksense(f)  # from catalog.db
     monkeypatch.setattr(cm, "_audio_fingerprint", lambda p: pytest.fail("read again"))
     cm.analyze_tracksense(f)  # unchanged file: not even hashed
 
 
 def test_cache_limits_keep_analyses(config):
     old = {f"k{i}": {"t": 9e9, "r": {}} for i in range(cm.CATALOG_CACHE_MAX + 10)}
-    cm._catalog_disk.update(dirty=True, data={**old, "tracksense:1:x": {"t": 1, "ts": {}}})
+    for k, v in {**old, "tracksense:1:x": {"t": 1, "ts": {}}}.items():
+        cm.catalog()[k] = v
     cm.save_catalog_cache()
-    assert "tracksense:1:x" in cm._catalog_disk["data"]
-    assert len(cm._catalog_disk["data"]) == cm.CATALOG_CACHE_MAX + 1
+    assert "tracksense:1:x" in cm.catalog()
+    assert cm.catalog().run("SELECT count(*) FROM cache") == [(cm.CATALOG_CACHE_MAX + 1,)]
 
 
 # ── cues ──

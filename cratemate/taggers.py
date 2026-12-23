@@ -23,7 +23,7 @@ from .names import safe_component
 from .undo import _save_undo, tag_snapshot
 from .db import (
     TRACKSENSE_CACHE_PREFIX, _catalog_cache, _catalog_cache_get, _catalog_cache_put,
-    _catalog_disk_load, library_query, set_track_info,
+    catalog, library_query, set_track_info,
 )
 
 # ── TAG SOURCES (YOUTUBE MUSIC, YOUTUBE, GOOGLE SEARCH) ───────────────────
@@ -1525,7 +1525,7 @@ MOODS = ["Euphoric", "Happy", "Groovy", "Chill", "Deep", "Dark", "Aggressive", "
 def _mood_clip(path: Path) -> bytes:
     """25 seconds from the track's main part, as a small mono MP3."""
     start = None
-    cache = _catalog_disk_load()
+    cache = catalog()
     known = cache.get(f"{TRACKSENSE_CACHE_PREFIX}file:{path}") or {}
     ts = (cache.get(known.get("key")) or {}).get("ts")
     if ts:

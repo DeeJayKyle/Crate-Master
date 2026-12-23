@@ -48,7 +48,6 @@ def config(tmp_path, monkeypatch):
                 cm.CONFIG_DIR in value.parents:
             monkeypatch.setattr(cm, name, cfg / value.name)
     monkeypatch.setattr(cm, "CONFIG_DIR", cfg)
-    monkeypatch.setattr(cm, "_catalog_disk", {"loaded": True, "dirty": False, "data": {}})
     monkeypatch.setattr(cm, "serato_running", lambda: False)
     monkeypatch.setattr(cm, "_confirm", lambda text: True)
     monkeypatch.setattr(cm, "GEMINI_API_KEY", "")
