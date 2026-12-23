@@ -9,7 +9,7 @@ import sys
 import types
 
 _MODULES = ("core", "names", "undo", "db", "taggers", "sources", "audio_quality", "loudness", "importer", "dj_export",
-            "crates", "tracksense", "playlists", "assistant", "pipeline", "cli")
+            "crates", "tracksense", "exports", "playlists", "assistant", "pipeline", "cli")
 
 
 class _Package(types.ModuleType):

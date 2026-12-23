@@ -554,7 +554,7 @@ def _write_atomic(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def energy_crates_for(track: dict) -> list[str]:
+def energy_crates_for(track: dict, genre: str = "") -> list[str]:
     """The CrateMate subcrates a track belongs in."""
     e, intro = track["peak_energy"], track["intro_bars"]
     out = [f"CrateMate%%Energy%%{_energy_tier(e)}"]
@@ -564,14 +564,45 @@ def energy_crates_for(track: dict) -> list[str]:
         out.append("CrateMate%%Mix Ready%%Quick Drop (8B Intro)")
     out.append("CrateMate%%Mix Ready%%" +
                ("Vocal Tracks" if track["vocal_tag"] == "Vocal" else "Instrumental"))
+    genre = re.sub(r'[<>:"\\/|?*\x00-\x1f%]+', " ", genre).strip(" .")[:80]
+    if genre:
+        out.append(f"CrateMate%%Genre%%{genre}")
     return out
 
 
+# A track is in one crate of each of these at a time: when it is analysed
+# again and lands in another, it leaves the old one.
+_ONE_OF = (("CrateMate%%Energy%%01-03 Warmup", "CrateMate%%Energy%%04-06 Groove",
+            "CrateMate%%Energy%%07-08 Peak", "CrateMate%%Energy%%09-10 Banger"),
+           ("CrateMate%%Mix Ready%%16+ Bar Intro", "CrateMate%%Mix Ready%%Quick Drop (8B Intro)"),
+           ("CrateMate%%Mix Ready%%Vocal Tracks", "CrateMate%%Mix Ready%%Instrumental"))
+
+
+def _rebuild_crate(data: bytes, rels: list[str]) -> bytes:
+    """A crate with exactly these tracks in this order; columns, sorting and
+    whatever else it holds stay byte for byte."""
+    entries, head, tail = {}, b"", b""
+    for tag, body in _serato_chunks(data):
+        if tag == "otrk":
+            path = next((d.decode("utf-16-be") for t, d in _serato_chunks(body) if t == "ptrk"), "")
+            entries.setdefault(_path_key(path), _serato_chunk(tag, body))
+        elif entries:
+            tail += _serato_chunk(tag, body)
+        else:
+            head += _serato_chunk(tag, body)
+    return head + b"".join(entries.get(_path_key(r)) or _crate_track(r) for r in rels) + tail
+
+
 def export_serato_crates(members: dict[str, list[Path]], library_dir: str | Path,
-                         dry_run: bool = False, undo: list[dict] | None = None) -> list[dict]:
+                         dry_run: bool = False, undo: list[dict] | None = None,
+                         flow: dict | None = None) -> list[dict]:
     """Add tracks to crates ({crate name: files}). Existing tracks, order and
     columns are kept, and nothing is listed twice. Returns the plan; undo actions go
     into ``undo`` as each crate is written.
+
+    With ``flow`` ({path key: {energy, bpm, camelot}}) CrateMate's own crates
+    are put in playing order (crates.set_flow), and a track that changed its
+    energy tier leaves the old one.
     """
     undo = undo if undo is not None else []
     dirs = find_serato_dirs(library_dir)
@@ -582,6 +613,7 @@ def export_serato_crates(members: dict[str, list[Path]], library_dir: str | Path
                          "would undo this. The analysis is saved, so running again is quick.")
     plan, writes, placed = [], [], set()
     for d in dirs:
+        gone = _moved_on(d, members) if flow is not None else {}
         for name, files in sorted(members.items()):
             target = d / "Subcrates" / f"{name}.crate"
             paths = {}
@@ -602,8 +634,26 @@ def export_serato_crates(members: dict[str, list[Path]], library_dir: str | Path
             plan.append({"crate": name.replace("%%", " › "), "file": str(target),
                          "added": len(new), "total": len(have) + len(new),
                          "new": before is None})
-            if new:
-                writes.append((d, target, before, new))
+            after = None
+            if flow is not None and name.startswith("CrateMate%%"):
+                old = parse_serato_crate(before) if before else []
+                stay = [r for r in old if _path_key(r) not in gone.get(name, ())]
+                order = flow_order([*stay, *new], d, flow)
+                if order != old:
+                    after = _rebuild_crate(before or new_serato_crate([]), order)
+            if new or after:
+                writes.append((d, target, before, new, after))
+        if flow is not None:
+            for name in gone.keys() - {w[1].stem for w in writes}:
+                target = d / "Subcrates" / f"{name}.crate"
+                try:
+                    before = target.read_bytes()
+                    old = parse_serato_crate(before)
+                except (OSError, ValueError):
+                    continue
+                stay = [r for r in old if _path_key(r) not in gone[name]]
+                if len(stay) < len(old):
+                    writes.append((d, target, before, [], _rebuild_crate(before, stay)))
     other = sum(len(f) for f in members.values()) - len(placed)
     if other:
         print(f"    {C_YELLOW}{other} crate entries left out: those tracks are on a drive "
@@ -612,14 +662,27 @@ def export_serato_crates(members: dict[str, list[Path]], library_dir: str | Path
         return plan
     for d in {w[0] for w in writes}:
         backup_serato(d, "Energy crates")
-    for d, target, before, new in writes:
+    for d, target, before, new, after in writes:
         target.parent.mkdir(parents=True, exist_ok=True)
-        data = before + b"".join(map(_crate_track, new)) if before else new_serato_crate(new)
+        data = after if after else before + b"".join(map(_crate_track, new)) if before else new_serato_crate(new)
         undo.append({"type": "crate", "path": str(target), "added": new,
                      "before": base64.b64encode(before).decode() if before is not None else None,
                      "after": hashlib.sha1(data).hexdigest()})
         _write_atomic(target, data)
     return plan
+
+
+def _moved_on(d: Path, members: dict[str, list[Path]]) -> dict[str, set[str]]:
+    """{crate: path keys} of tracks that belong in another crate of a group now."""
+    gone: dict[str, set[str]] = {}
+    for group in _ONE_OF:
+        for name in group:
+            for f in members.get(name, []):
+                rel = _serato_path(f, d)
+                for other in group:
+                    if rel is not None and other != name:
+                        gone.setdefault(other, set()).add(_path_key(rel))
+    return gone
 
 
 def _undo_crate(a: dict) -> str | None:
@@ -987,5 +1050,5 @@ def backup_serato_now(library_dir: str | Path) -> int:
 def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
-    global _energy_tier
-    from .crates import _energy_tier
+    global _energy_tier, flow_order
+    from .crates import _energy_tier, flow_order

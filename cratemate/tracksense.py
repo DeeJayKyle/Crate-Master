@@ -9,6 +9,8 @@ import threading
 import time
 from pathlib import Path
 
+import mediafile
+
 from . import neural, structure
 from .core import (
     CONFIG_DIR, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress,
@@ -887,7 +889,15 @@ def tracksense_payload(filepath: Path, ts: dict, preset: str = "automatic",
     track["lufs"] = ts.get("lufs")
     return {"path": str(filepath), "file": Path(filepath).name, **track, "cues": cues,
             "comment_preview": energy_comment(track),
-            "serato_crates": [c.replace("%%", " › ") for c in energy_crates_for(track)]}
+            "serato_crates": [c.replace("%%", " › ") for c in
+                              energy_crates_for(track, _genre_of(filepath))]}
+
+
+def _genre_of(filepath: Path) -> str:
+    try:
+        return mediafile.MediaFile(str(filepath)).genre or ""
+    except Exception:  # noqa: BLE001 — no readable tags: no genre crate
+        return ""
 
 
 def _bar_text(track: dict) -> str:
@@ -942,6 +952,7 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
     done = kept = failed = cued = commented = 0
     undo_actions: list[dict] = []
     members: dict[str, list[Path]] = {}
+    flow: dict[str, dict] = {}
     plan: list[dict] = []
     crate_error = ""
     # The models use the whole machine for one track; a second one is prepared.
@@ -1029,8 +1040,10 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
                         _remember_audio(f, key)  # new tags, same sound
                 kept += bool(write_cues and own and not overwrite_cues)
                 done += 1
-                for c in energy_crates_for(track):
-                    members.setdefault(c, []).append(f)
+                for c in track["serato_crates"]:
+                    members.setdefault(c.replace(" › ", "%%"), []).append(f)
+                flow[_path_key(str(f))] = {"energy": track["peak_energy"], "bpm": track["bpm"],
+                                           "camelot": ts.get("camelot", "")}
             except Exception as e:  # noqa: BLE001 — e.g. the file is open in Serato
                 status, error = "failed", str(e) or e.__class__.__name__
                 track = {"path": str(f), "file": f.name}
@@ -1042,7 +1055,7 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
             progress.update(i + 1)
         if serato_crates and members:
             try:
-                plan = export_serato_crates(members, library_dir, dry_run, undo_actions)
+                plan = export_serato_crates(members, library_dir, dry_run, undo_actions, flow)
             except (ValueError, OSError) as e:
                 crate_error = str(e)
                 print(f"\n  {C_RED}Serato crates not changed: {e}{C_RESET}")

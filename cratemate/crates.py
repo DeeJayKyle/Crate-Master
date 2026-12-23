@@ -161,6 +161,67 @@ def harmonic_order(tracks: list[dict]) -> list[dict]:
     return out
 
 
+def set_flow(tracks: list[dict]) -> list[dict]:
+    """The order to play a crate in: from calm to full energy, each track in a
+    key that mixes with the one before (8A → 8A, 9A, 7A, 8B), tempo rising."""
+    if len(tracks) < 3:
+        return sorted(tracks, key=lambda t: (t.get("energy") or 99, t.get("bpm") or 999))
+    import numpy as np
+    n = len(tracks)
+    keys = [t.get("camelot") or "" for t in tracks]
+    num = np.array([int(k[:-1]) if k else 0 for k in keys])
+    minor = np.array([k[-1:] == "A" for k in keys])
+    known = num > 0
+    bpm = np.array([float(t.get("bpm") or 0) for t in tracks])
+    bpm[bpm == 0] = np.median(bpm[bpm > 0]) if (bpm > 0).any() else 120
+    energy = np.array([float(t.get("energy") or 0) for t in tracks])
+    energy[energy == 0] = np.median(energy[energy > 0]) if (energy > 0).any() else 5
+    def walk(at: int) -> tuple[float, list[int]]:
+        left = np.ones(n, bool)
+        out, total = [at], 0.0
+        left[at] = False
+        for _ in range(n - 1):
+            rest = np.flatnonzero(left)
+            step = np.abs(num[rest] - num[at]) % 12
+            step = np.minimum(step, 12 - step).astype(float)
+            far = np.where(minor[rest] == minor[at], step, np.where(step == 0, 1, step + 1))
+            far = np.where(known[rest] & known[at], far, 2.0)
+            up, faster = energy[rest] - energy[at], bpm[rest] - bpm[at]
+            cost = (1.5 * far + np.where(up >= 0, 2.5 * up, -4 * up)
+                    + np.where(faster >= 0, 0.2 * faster, -0.3 * faster))
+            # Whoever is left behind at a low energy would spoil the climb later.
+            pick = int(np.argmin(cost + 2.0 * (energy[rest] - energy[rest].min())))
+            total += float(cost[pick])
+            at = int(rest[pick])
+            out.append(at)
+            left[at] = False
+        return total, out
+
+    # Where to start matters most in a small crate: try a few openers.
+    openers = np.lexsort((bpm, energy))[:12 if n <= 500 else 1]
+    openers = [int(i) for i in openers if energy[i] == energy.min()]
+    out = min((walk(i) for i in openers), key=lambda w: w[0])[1]
+    return [tracks[i] for i in out]
+
+
+def flow_order(rels: list[str], serato_dir: Path, fresh: dict | None = None) -> list[str]:
+    """Paths of a crate in set_flow order; tracks nothing is known about go last.
+    ``fresh``: what was just learnt, {path key: {energy, bpm, camelot}}."""
+    root = _drive_root(serato_dir)
+    fresh = fresh or {}
+    known, unknown = [], []
+    with _db() as con:
+        for rel in rels:
+            key = _path_key(str(root / rel))
+            r = con.execute("SELECT bpm, camelot, energy FROM tracks WHERE pkey=?",
+                            (key,)).fetchone()
+            t = {**(dict(r) if r else {}), "rel": rel}
+            t.update({k: v for k, v in fresh.get(key, {}).items() if v and not t.get(k)
+                      or k == "energy" and v})
+            (known if t.get("bpm") or t.get("energy") else unknown).append(t)
+    return [t["rel"] for t in [*set_flow(known), *unknown]]
+
+
 CRATE_ORDERS = {"artist": "Artist", "title": "Title", "bpm": "BPM", "camelot": "Key",
                 "energy": "Energy", "harmonic": "Harmonic mix"}
 

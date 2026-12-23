@@ -411,6 +411,44 @@ def vocal_segments(sung, start: float, end: float) -> list[list[float]]:
     return out
 
 
+# How much each note weighs in a minor and a major key (from the tonic up).
+_MINOR = (1.00, 0.10, 0.45, 0.80, 0.10, 0.60, 0.15, 0.85, 0.45, 0.20, 0.55, 0.25)
+_MAJOR = (1.00, 0.10, 0.50, 0.10, 0.75, 0.60, 0.10, 0.85, 0.10, 0.55, 0.15, 0.35)
+
+
+def camelot_of(stems) -> str:
+    """The key as a Camelot code, from the stems that play notes. An estimate,
+    used for ordering while a file has no key of its own."""
+    import numpy as np
+    from scipy import fft
+    notes = np.zeros(120)
+    size, step = 16384, 16384 * 4
+    freqs = np.arange(size // 2 + 1) * SR / size
+    use = (freqs > 55) & (freqs < 2100)
+    pitch = 12 * np.log2(freqs[use] / 440) + 69
+    x = stems[1].astype(np.int32) + stems[2] + stems[3]
+    window = np.hanning(size)
+    for a in range(0, len(x) - size, step):
+        mag = np.abs(fft.rfft(x[a:a + size] / 32768 * window))[use]
+        top = mag.max()
+        if top > 1:
+            notes += np.bincount(np.round((pitch % 12) * 10).astype(int) % 120,
+                                 np.sqrt(mag / top), 120)
+    if not notes.any():
+        return ""
+    # Records aren't always tuned to 440 Hz: line the notes up first.
+    around = np.stack([np.roll(notes, 5 - s).reshape(12, 10).sum(axis=1) for s in range(-4, 5)])
+    chroma = around[int(np.argmax(around.std(axis=1)))]
+    chroma = chroma - chroma.min()
+    best, code = -9.0, ""
+    for shapes, letter, first in ((_MINOR, "A", 5), (_MAJOR, "B", 8)):
+        for tonic in range(12):
+            r = float(np.corrcoef(np.roll(shapes, tonic), chroma)[0, 1])
+            if r > best:  # a fifth up is one step round the Camelot wheel
+                best, code = r, f"{(first + tonic * 7 - 1) % 12 + 1}{letter}"
+    return code
+
+
 def analyse(heard: dict, mix) -> dict:
     """The analysis tracksense.py stores. ``heard``: see neural.listen;
     ``mix``: the track, mono, at 44.1 kHz."""
@@ -458,7 +496,7 @@ def analyse(heard: dict, mix) -> dict:
     return {
         "bpm": bpm, "steady": steady,
         "dance": bool(steady and heard["is_club"] >= 0.5 and kicks.mean() > 0.3),
-        "duration": round(dur, 2),
+        "duration": round(dur, 2), "camelot": camelot_of(stems),
         "downbeats": [round(float(d), 3) for d in downs],
         "bar_energy": [round(float(e), 3) for e in
                        bar_energy(bars, float(np.percentile(whole, 90)))],
