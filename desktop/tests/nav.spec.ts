@@ -66,7 +66,13 @@ test("shortcuts: sections, tabs, back and forward, help", async ({ page }) => {
   await page.keyboard.press("Control+j");
   await expect(page.getByTestId("log")).toBeVisible();
   await page.keyboard.press("Control+z");
-  await expect(page.getByTestId("toast").filter({ hasText: "Nothing to undo" })).toBeVisible();
+  // The other test files may have left changes: then it asks first.
+  const asks = page.getByTestId("confirm");
+  await expect(asks.or(page.getByTestId("toast").filter({ hasText: "Nothing to undo" }))).toBeVisible();
+  if (await asks.isVisible()) {
+    await page.getByTestId("confirm-no").click();
+    await expect(asks).toBeHidden();
+  }
 });
 
 test("quick search does things too", async ({ page }) => {
