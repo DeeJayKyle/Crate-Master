@@ -169,19 +169,19 @@ test("crate manager: create, fill, arrange, move, rename, delete, restore a back
   // A second crate: copy a song there, then move that crate inside the first.
   await page.locator('[data-testid="group-mine"] .crate-group').click({ button: "right" });
   await page.getByRole("menuitem", { name: "New crate…" }).click();
-  await page.getByTestId("crate-name").fill("Warm up");
+  await page.getByTestId("crate-name").fill("Opening");
   await page.getByTestId("crate-name-save").click();
-  await expect(page.getByTestId("crate-title")).toHaveText("Warm up");
+  await expect(page.getByTestId("crate-title")).toHaveText("Opening");
   await row(page, "Deep").getByRole("treeitem").click();
   await expect(rows).toHaveCount(4);
-  await drag(page, rows.nth(1).locator(".vt-title"), row(page, "Warm up"));
-  await expect(row(page, "Warm up")).toContainText("1");
-  await drag(page, rows.nth(2).locator(".vt-title"), row(page, "Warm up"), 0.5, true);
+  await drag(page, rows.nth(1).locator(".vt-title"), row(page, "Opening"));
+  await expect(row(page, "Opening")).toContainText("1");
+  await drag(page, rows.nth(2).locator(".vt-title"), row(page, "Opening"), 0.5, true);
   await expect(rows).toHaveCount(3);
-  await expect(row(page, "Warm up")).toContainText("2");
-  await drag(page, row(page, "Warm up").getByRole("treeitem"), row(page, "Deep"));
-  await expect(page.getByTestId("crate-title")).toHaveText("Club › Deep › Warm up");
-  expect(crates()).toContain("Club%%Deep%%Warm up.crate");
+  await expect(row(page, "Opening")).toContainText("2");
+  await drag(page, row(page, "Opening").getByRole("treeitem"), row(page, "Deep"));
+  await expect(page.getByTestId("crate-title")).toHaveText("Club › Deep › Opening");
+  expect(crates()).toContain("Club%%Deep%%Opening.crate");
 
   await row(page, "Deep").getByRole("treeitem").click();
   await page.getByTestId("crate-sort").selectOption("title");
