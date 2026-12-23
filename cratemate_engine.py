@@ -429,8 +429,30 @@ class Engine:
         threading.Thread(target=call, daemon=True).start()
 
 
+def _private_stdin():
+    """The request pipe, moved away from the standard input handle.
+
+    On Windows, while one thread waits on stdin, anything else that touches
+    that handle waits too. numpy, scipy and librosa do so as they load, which
+    froze the engine until the next request came in. They now find an empty
+    input instead, and so do programs the engine starts.
+    """
+    pipe = os.dup(0)
+    empty = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(empty, 0)
+    os.close(empty)
+    if sys.platform == "win32":
+        import ctypes
+        import msvcrt
+        kernel32 = ctypes.windll.kernel32
+        kernel32.SetStdHandle.argtypes = [ctypes.c_ulong, ctypes.c_void_p]
+        kernel32.SetStdHandle(-10 & 0xFFFFFFFF, msvcrt.get_osfhandle(0))  # STD_INPUT_HANDLE
+    return os.fdopen(pipe, "r", encoding="utf-8", errors="replace")
+
+
 def serve() -> None:
-    for s in (sys.stdin, sys.stdout, sys.stderr):
+    requests = _private_stdin()
+    for s in (sys.stdout, sys.stderr):
         try:
             s.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
@@ -440,7 +462,7 @@ def serve() -> None:
     cm._disable_colors()
     engine = Engine(channel)
     channel.send({"event": "ready", "version": cm.VERSION, "protocol": PROTOCOL})
-    for line in sys.stdin:
+    for line in requests:
         line = line.strip()
         if line:
             engine.handle(line)
