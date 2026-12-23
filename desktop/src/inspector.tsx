@@ -57,6 +57,7 @@ function useAudio(path: string) {
     let gone = false;
     let blob = "";
     let second = false;
+    let loaded = false; // then the slower way is no longer needed
     setState("loading");
     el.pause();
     const asData = async () => {
@@ -64,7 +65,7 @@ function useAudio(path: string) {
       second = true;
       try {
         const d = await engine.call<{ type: string; base64: string }>("audio_data", { path });
-        if (gone) return;
+        if (gone || loaded) return;
         blob = URL.createObjectURL(new Blob([Uint8Array.from(atob(d.base64), (c) => c.charCodeAt(0))], { type: d.type }));
         el.src = blob;
       } catch {
@@ -73,9 +74,13 @@ function useAudio(path: string) {
     };
     const ready = () => {
       clearTimeout(slow);
+      loaded = true;
       setState("ready");
     };
-    const failed = () => (second ? setState("error") : asData());
+    const failed = () => {
+      loaded = false;
+      second ? setState("error") : asData();
+    };
     const slow = setTimeout(asData, 6000);
     const on = () => setPlaying(!el.paused);
     el.addEventListener("loadedmetadata", ready);
@@ -249,7 +254,8 @@ export function Inspector({ track, onClose, onTags, onPlay }: { track: Track; on
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applied?.status, applied?.tid]);
 
-  useEffect(() => {
+  // Together with the buttons: a key pressed as soon as they light up counts.
+  useLayoutEffect(() => {
     const on = (e: KeyboardEvent) => {
       if (/^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement).tagName) || document.querySelector(".overlay") || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === " ") toggle();
