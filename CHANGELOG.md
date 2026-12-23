@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## v3.2.0 — Simpler, and it does more by itself
 
-- **Auto-Cue can listen with Gemini,** in seconds instead of minutes per track. With a Gemini key, it gets a small mono copy of each track and names the sections, vocals, energy and mood, and your PC puts every cue on beat 1 of a real bar. Autopilot, the track view, energy crates and moods use it too. Without a key your PC does it all, as before; without internet it uses the quick way, says so, and asks Gemini again later. Tracks analysed by 3.1 keep their sections.
+- **Auto-Cue can listen with Gemini,** so your PC no longer has to do the slow part. With a Gemini key, it gets a small mono copy of each track and names the sections, vocals, energy and mood, and your PC puts every cue on beat 1 of a real bar. Autopilot, the track view, energy crates and moods use it too. Without a key your PC does it all, as before; without internet it uses the quick way, says so, and asks Gemini again later. Tracks analysed by 3.1 keep their sections.
 - **A much smaller app window that does more by itself.** Five sections instead of eight, and four Settings tabs instead of six. Importing, tags, covers, genres, renaming, duplicates, fake bitrates and moods no longer have pages of their own: Autopilot does them all, on what you drop or on the whole library with **Fix all now** on Home and in Library health. Old links and searches lead to the right place.
 - **One best way for everything.** All tag sources are always asked at once, genres always carry their country, and Auto-Cue always writes cues, comments and crates. The switches for slower ways are gone. Cues you made yourself are still kept, and Preview and Undo work as before.
 - **Watch folders run all of Autopilot** on new songs: quality, duplicates, cues and crates too, not only names and tags. Folders you watched without Autopilot are now handled by themselves too.
