@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { engine, EngineMessage, isTauri } from "./engine";
 
-export type KeyName = "GEMINI_API_KEY" | "ACOUSTID_API_KEY" | "DISCOGS_TOKEN";
+export type KeyName = "GEMINI_API_KEY";
 export type GoogleMode = "race" | "save";
 
 export interface CueRule {
@@ -18,8 +18,7 @@ export interface AppState {
   track_count: number;
   config_dir: string;
   keys: Record<KeyName, { set: boolean; masked: string; builtin?: boolean }>;
-  tag_sources: { disabled: string[]; google_mode: GoogleMode; fingerprint_all?: boolean };
-  fingerprint?: { fpcalc: boolean; on: boolean };
+  tag_sources: { disabled: string[]; google_mode: GoogleMode };
   neural?: { ready: boolean; hardware: string };
   genres: { list: string[]; default: boolean };
   ffmpeg: boolean;
@@ -309,6 +308,12 @@ export function refresh() {
   return refreshing;
 }
 
+/** Everything on screen, read again. */
+export function reloadAll() {
+  set((s) => ({ rev: s.rev + 1 }));
+  return refresh();
+}
+
 export async function runTask(name: string, options: Record<string, unknown> = {}) {
   try {
     await engine.call("run_task", { task: name, options });
@@ -381,15 +386,6 @@ export async function setTagSourcesDisabled(disabled: string[]) {
 export async function setGoogleMode(google_mode: GoogleMode) {
   try {
     await engine.call("set_tag_sources", { google_mode });
-    await refresh();
-  } catch (e) {
-    toast({ tone: "error", title: "Couldn't save that", body: (e as Error).message });
-  }
-}
-
-export async function setFingerprintAll(fingerprint_all: boolean) {
-  try {
-    await engine.call("set_tag_sources", { fingerprint_all });
     await refresh();
   } catch (e) {
     toast({ tone: "error", title: "Couldn't save that", body: (e as Error).message });
@@ -487,6 +483,11 @@ if (isTauri) {
 // Anything dropped starts Autopilot, wherever it lands. The one exception is a
 // folder field ([data-drop="page"]): a drop right on it only fills it in.
 let dropSeq = 0;
+
+/** Fill in the folder or file field of a page. */
+export function fillField(page: string, value: string) {
+  set({ drop: { page, value, seq: ++dropSeq } });
+}
 type Point = { x: number; y: number };
 
 function fieldAt(at?: Point): HTMLElement | null {
@@ -512,7 +513,7 @@ export async function handleDrop(paths: string[], at?: Point) {
   if (!existing.length) return toast({ tone: "warning", title: "Nothing to read there", body: paths[0] });
   if (!field) return startAutopilot(paths.length > 50 ? paths : existing.map((i) => i.path));
   const value = field.dataset.dropFiles ? existing[0].path : (existing.find((i) => i.is_dir)?.path ?? existing[0].parent);
-  set({ drop: { page: field.dataset.drop!, value, seq: ++dropSeq } });
+  fillField(field.dataset.drop!, value);
 }
 
 if (isTauri) {

@@ -221,7 +221,7 @@ def find_fpcalc(given: Path | None) -> Path | None:
         return path
     if given:
         sys.exit(f"missing {given}")
-    print("fpcalc not found: the package can't identify songs by their sound")
+    print("fpcalc not found: the package can't find duplicates by sound")
     return None
 
 

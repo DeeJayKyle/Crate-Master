@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { AudioLines, DatabaseBackup, Disc3, Eraser, Eye, ListFilter, PencilLine, Plus, RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
+import { ArrowDownUp, AudioLines, DatabaseBackup, Disc3, Eraser, Eye, FolderOpen, ListFilter, Merge, PencilLine, Plus, RefreshCw, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { Nav, PageHead } from "./pages";
 import { NeedScan } from "./library";
-import { browse, formatBytes, refresh, runKey, runTask, useStore } from "./store";
+import { openMenu } from "./menu";
+import { browse, formatBytes, openPath, refresh, runKey, runTask, useStore } from "./store";
 import { ask, Field, Modal, Track, TrackTable, useEngine } from "./tracks";
 import { Callout, Empty, Option } from "./ui";
 
@@ -45,6 +46,8 @@ function NoSerato() {
   );
 }
 
+const ORDERS = [["harmonic", "Harmonic mix order"], ["bpm", "BPM"], ["camelot", "Key"], ["energy", "Energy"], ["artist", "Artist"], ["title", "Title"]];
+
 export function CratesPage({ nav }: { nav: Nav }) {
   const task = useStore((s) => s.task);
   const list = useEngine<{ found: boolean; crates: Crate[] }>("serato_crates", {});
@@ -62,6 +65,37 @@ export function CratesPage({ nav }: { nav: Nav }) {
   const rows = crate ? (tracks.data ?? []) : [];
   const missing = rows.filter((t) => t.exists === false).length;
   const run = (o: Record<string, unknown>) => runTask("crate", { crate: crate?.file, ...o });
+  const crateMenu = (at: { clientX: number; clientY: number }, c: Crate) => {
+    const act = (o: Record<string, unknown>) => runTask("crate", { crate: c.file, ...o });
+    setFile(c.file);
+    openMenu(
+      at,
+      [
+        { label: "Rename or move…", icon: PencilLine, disabled: !!task, go: () => setDialog("rename") },
+        { label: "Sort by", icon: ArrowDownUp, disabled: !!task || c.tracks < 2, items: ORDERS.map(([order, label]) => ({ label, go: () => act({ action: "sort", order }) })) },
+        { label: "Merge into", icon: Merge, disabled: !!task || crates.length < 2, items: crates.filter((x) => x.file !== c.file).map((x) => ({ label: x.name, go: () => act({ action: "merge", into: x.file }) })) },
+        { label: "What fits in?", icon: AudioLines, go: () => { browse({ similarCrate: c.file }); nav("similar"); } },
+        "-",
+        { label: "New crate…", icon: Plus, go: () => setDialog("new") },
+        { label: "Delete crate", icon: Trash2, danger: true, disabled: !!task, go: () => act({ action: "delete" }) },
+      ],
+      c.name,
+    );
+  };
+  const trackMenu = (at: { clientX: number; clientY: number }, t: Track) => {
+    const paths = sel.has(t.path) ? [...sel] : [t.path];
+    openMenu(
+      at,
+      [
+        paths.length === 1 && { label: "Show in library", icon: Search, go: () => { browse({ filters: { paths } }); nav("library"); } },
+        paths.length === 1 && { label: "Find sound-alikes", icon: AudioLines, go: () => { browse({ similar: t.path }); nav("similar"); } },
+        paths.length === 1 && { label: "Show folder", icon: FolderOpen, go: () => openPath(t.path.replace(/[\\/][^\\/]*$/, "")) },
+        "-",
+        { label: "Take out of this crate", icon: X, disabled: !!task, go: () => run({ action: "remove", paths }) },
+      ],
+      paths.length === 1 ? t.title || t.name : `${paths.length} tracks`,
+    );
+  };
   if (list.data && !list.data.found)
     return (
       <div className="page">
@@ -76,18 +110,32 @@ export function CratesPage({ nav }: { nav: Nav }) {
       <div className="crate-cols">
         <div className="card">
           <div className="row" style={{ marginBottom: 10 }}>
-            <input className="input" placeholder="Find a crate…" aria-label="Find a crate" value={find} onChange={(e) => setFind(e.target.value)} />
+            <input className="input" data-search placeholder="Find a crate…" aria-label="Find a crate" value={find} onChange={(e) => setFind(e.target.value)} />
             <button className="btn icon" title="New crate" aria-label="New crate" onClick={() => setDialog("new")} data-testid="crate-new">
               <Plus size={16} />
             </button>
           </div>
-          <div className="crate-list" data-testid="crate-list">
+          <div
+            className="crate-list"
+            data-testid="crate-list"
+            onKeyDown={(e) => {
+              const all = [...e.currentTarget.querySelectorAll<HTMLElement>(".crate-row")];
+              const now = all.indexOf(document.activeElement as HTMLElement);
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                const next = all[now + (e.key === "ArrowDown" ? 1 : -1)];
+                next?.focus();
+                next?.click();
+              } else if (e.key === "F2" && crate) setDialog("rename");
+              else return;
+              e.preventDefault();
+            }}
+          >
             {crates
               .filter((c) => c.name.toLowerCase().includes(find.toLowerCase()))
               .map((c) => {
                 const parts = c.name.split(" › ");
                 return (
-                  <button key={c.file} className={`crate-row ${c.file === file ? "active" : ""}`} style={{ paddingLeft: 10 + (parts.length - 1) * 14 }} title={c.name} onClick={() => setFile(c.file)}>
+                  <button key={c.file} className={`crate-row ${c.file === file ? "active" : ""}`} style={{ paddingLeft: 10 + (parts.length - 1) * 14 }} title={c.name} onClick={() => setFile(c.file)} onDoubleClick={() => setDialog("rename")} onContextMenu={(e) => { e.preventDefault(); crateMenu(e, c); }}>
                     <span className="ellipsis">{parts[parts.length - 1]}</span>
                     <span className="muted small">{c.tracks}</span>
                   </button>
@@ -107,12 +155,11 @@ export function CratesPage({ nav }: { nav: Nav }) {
               <div className="row wrap" style={{ margin: "10px 0 14px" }}>
                 <select className="input sm" value="" aria-label="Sort crate" disabled={!!task || rows.length < 2} onChange={(e) => run({ action: "sort", order: e.target.value })} data-testid="crate-sort">
                   <option value="">Sort by…</option>
-                  <option value="harmonic">Harmonic mix order</option>
-                  <option value="bpm">BPM</option>
-                  <option value="camelot">Key</option>
-                  <option value="energy">Energy</option>
-                  <option value="artist">Artist</option>
-                  <option value="title">Title</option>
+                  {ORDERS.map(([k, label]) => (
+                    <option key={k} value={k}>
+                      {label}
+                    </option>
+                  ))}
                 </select>
                 <button className="btn sm" disabled={!!task} onClick={() => setDialog("rename")} data-testid="crate-rename">
                   <PencilLine size={13} /> Rename or move
@@ -151,7 +198,7 @@ export function CratesPage({ nav }: { nav: Nav }) {
                   <Trash2 size={13} /> Delete crate
                 </button>
               </div>
-              {rows.length ? <TrackTable tracks={rows} hide={["genre", "year"]} numbered selected={sel} onSelect={setSel} /> : tracks.data && <Empty icon={<Disc3 size={28} />} title="This crate is empty">Add tracks from Browse library.</Empty>}
+              {rows.length ? <TrackTable tracks={rows} hide={["genre", "year"]} numbered selected={sel} onSelect={setSel} onMenu={trackMenu} /> : tracks.data && <Empty icon={<Disc3 size={28} />} title="This crate is empty">Add tracks from Browse library.</Empty>}
             </>
           )}
         </div>

@@ -294,10 +294,10 @@ class Engine:
             "genres": cm.get_genre_settings(),
             "ffmpeg": cm.check_ffmpeg(),
             "ffmpeg_hint": cm.ffmpeg_install_hint(),
+            "fpcalc": cm.fpcalc_ready(),
             "numpy": cm._check_numpy() is not None,
             "librosa": importlib.util.find_spec("librosa") is not None,
             "neural": {"ready": cm.neural.neural_ready(), "hardware": cm.neural.hardware_mode()},
-            "fingerprint": {"fpcalc": cm.fpcalc_ready(), "on": cm.fingerprint_on()},
             "cue_presets": {"builtin": cm.CUE_PRESETS, "custom": cm.custom_cue_presets()},
             "section_colors": cm.section_colors(),
             "section_defaults": cm.SECTION_COLORS,
@@ -336,14 +336,13 @@ class Engine:
 
     def m_set_tag_sources(self, p):
         """Switch tag sources on or off and choose how Google is used:
-        {"disabled": [names...], "google_mode": "race" | "save",
-        "fingerprint_all": bool} (any of them)."""
+        {"disabled": [names...], "google_mode": "race" | "save"}
+        (either or both)."""
         disabled = p.get("disabled")
         if disabled is not None and not (
                 isinstance(disabled, list) and all(isinstance(x, str) for x in disabled)):
             raise ValueError("disabled must be a list of source names")
-        return cm.set_tag_source_settings(disabled=disabled, google_mode=p.get("google_mode"),
-                                          fingerprint_all=p.get("fingerprint_all"))
+        return cm.set_tag_source_settings(disabled=disabled, google_mode=p.get("google_mode"))
 
     def m_set_genres(self, p):
         """Save the genre list: {"genres": [names...]}; an empty list or

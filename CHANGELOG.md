@@ -8,13 +8,13 @@
 - On the command line, `cratemate <folder>` now runs Autopilot. The old behaviour is `cratemate <folder> --import-only`.
 
 ### Better tags
-- **More sources:** Deezer, MusicBrainz and Discogs, and **AcoustID**, which recognises a song by its sound. Discogs and AcoustID need a free key.
-- **CrateMate keeps looking.** Tracks still missing something are searched again with other spellings and by sound. What can't be found is listed and can be retried.
+- **CrateMate keeps looking.** Tracks still missing something are searched again on Google and YouTube, with other spellings. What can't be found is listed and can be retried.
 - The preview shows which source each tag came from.
 - **Loudness** (LUFS and ReplayGain) is written to the tags, and duplicates found by sound keep the copy with the best real quality.
 
 ### A tidier app
-- A calmer sidebar with groups you can fold, and a home page that shows what needs attention.
+- **Eight clear sections.** Related pages are tabs of one section, Settings has tabs too, and a home page shows what needs attention.
+- **Keyboard and mouse:** right-click tracks and crates for everything you can do with them, go back and forward with the mouse or Alt+arrows, and press F1 for all shortcuts.
 - **Track view:** play a song with its waveform, sections, vocals and cues, and correct them on the spot.
 - The library list stays quick with tens of thousands of songs.
 - **Rekordbox and Traktor:** export cues, beatgrids and playlists.

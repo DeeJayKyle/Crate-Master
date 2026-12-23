@@ -111,17 +111,14 @@ jobs:
 
       - name: Built-in API keys (release builds only, from repository secrets)
         # Repository secrets, if set, are sealed into the app so these services
-        # work without setup: GEMINI_API_KEY (Google Search tags, AI tools),
-        # ACOUSTID_API_KEY (songs identified by sound), DISCOGS_TOKEN. Users
-        # can still use their own keys.
+        # work without setup: GEMINI_API_KEY (Google Search tags, AI tools).
+        # Users can still use their own keys.
         if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           K_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          K_ACOUSTID_API_KEY: ${{ secrets.ACOUSTID_API_KEY }}
-          K_DISCOGS_TOKEN: ${{ secrets.DISCOGS_TOKEN }}
         run: |
-          $lines = foreach ($n in @('GEMINI_API_KEY', 'ACOUSTID_API_KEY', 'DISCOGS_TOKEN')) {
+          $lines = foreach ($n in @('GEMINI_API_KEY')) {
             $v = [Environment]::GetEnvironmentVariable("K_$n")
             if ($v) { "$n=$($v.Trim())" }
           }
@@ -134,7 +131,7 @@ jobs:
         with:
           name: listening-models
           path: models
-      - name: Fetch fpcalc (Chromaprint, identifies songs by their sound)
+      - name: Fetch fpcalc (Chromaprint, finds duplicates by sound)
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "fpcalc.zip"
@@ -314,17 +311,14 @@ jobs:
           if [ "$app" != "$conf" ]; then echo "::error::tauri.conf.json $conf != cratemate/core.py $app"; exit 1; fi
       - name: Built-in API keys (release builds only, from repository secrets)
         # Repository secrets, if set, are sealed into the app so these services
-        # work without setup: GEMINI_API_KEY (Google Search tags, AI tools),
-        # ACOUSTID_API_KEY (songs identified by sound), DISCOGS_TOKEN. Users
-        # can still use their own keys.
+        # work without setup: GEMINI_API_KEY (Google Search tags, AI tools).
+        # Users can still use their own keys.
         if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           K_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          K_ACOUSTID_API_KEY: ${{ secrets.ACOUSTID_API_KEY }}
-          K_DISCOGS_TOKEN: ${{ secrets.DISCOGS_TOKEN }}
         run: |
-          $lines = foreach ($n in @('GEMINI_API_KEY', 'ACOUSTID_API_KEY', 'DISCOGS_TOKEN')) {
+          $lines = foreach ($n in @('GEMINI_API_KEY')) {
             $v = [Environment]::GetEnvironmentVariable("K_$n")
             if ($v) { "$n=$($v.Trim())" }
           }
@@ -337,7 +331,7 @@ jobs:
         with:
           name: listening-models
           path: models
-      - name: Fetch fpcalc (Chromaprint, identifies songs by their sound)
+      - name: Fetch fpcalc (Chromaprint, finds duplicates by sound)
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "fpcalc.zip"
@@ -472,7 +466,7 @@ jobs:
           $out = '{"id":2,"method":"library_facets"}' | & (Join-Path $dir "cratemate-engine.exe") --serve
           $lib = ($out | Where-Object { $_ -match '"id": 2' } | ConvertFrom-Json).result
           if (-not $lib) { throw "installed engine can't open the track database: $out" }
-          if (-not $state.fingerprint.fpcalc) { throw "installed engine can't find fpcalc" }
+          if (-not $state.fpcalc) { throw "installed engine can't find fpcalc" }
           if (-not $state.neural.ready) { throw "installed engine can't find the listening models" }
           Write-Host "Engine $($state.version) OK; ffmpeg=$($state.ffmpeg) numpy=$($state.numpy)"
           # Launch the app itself for a few seconds: it must start and stay up.

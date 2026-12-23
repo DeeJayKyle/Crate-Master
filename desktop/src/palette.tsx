@@ -1,19 +1,23 @@
 import { useEffect, useRef, useState } from "react";
-import { History, House, Music2, Search, Settings } from "lucide-react";
-import { PAGES } from "./nav";
-import { browse } from "./store";
-import { TOOLS } from "./tools";
+import { FolderOpen, Keyboard, LucideIcon, Moon, Music2, RefreshCw, Search, Sun, Terminal, Undo2 } from "lucide-react";
+import { isTyping, say, undoLast, useSaid } from "./keys";
+import { EVERY_PAGE, hubOf } from "./nav";
+import { browse, getState, openPath, runTask } from "./store";
+import { setTheme } from "./theme";
 import { Track, useEngine } from "./tracks";
 
-const ALL = [
-  { id: "dashboard", title: "Home", icon: House },
-  ...PAGES,
-  ...TOOLS,
-  { id: "history", title: "History & trash", icon: History },
-  { id: "settings", title: "Settings", icon: Settings },
+/** Things to do, by any word one might type. */
+const ACTIONS: { id: string; title: string; words: string; icon: LucideIcon; go: (nav: (p: string) => void) => void }[] = [
+  { id: "do-undo", title: "Undo the last change", words: "revert back", icon: Undo2, go: undoLast },
+  { id: "do-scan", title: "Look for new and changed files", words: "scan rescan refresh library", icon: RefreshCw, go: () => runTask("scan") },
+  { id: "do-open", title: "Open the library in Explorer", words: "folder files", icon: FolderOpen, go: () => openPath(getState().app?.library_dir, true) },
+  { id: "do-dark", title: "Dark theme", words: "appearance colour mode", icon: Moon, go: () => setTheme("dark") },
+  { id: "do-light", title: "Light theme", words: "appearance colour mode", icon: Sun, go: () => setTheme("light") },
+  { id: "do-log", title: "Activity log", words: "output messages", icon: Terminal, go: () => say("cm:log") },
+  { id: "do-keys", title: "Keyboard and mouse", words: "shortcuts help keys", icon: Keyboard, go: () => say("cm:keys") },
 ];
 
-/** Ctrl+K: jump to any page or find any track. */
+/** Ctrl+K: jump to any page, find any track, or do something. */
 export function Palette({ nav }: { nav: (p: string) => void }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
@@ -24,19 +28,17 @@ export function Palette({ nav }: { nav: (p: string) => void }) {
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement)?.tagName);
-      if (document.querySelector(".overlay:not(.palette)")) return;
+      if (document.querySelector(".overlay:not(.palette), .menu")) return;
       if (mod && e.key.toLowerCase() === "k") setOpen((o) => !o);
-      else if (mod && e.key.toLowerCase() === "l") nav("library");
-      else if (mod && e.key === ",") nav("settings");
-      else if (e.key === "/" && !typing) setOpen(true);
+      else if (e.key === "/" && !isTyping(e.target)) setOpen(true);
       else if (e.key === "Escape") return setOpen(false);
       else return;
       e.preventDefault();
     };
     window.addEventListener("keydown", on);
     return () => window.removeEventListener("keydown", on);
-  }, [nav]);
+  }, []);
+  useSaid("cm:palette", () => setOpen(true));
   useEffect(() => {
     if (open) box.current?.focus();
     else setQ("");
@@ -45,10 +47,15 @@ export function Palette({ nav }: { nav: (p: string) => void }) {
 
   if (!open) return null;
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const pages = ALL.filter((p) => words.every((w) => p.title.toLowerCase().includes(w))).slice(0, q ? 6 : 30);
+  const has = (text: string) => words.every((w) => text.toLowerCase().includes(w));
+  const where = (id: string) => (hubOf(id).pages.length > 1 ? hubOf(id).title : "");
+  // A page's own name counts more than its section or description.
+  const pages = [...EVERY_PAGE.filter((p) => has(p.title)), ...(q ? EVERY_PAGE.filter((p) => !has(p.title) && has(`${p.title} ${where(p.id)} ${p.short}`)) : [])].slice(0, q ? 6 : 40);
+  const actions = ACTIONS.filter((a) => has(`${a.title} ${a.words}`));
   const tracks = q.trim().length > 1 ? (hits.data?.tracks ?? []) : [];
   const items = [
-    ...pages.map((p) => ({ key: p.id, icon: p.icon, text: p.title, sub: "", go: () => nav(p.id) })),
+    ...pages.map((p) => ({ key: p.id, icon: p.icon, text: p.title, sub: where(p.id), go: () => nav(p.id) })),
+    ...actions.map((a) => ({ key: a.id, icon: a.icon, text: a.title, sub: "", go: () => a.go(nav) })),
     ...tracks.map((t) => ({
       key: t.path,
       icon: Music2,
@@ -61,8 +68,8 @@ export function Palette({ nav }: { nav: (p: string) => void }) {
     })),
   ];
   const go = (i: number) => {
-    items[i]?.go();
     setOpen(false);
+    items[i]?.go();
   };
   return (
     <div className="overlay palette" role="dialog" aria-modal aria-label="Quick search" onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>
@@ -72,7 +79,7 @@ export function Palette({ nav }: { nav: (p: string) => void }) {
           <input
             ref={box}
             value={q}
-            placeholder="Find a track or go to a page…"
+            placeholder="Find a track, a page or something to do…"
             aria-label="Quick search"
             data-testid="palette-input"
             onChange={(e) => setQ(e.target.value)}
@@ -98,7 +105,7 @@ export function Palette({ nav }: { nav: (p: string) => void }) {
           {!items.length && <div className="muted small" style={{ padding: 14 }}>Nothing found</div>}
         </div>
         <div className="palette-foot small muted">
-          <span className="kbd">↑</span> <span className="kbd">↓</span> choose <span className="kbd">Enter</span> open <span className="kbd">Ctrl K</span> or <span className="kbd">/</span> search <span className="kbd">Ctrl L</span> library <span className="kbd">Ctrl ,</span> settings
+          <span className="kbd">↑</span> <span className="kbd">↓</span> choose <span className="kbd">Enter</span> open <span className="kbd">Esc</span> close <span className="kbd">F1</span> all shortcuts
         </div>
       </div>
     </div>

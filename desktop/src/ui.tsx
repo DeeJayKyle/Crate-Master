@@ -37,16 +37,17 @@ export function Option(props: {
   );
 }
 
-export function Stat(props: { label: string; value: ReactNode; foot?: ReactNode; icon?: ReactNode; tone?: string; testId?: string }) {
+export function Stat(props: { label: string; value: ReactNode; foot?: ReactNode; icon?: ReactNode; tone?: string; testId?: string; go?: () => void }) {
+  const Box = props.go ? "button" : "div";
   return (
-    <div className={`stat ${props.tone ? "tone-" + props.tone : ""}`} data-testid={props.testId}>
+    <Box className={`stat ${props.tone ? "tone-" + props.tone : ""}`} data-testid={props.testId} onClick={props.go}>
       <div className="stat-label">
         {props.icon}
         {props.label}
       </div>
       <div className="stat-value">{props.value}</div>
       {props.foot && <div className="stat-foot">{props.foot}</div>}
-    </div>
+    </Box>
   );
 }
 

@@ -95,7 +95,8 @@ test("crate manager: create, fill, rename, delete, restore a backup", async ({ p
   await page.getByTestId("add-to-crate").selectOption({ label: "Club › Deep" });
   await toast(page, "Serato crate finished");
 
-  await page.getByTestId("nav-crates").click();
+  await page.getByTestId("nav-serato").click();
+  await page.getByTestId("tab-crates").click();
   await page.getByTestId("crate-list").getByText("Deep", { exact: true }).click();
   await expect(page.getByTestId("tracks").locator("tr")).toHaveCount(4);
   await page.getByTestId("crate-sort").selectOption("title");
@@ -111,7 +112,8 @@ test("crate manager: create, fill, rename, delete, restore a backup", async ({ p
   await expect(page.getByTestId("crate-list")).not.toContainText("Night");
   expect(crates()).not.toContain("Night.crate");
 
-  await page.getByTestId("nav-backups").click();
+  await page.getByTestId("nav-serato").click();
+  await page.getByTestId("tab-backups").click();
   await page.getByTestId("backups").locator("tr").first().getByRole("button", { name: "Restore" }).click();
   await page.getByTestId("confirm-yes").click();
   await toast(page, "Restore Serato backup finished");

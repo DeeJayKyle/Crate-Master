@@ -110,6 +110,7 @@ export function TrackTable(props: {
   onSort?: (col: string) => void;
   onRate?: (t: Track, n: number) => void;
   onOpen?: (t: Track) => void;
+  onMenu?: (at: { clientX: number; clientY: number }, t: Track) => void;
   extra?: { head: string; cell: (t: Track) => ReactNode };
   numbered?: boolean;
   hide?: string[];
@@ -154,7 +155,18 @@ export function TrackTable(props: {
         </thead>
         <tbody data-testid="tracks">
           {tracks.map((t, i) => (
-            <tr key={t.path + i} className={selected?.has(t.path) ? "picked" : ""} onDoubleClick={() => props.onOpen?.(t)}>
+            <tr
+              key={t.path + i}
+              className={selected?.has(t.path) ? "picked" : ""}
+              onDoubleClick={() => props.onOpen?.(t)}
+              onClick={(e) => onSelect && (e.ctrlKey || e.metaKey || e.shiftKey) && !(e.target as HTMLElement).closest("input, button") && pick(i, e.shiftKey)}
+              onMouseDown={(e) => onSelect && e.shiftKey && e.preventDefault()}
+              onContextMenu={(e) => {
+                if (!props.onMenu) return;
+                e.preventDefault();
+                props.onMenu(e, t);
+              }}
+            >
               {onSelect && (
                 <td>
                   <input type="checkbox" aria-label={`Select ${t.name}`} checked={selected!.has(t.path)} onChange={() => undefined} onClick={(e) => pick(i, e.shiftKey)} />
@@ -292,6 +304,7 @@ export function TrackList(props: {
   onRate: (t: Track, n: number) => void;
   onOpen: (t: Track) => void;
   onEdit: (t: Track) => void;
+  onMenu: (at: { clientX: number; clientY: number } | HTMLElement, t: Track) => void;
 }) {
   const { list, selected, onSelect } = props;
   const total = list.total ?? 0;
@@ -319,22 +332,42 @@ export function TrackList(props: {
     last.current = i;
     onSelect(next);
   };
+  // Where the open track is, also when it has scrolled out of sight.
+  const at = useRef(-1);
+  if (props.current && list.row(at.current)?.path !== props.current) for (let i = first; i <= end; i++) if (list.row(i)?.path === props.current) at.current = i;
+  if (!props.current) at.current = -1;
   const go = (e: React.KeyboardEvent) => {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    if ((e.target as HTMLElement).tagName === "INPUT") return;
+    if ((e.target as HTMLElement).closest("input, button")) return;
+    const page = Math.max(1, Math.floor((box.current?.clientHeight ?? 0) / ROW) - 2);
+    const now = at.current;
+    const t = list.row(now);
+    const to = { ArrowDown: now + 1, ArrowUp: now - 1, PageDown: now + page, PageUp: now - page, Home: 0, End: total - 1 }[e.key];
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") props.selectAll();
+    else if (e.ctrlKey || e.metaKey || e.altKey) return;
+    else if (to !== undefined) {
+      const i = Math.max(0, Math.min(total - 1, to));
+      v.scrollToIndex(i);
+      const next = list.row(i);
+      if (next) {
+        at.current = i;
+        props.onOpen(next);
+      } else show(i, i); // not read yet: the same key opens it next time
+    } else if (!t) return;
+    else if (e.key === "Enter" || e.key === "F2") props.onEdit(t);
+    else if (e.key.toLowerCase() === "x") pick(now, e.shiftKey);
+    else return;
     e.preventDefault();
-    let now = -1;
-    for (let i = first; i <= end; i++) if (list.row(i)?.path === props.current) now = i;
-    const to = Math.max(0, Math.min(total - 1, now + (e.key === "ArrowDown" ? 1 : -1)));
-    const t = list.row(to);
-    if (t) {
-      props.onOpen(t);
-      v.scrollToIndex(to);
-    }
+    e.stopPropagation();
   };
   const all = total > 0 && selected.size >= total;
   return (
-    <div className="vt" ref={box} role="table" aria-rowcount={total} aria-label="Tracks" tabIndex={0} onKeyDown={go} data-testid="track-list">
+    <div className="vt" ref={box} role="table" aria-rowcount={total} aria-label="Tracks" tabIndex={0} onKeyDown={go} data-testid="track-list" onContextMenu={(e) => {
+        // The menu key: no mouse says which track, so it's the open one.
+        const t = e.target === box.current ? list.row(at.current) : undefined;
+        if (!t) return;
+        e.preventDefault();
+        props.onMenu(box.current!.querySelector<HTMLElement>(".vt-row.current .vt-title") ?? box.current!, t);
+      }}>
       <div className="vt-row vt-head" role="row">
         <span role="columnheader">
           <input type="checkbox" aria-label="Select all" checked={all} onChange={() => (all ? onSelect(new Set()) : props.selectAll())} />
@@ -359,7 +392,13 @@ export function TrackList(props: {
               role="row"
               aria-rowindex={it.index + 1}
               style={place}
-              onClick={() => props.onOpen(t)}
+              onClick={(e) => (e.ctrlKey || e.metaKey || e.shiftKey ? pick(it.index, e.shiftKey) : props.onOpen(t))}
+              onMouseDown={(e) => e.shiftKey && e.preventDefault()}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                props.onMenu(e, t);
+              }}
               onDoubleClick={() => props.onEdit(t)}
               data-testid="track-row"
             >

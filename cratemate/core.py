@@ -234,8 +234,6 @@ def set_library_dir(path: str | Path) -> Path:
 LIBRARY_DIR = get_library_dir()
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-ACOUSTID_API_KEY = os.environ.get("ACOUSTID_API_KEY", "")  # recognising songs by sound
-DISCOGS_TOKEN = os.environ.get("DISCOGS_TOKEN", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
 GEMINI_BATCH_SIZE = 30  # filenames per API call
 
@@ -865,7 +863,7 @@ def _write_env_file(env: dict[str, str]) -> None:
             pass
 
 
-_API_KEY_NAMES = ("GEMINI_API_KEY", "ACOUSTID_API_KEY", "DISCOGS_TOKEN")
+_API_KEY_NAMES = ("GEMINI_API_KEY",)
 
 
 def _share(name: str, value) -> None:

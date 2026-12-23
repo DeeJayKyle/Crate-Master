@@ -1,7 +1,9 @@
 """Loudness (LUFS, ReplayGain), silence at the ends, a file's true quality, and
 which files hold the same recording."""
 
+import json
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -209,6 +211,38 @@ def tag_loudness(targets: list[str | Path], dry_run: bool = False, quality: bool
 
 # ── THE SAME RECORDING ──────────────────────────────────────────────────────
 
+def fpcalc_ready() -> bool:
+    """Chromaprint's fpcalc is there, to compare songs by their sound."""
+    path = _tool_path("fpcalc")
+    return Path(path).is_file() or shutil.which(path) is not None
+
+
+def audio_fingerprint(filepath: str | Path) -> dict | None:
+    """{"duration", "raw"} from fpcalc, or None. ``raw`` holds the numbers for
+    comparing two files; nothing leaves this computer. Cached by size and date."""
+    path = Path(filepath)
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key, stamp = f"fpcalc:{path}", [st.st_size, st.st_mtime_ns]
+    known = catalog().get(key)
+    if known and known.get("stamp") == stamp:
+        return known["fp"]
+    try:
+        r = subprocess.run([_tool_path("fpcalc"), "-json", "-raw", str(path)],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
+                           **_SUBPROCESS_FLAGS)
+        got = json.loads(r.stdout.decode("utf-8", "replace") or "{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if not got.get("fingerprint"):
+        return None
+    out = {"duration": float(got.get("duration") or 0), "raw": got["fingerprint"]}
+    catalog()[key] = {"t": int(time.time()), "stamp": stamp, "fp": out}
+    return out
+
+
 SAME_SOUND = 0.90              # share of equal fingerprint bits; unrelated songs: 0.5
 OTHER_SOUND = 0.65             # below this it is another recording for certain
 _VERSION_WORDS = re.compile(r"\b(clean|dirty|explicit|instrumental|acap+ella|a cappella|dub|"
@@ -251,7 +285,6 @@ def sound_groups(files: list[Path], tick=None) -> tuple[list[list[Path]], dict]:
     import concurrent.futures
     import os
     import numpy as np
-    from .sources import audio_fingerprint
     prints: dict[Path, dict] = {}
     pool = concurrent.futures.ThreadPoolExecutor(max(1, min(8, os.cpu_count() or 2)))
     try:

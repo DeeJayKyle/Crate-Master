@@ -29,7 +29,7 @@ CrateMate takes a messy downloads folder and turns it into a clean, tagged, cove
 1. From the [latest release](https://github.com/deejaykyle/crate-master/releases/latest), download **`CrateMate-<version>-Setup.exe`** (or the `.msi` for managed/IT installs).
 2. Run it. It installs for your user only — no admin rights needed — and adds CrateMate to the Start menu.
 
-Everything is included: FFmpeg, the listening models that find song sections, and the song recogniser. Nothing else needs installing, and the listening happens on your PC. Every tool has a **Preview** button that shows exactly what would change, destructive steps show the exact files in a confirmation dialog, progress is live with a Cancel button, and **History & trash** undoes any operation. Drop music anywhere on the window to start Autopilot. Light and dark themes follow Windows.
+Everything is included: FFmpeg, the listening models that find song sections, and the tool that finds duplicates by sound. Nothing else needs installing, and the listening happens on your PC. Every tool has a **Preview** button that shows exactly what would change, destructive steps show the exact files in a confirmation dialog, progress is live with a Cancel button, and **History & trash** undoes any operation. Drop music anywhere on the window to start Autopilot. Light and dark themes follow Windows.
 
 **Automatic updates:** CrateMate checks for a new version shortly after it starts and every few hours. When one is ready, a banner shows what's new; click **Install & restart** and it updates in place, keeping your library and settings. Each update is verified with a signature built into the app before it's installed. You can turn off automatic checks, or check now, in **Settings → Updates**.
 
@@ -97,27 +97,23 @@ Import on its own copies songs into the library with clean names and full tags (
 |--------|-----|---------------|
 | **Google Search (AI)** | Gemini (built in) | Gemini runs a live Google search for the track (the engine behind Google's AI Mode) and reads genre, release year, artist and title from the results. Answers that didn't come from a search are ignored. |
 | **YouTube Music** | none | Official artist and title, the album's release year, cover art |
-| **Deezer** | none | Genre, year and high-resolution covers |
-| **MusicBrainz** | none | Artist, title, release year and genre |
-| **Discogs** | free token | Styles and year, strong on vinyl and club releases |
-| **AcoustID** | free key | Recognises a song by its sound, even when the file name says nothing |
 | **YouTube** | none | Genre from the words in video tags ("tech house", "afrobeats"…); names and year from official videos only |
 
 The first source to answer with both **genre and year** tags the file; the others don't hold it up and move on to the next one. If no source has both, the first answer with either one wins and the others fill the gap. Google is also searched a few tracks **ahead**, several at once (`CRATEMATE_GOOGLE_PARALLEL`, default 4), so its answer is often ready before the file comes up; files already in the library are never searched. Every answer is cached. Each source can be switched off in Settings, and after each run a **Tag sources** summary shows how often each source tagged a file first and how fast it answered.
 
-**When to use Google** (Settings → Tag sources): *Every track — fastest* (the race above), or *Only when YouTube falls short*. In the second mode, YouTube goes first and Google is asked only for what it can't find, which means far fewer Google searches. In both modes, a track still missing genre or year gets a second, deeper Google search, and Google's "too many requests" and server errors are retried.
+**When to use Google** (Settings → Tags & AI → Tag sources): *Every track — fastest* (the race above), or *Only when YouTube falls short*. In the second mode, YouTube goes first and Google is asked only for what it can't find, which means far fewer Google searches. In both modes, a track still missing genre or year gets a second, deeper Google search, and Google's "too many requests" and server errors are retried.
 
-**Genres** (Settings → Genres): tracks are only tagged with a genre from your list. Every source and AI genre tagging pick from it, and other spellings are mapped onto it (dnb → Drum & Bass, Afro-Pop → Afrobeats). Google answers in a strict format (found, artist, title, genre, year), and a future year is never written.
+**Genres** (Settings → Tags & AI → Genres): tracks are only tagged with a genre from your list. Every source and AI genre tagging pick from it, and other spellings are mapped onto it (dnb → Drum & Bass, Afro-Pop → Afrobeats). Google answers in a strict format (found, artist, title, genre, year), and a future year is never written.
 
 **Artist and title** change only on a sure match: the source must agree with the filename (≥ 80%), the change must be a close variant (casing, punctuation, full collaboration credits), and it may never drop a co-artist or a subtitle. Names from someone else's YouTube upload are never used. The **mix** (Extended Mix, a remixer's name…) always comes from the filename. A match counts only when both artist and title agree with the filename, so a same-titled track by someone else never tags your file.
 
 **Not taken from the internet:** BPM, key, cues and beatgrids — Serato, Rekordbox or Traktor analyse those from the audio.
 
 ### Fix missing covers
-Re-scans the library and fetches album art for any files missing cover images, from Deezer, YouTube Music and YouTube art tracks.
+Re-scans the library and fetches album art for any files missing cover images, from YouTube Music and YouTube art tracks.
 
 ### Fix tags
-Updates **genre and year** (and adds cover art where it's missing) for existing library files. Tracks that stay incomplete are searched again with other spellings, by sound and in the catalogues; what still can't be found is kept in a list you can retry (`--retry-tags`). **Artist and title** change only on a sure match (see above), and the file is then renamed to match. Duration, BPM and key are never changed. In the desktop app, the preview has a tick box for every change, so you write only what you want. Changes are undoable.
+Updates **genre and year** (and adds cover art where it's missing) for existing library files. Tracks that stay incomplete are searched again with other spellings and deeper Google searches; what still can't be found is kept in a list you can retry (`--retry-tags`). **Artist and title** change only on a sure match (see above), and the file is then renamed to match. Duration, BPM and key are never changed. In the desktop app, the preview has a tick box for every change, so you write only what you want. Changes are undoable.
 
 ### Remove duplicates
 Autopilot also compares how songs sound, and keeps the copy with the best **real** quality, so a true 320 kbps MP3 beats a FLAC made from a 128 kbps file. The Remove duplicates tool works by name:
@@ -186,6 +182,18 @@ While the app is open, a folder such as Downloads is checked every 20 seconds an
 - **Sound-alikes** compares tracks by sound, key, tempo and energy on your own PC.
 - **The assistant** (Gemini) answers questions about your library and suggests crates, searches and tools. It can't change anything itself.
 
+### Getting around
+Eight sections in the sidebar hold related pages as tabs. Click a section to open it where you left it, or its arrow to see its pages. Right-click a track or crate for everything you can do with it. **F1** shows all shortcuts; the most useful:
+
+| Keys | What they do |
+|------|--------------|
+| `Ctrl+K` or `/` | Find a track, a page or something to do |
+| `Ctrl+1` … `Ctrl+8`, `Ctrl+Tab` | Go to a section, or its next tab |
+| `Alt+←` `Alt+→`, mouse side buttons | Back and forward |
+| `Ctrl+Enter`, `Ctrl+Shift+Enter` | Preview, or run the tool |
+| `Ctrl+Z` | Undo the last change (asks first) |
+| `Space`, `1` … `8`, `←` `→` | Play, jump to a cue, skip 5 seconds |
+
 ### What is sent to Google Gemini
 | Feature | Sent |
 |---------|------|
@@ -244,7 +252,6 @@ cratemate ~/Downloads/music --library ~/Music/MyLibrary   # custom library path
 cratemate --fix-covers                         # fetch missing cover art
 cratemate --fix-tags                           # update tags from all sources
 cratemate --retry-tags                         # search again for what couldn't be found
-cratemate --fingerprint                        # recognise songs by their sound
 cratemate --remove-dupes                       # remove duplicate tracks
 cratemate --clean-source ~/Downloads/music     # delete already-imported source files
 cratemate --convert-flac                       # batch convert library FLACs to MP3
@@ -328,15 +335,11 @@ On first run, a setup wizard walks through everything. Change settings anytime v
 
 ### API keys
 
-All keys are optional and free to get: Deezer, MusicBrainz, YouTube Music and YouTube need none. A source without its key is skipped. In the desktop app, add it under **Settings → Online services**.
+There is one key, and it's optional: YouTube Music and YouTube need none. Without a Gemini key, Google Search (AI) and the AI tools are skipped. In the desktop app, add it under **Settings → Online services**.
 
 | Key | Purpose | Get it |
 |-----|---------|--------|
 | `GEMINI_API_KEY` | Google Search (AI) tags, AI filename parsing, batch rename, genre tagging, mood, unclear song matches, assistant | [Google AI Studio](https://aistudio.google.com/apikey) |
-| `ACOUSTID_API_KEY` | Recognise songs by their sound | [Register an application](https://acoustid.org/new-application) and use its API key |
-| `DISCOGS_TOKEN` | Discogs styles and years | [Discogs developer settings](https://www.discogs.com/settings/developers) |
-
-> AcoustID's free service and Deezer's API are for non-commercial use. Ask them first if you plan to sell the app.
 
 > **Google Search (AI) has limits and can cost money.** Grounding with Google Search is a Gemini API feature with a free allowance and then a per-search price ([pricing](https://ai.google.dev/gemini-api/docs/pricing)); every track is one search, cached afterwards. When the key's quota runs out, CrateMate says so once and carries on with YouTube for the rest of the run. Scraping google.com or AI Mode directly isn't supported by Google and would be blocked, so CrateMate doesn't do it.
 
@@ -344,7 +347,7 @@ Copy `.env.example` to `.env` in the config folder and fill in your keys, or use
 
 #### Keys built into a release
 
-So that the app works right after installing, a release can come with keys already included. Add `GEMINI_API_KEY`, `ACOUSTID_API_KEY` or `DISCOGS_TOKEN` as a **repository secret** (GitHub → Settings → Secrets and variables → Actions). Release builds (tags and `main`) put them inside the app. They are never committed to the repository or included in branch or pull-request builds. Settings shows them as **Built in**. A key the user saves replaces the built-in one, and removing it switches back.
+So that the app works right after installing, a release can come with keys already included. Add `GEMINI_API_KEY` as a **repository secret** (GitHub → Settings → Secrets and variables → Actions). Release builds (tags and `main`) put them inside the app. They are never committed to the repository or included in branch or pull-request builds. Settings shows them as **Built in**. A key the user saves replaces the built-in one, and removing it switches back.
 
 > **Built-in keys can be extracted.** Anyone who downloads a public release can pull them out of the program, so treat them as shared. Every user's Google searches count against it: set a spending cap in Google Cloud (or use a free-tier key), watch its usage, and rotate them if they're abused: update the secret and publish a new release.
 
@@ -363,7 +366,7 @@ So that the app works right after installing, a release can come with keys alrea
 | Dependency | Purpose | Install |
 |------------|---------|---------|
 | FFmpeg | FLAC-to-MP3 conversion, bitrate detection | `brew install ffmpeg` / `apt install ffmpeg` / `winget install Gyan.FFmpeg` |
-| fpcalc ([Chromaprint](https://acoustid.org/chromaprint)) | Recognise songs and compare them by sound | In the Windows app; elsewhere `brew install chromaprint` / `apt install libchromaprint-tools` |
+| fpcalc ([Chromaprint](https://acoustid.org/chromaprint)) | Find duplicates by sound, on your PC | In the Windows app; elsewhere `brew install chromaprint` / `apt install libchromaprint-tools` |
 | numpy, scipy, librosa, onnxruntime | Song sections, energy and fake bitrate detection | Installed automatically |
 
 ## Project structure

@@ -28,7 +28,7 @@ interface Failed {
 
 export const STAGES: [string, string][] = [
   ["Clean names", "Tidy “Artist - Title (Mix)” names; new music is copied into your library"],
-  ["Find tags", "Six sources at once, then the sound's fingerprint, then deeper searches"],
+  ["Find tags", "Google and YouTube at once, then deeper searches"],
   ["Check sound quality", "Finds fake bitrates and measures loudness"],
   ["Remove duplicates", "By name and by sound; the best real quality stays"],
   ["Set cue points", "Listens to vocals, drums, bass and the rest, then sets hot cues"],
@@ -298,7 +298,7 @@ export function DropHere() {
       <div className="row" style={{ justifyContent: "center" }}>
         {isTauri ? (
           <>
-            <button className="btn primary lg" onClick={async () => startAutopilot([await pickFolder("Music for Autopilot")].filter((x): x is string => !!x))}>
+            <button className="btn primary lg" data-pick onClick={async () => startAutopilot([await pickFolder("Music for Autopilot")].filter((x): x is string => !!x))}>
               <FolderOpen size={16} /> Choose a folder
             </button>
             <button className="btn lg" onClick={async () => startAutopilot((await pickFiles("Music for Autopilot")) ?? [])}>
@@ -314,7 +314,7 @@ export function DropHere() {
               if (path.trim()) startAutopilot([path.trim()]);
             }}
           >
-            <input className="input mono" aria-label="Folder, file, playlist or crate" placeholder="Folder, file, playlist or crate" value={path} onChange={(e) => setPath(e.target.value)} data-testid="autopilot-path" />
+            <input className="input mono" aria-label="Folder, file, playlist or crate" data-pick placeholder="Folder, file, playlist or crate" value={path} onChange={(e) => setPath(e.target.value)} data-testid="autopilot-path" />
             <button className="btn primary" disabled={!path.trim()} data-testid="autopilot-start">
               <Play size={15} /> Start
             </button>

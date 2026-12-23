@@ -14,7 +14,7 @@ import mediafile
 import requests
 
 from .core import (
-    CONFIG_DIR, C_BOLD, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, GEMINI_API_KEY, ACOUSTID_API_KEY, DISCOGS_TOKEN,
+    CONFIG_DIR, C_BOLD, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, GEMINI_API_KEY,
     GEMINI_BATCH_SIZE, GEMINI_MODEL, _DEDUP_FEAT, _DEDUP_MIX, _DEDUP_NORM, _SUBPROCESS_FLAGS,
     _end_progress, _report, _start_progress, _tool_path, ffmpeg_install_hint, find_audio_files,
     load_config, parse_library_filename, save_config,
@@ -541,7 +541,7 @@ Reply with only a JSON object, no other text:
 {{"found": true, "artist": "...", "title": "...", "genre": "...", "year": "YYYY"}}
 
 - artist and title: as officially released (spelling and capitalisation); the title without remix or mix info.
-- genre: the track's main genre as listed by its label, Beatport or Discogs, given as exactly one of: {genres}. Pick the closest; use "" if none fits.
+- genre: the track's main genre as listed by its label, or Beatport, given as exactly one of: {genres}. Pick the closest; use "" if none fits.
 - year: the year the track was first released (not a re-release, compilation or upload date).
 - If the search results don't clearly identify this exact track, reply {{"found": false}}. Never guess.
 """
@@ -559,7 +559,7 @@ _google_prefetch = {"pool": None}
 GOOGLE_DEEP_PROMPT = GOOGLE_SEARCH_PROMPT.replace(
     "Search Google for this music track and report its details.",
     "Search Google thoroughly for this music track and report its details. The first "
-    "search didn't settle it, so try several searches: Beatport, Traxsource, Discogs, "
+    "search didn't settle it, so try several searches: Beatport, Traxsource, Juno, "
     "Apple Music, Spotify, Bandcamp, SoundCloud, the label's and the artist's own pages, "
     "and other spellings of the artist and title (without 'feat.', with '&' or 'x', "
     "accents removed).")
@@ -882,17 +882,8 @@ def canonical_artist_name(parsed_artist: str, match: dict | None) -> str:
 # the next file (see lookup_tags). Google also searches a few files ahead.
 TAG_SOURCES = (("Google Search", "google_search"),
                ("YouTube Music", "ytmusic_search"),
-               ("YouTube", "youtube_search"),
-               ("Deezer", "deezer_search"),
-               ("MusicBrainz", "musicbrainz_search"),
-               ("Discogs", "discogs_search"))
-# AcoustID recognises the sound itself, so it's kept for files the others
-# can't name (see lookup_tags).
-TAG_SOURCE_NAMES = (*(n for n, _ in TAG_SOURCES), "AcoustID")
-# Whose year to believe: MusicBrainz knows the first release, Deezer the
-# album's date, others often the year of a re-release or upload.
-YEAR_ORDER = ("MusicBrainz", "Deezer")
-YEAR_WAIT = 1.0  # seconds
+               ("YouTube", "youtube_search"))
+TAG_SOURCE_NAMES = tuple(n for n, _ in TAG_SOURCES)
 
 
 # How Google Search (AI) is used: "race" — on every track, alongside YouTube,
@@ -907,13 +898,11 @@ def get_tag_source_settings() -> dict:
     mode = cfg.get("google_mode")
     return {"disabled": [n for n in cfg.get("tag_sources_disabled") or []
                          if n in TAG_SOURCE_NAMES],
-            "google_mode": mode if mode in GOOGLE_MODES else "race",
-            "fingerprint_all": bool(cfg.get("fingerprint_all"))}
+            "google_mode": mode if mode in GOOGLE_MODES else "race"}
 
 
-def set_tag_source_settings(disabled=None, google_mode=None, fingerprint_all=None) -> dict:
-    """Switch tag sources off (or back on), choose the Google mode and whether
-    every file is identified by its sound (else only the unclear ones);
+def set_tag_source_settings(disabled=None, google_mode=None) -> dict:
+    """Switch tag sources off (or back on) and choose the Google mode;
     returns the settings now in force."""
     cfg = load_config()
     if disabled is not None:
@@ -923,8 +912,6 @@ def set_tag_source_settings(disabled=None, google_mode=None, fingerprint_all=Non
         if google_mode not in GOOGLE_MODES:
             raise ValueError(f"google_mode must be one of {', '.join(GOOGLE_MODES)}")
         cfg["google_mode"] = google_mode
-    if fingerprint_all is not None:
-        cfg["fingerprint_all"] = bool(fingerprint_all)
     save_config(cfg)
     return get_tag_source_settings()
 
@@ -933,10 +920,6 @@ def tag_source_ready(name: str) -> bool:
     """False for a source that needs a key the user hasn't set."""
     if name == "Google Search":
         return bool(GEMINI_API_KEY)  # Google Search (AI) runs through Gemini
-    if name == "Discogs":
-        return bool(DISCOGS_TOKEN)
-    if name == "AcoustID":
-        return bool(ACOUSTID_API_KEY) and fpcalc_ready()
     return True
 
 
@@ -954,9 +937,9 @@ TAG_FIELDS = ("genre", "year", "artist", "title", "art_url")
 
 # A few workers per source: all sources are asked at the same time, each for
 # a few files at once, and a slow source never builds up a backlog (unstarted
-# requests are cancelled). Limits per second are kept in sources.py.
+# requests are cancelled).
 _source_pools: dict = {}
-_SOURCE_WORKERS = {"Google Search": max(1, GOOGLE_PARALLEL), "MusicBrainz": 2, "Discogs": 2}
+_SOURCE_WORKERS = {"Google Search": max(1, GOOGLE_PARALLEL)}
 
 
 def _source_pool(name: str):
@@ -1019,8 +1002,7 @@ def report_source_stats() -> None:
     _report("source_stats", sources=rows)
 
 
-def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None,
-                filepath=None, fingerprint: bool = False) -> dict | None:
+def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | None:
     """Ask every switched-on tag source at the same time, as a team: the first
     to answer with all the wanted tags tags the file.
 
@@ -1030,11 +1012,9 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None,
     started are dropped). Cover art, artist and title corrections come from
     the winner, or from answers that already arrived. When no source has
     every wanted tag, all answers are awaited and the first with any of them
-    wins, the rest filled from the others. If the song or a tag is still
-    missing after that and ``filepath`` is given, the song is recognised by its
-    sound (always, with ``fingerprint``). Then Google searches again, harder
-    (google_search_deep), and fills the gaps. The result's `from` maps each tag to its source; None when no
-    source matches.
+    wins, the rest filled from the others; then Google searches again, harder
+    (google_search_deep), and fills the gaps. The result's `from` maps each
+    tag to its source; None when no source matches.
     """
     from concurrent.futures import FIRST_COMPLETED, wait
     primary = [f for f in want if f not in ("art_url", "artist", "title")] or list(want)
@@ -1080,13 +1060,6 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None,
             arrived.append((name, found))
             if winner is None and complete(found):
                 winner = (name, found)
-    if winner is not None and "year" in want:
-        # The year of the first release is worth a short wait.
-        slow = [f for f in pending if futures[f] == YEAR_ORDER[0]]
-        for fut in wait(slow, timeout=YEAR_WAIT, return_when=FIRST_COMPLETED).done if slow else ():
-            if fut.result():
-                arrived.append((futures[fut], fut.result()))
-            pending.discard(fut)
     for fut in pending:
         if fut.cancel():  # not started yet: dropped
             _stat(futures[fut], asked=-1)
@@ -1103,25 +1076,13 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None,
         merged = {k: v for k, v in found.items() if k not in TAG_FIELDS}
         merged["from"] = {"names": name}
         for f in want:
-            answers = [winner] + arrived
-            if f == "year":  # sorted() keeps the order of the others
-                answers = sorted(answers, key=lambda a: YEAR_ORDER.index(a[0])
-                                 if a[0] in YEAR_ORDER
-                                 and a[1].get("confidence", 0) >= CATALOG_CANONICAL_CONF else 9)
-            for src, res in answers:
+            for src, res in [winner] + arrived:
                 if res.get(f):
                     merged[f] = res[f]
                     merged["from"][f] = src
                     break
         # Every cover found, should the first turn out small.
         merged["covers"] = [(r["art_url"], n) for n, r in [winner] + arrived if r.get("art_url")]
-
-    if filepath and (fingerprint or _catalog_state.get("fingerprint_all")
-                     or load_config().get("fingerprint_all") or not artist or merged is None
-                     or any(not merged.get(f) for f in primary)):
-        merged = _fingerprint_rescue(artist, title, want, merged, filepath, log)
-        if (merged or {}).get("sound_artist"):  # search on with the real names
-            artist, title = merged.pop("sound_artist"), merged.pop("sound_title")
 
     # Tags still missing (genre or year): Google fills only the gaps — a
     # deeper search when it already took part, otherwise (saving searches)
@@ -1175,14 +1136,14 @@ class LookupAhead:
                 self._jobs[f] = (who, [], None)
                 lines = self._jobs[f][1]
                 self._jobs[f] = (who, lines, self._pool.submit(
-                    lookup_tags, *who, log=lambda n, r, to=lines: to.append((n, r)), filepath=f))
+                    lookup_tags, *who, log=lambda n, r, to=lines: to.append((n, r))))
 
     def get(self, f, artist: str, title: str, log=None) -> dict | None:
         """The match for ``f``; looked up now if it wasn't searched ahead."""
         self._fill()
         who, lines, job = self._jobs.pop(f, (None, [], None))
         if who != (artist, title):
-            return lookup_tags(artist, title, log=log, filepath=f)
+            return lookup_tags(artist, title, log=log)
         found = job.result()
         for name, res in lines if log else ():
             log(name, res)
@@ -1190,52 +1151,6 @@ class LookupAhead:
 
     def close(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
-
-
-def _fingerprint_rescue(artist: str, title: str, want, merged, filepath, log):
-    """Recognise the file by its sound: fills missing tags, and names a file
-    whose own name was no help (then the other sources are asked once more)."""
-    if not fingerprint_on():
-        return merged
-    t0 = time.monotonic()
-    _stat("AcoustID", asked=1)
-    found = lookup_acoustid(filepath)
-    _stat("AcoustID", answered=1, matched=1 if found else 0, seconds=time.monotonic() - t0)
-    if log:
-        log("AcoustID", found)
-    if not found:
-        return merged
-    real_artist, real_title = found["canonical_artist"], found["canonical_title"]
-    base = strip_version_info(real_title)
-    agrees = bool(artist and title) and _title_similarity(title, base) >= CATALOG_TITLE_SIM_MIN
-    known = (merged or {}).get("confidence", 0) >= CATALOG_CANONICAL_CONF and artist
-    rename = (not agrees and not known and real_artist and real_title
-              and found["confidence"] >= FINGERPRINT_RENAME)
-    if known and not agrees:
-        return merged  # a confident match by name; the sound says another song
-    if rename:
-        found.update(artist=real_artist, title=base)
-        merged = None  # whatever was found, was found under a wrong name
-        _stat("AcoustID", won=1)
-    elif agrees:
-        found = _with_corrections(artist, title, found)
-    if merged is None:
-        merged = {k: v for k, v in found.items() if k not in TAG_FIELDS}
-        merged["from"] = {"names": "AcoustID"}
-    answers = [("AcoustID", found)]
-    if rename:
-        again = lookup_tags(real_artist, base, want, log)
-        merged.update(sound_artist=real_artist, sound_title=base,
-                      mix=real_title[len(base):].strip(" ()[]-")
-                      if real_title.lower().startswith(base.lower()) else "")
-        answers += [(again["from"].get(f, ""), {f: again.get(f)}) for f in want] if again else []
-    for f in want:
-        for src, res in answers:
-            if res.get(f) and not merged.get(f):
-                merged[f], merged["from"][f] = res[f], src
-                if src == "AcoustID" and f in ("genre", "year"):
-                    _stat("AcoustID", rescued=1)
-    return merged
 
 
 def _with_corrections(artist: str, title: str, found):
@@ -1782,10 +1697,5 @@ def detect_moods(paths: list[str] | None = None, again: bool = False, limit: int
 def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
-    global FINGERPRINT_RENAME, build_sections, deezer_search, discogs_search, \
-        fingerprint_on, fpcalc_ready, lookup_acoustid, musicbrainz_search
-    from .sources import (
-        FINGERPRINT_RENAME, deezer_search, discogs_search, fingerprint_on, fpcalc_ready,
-        lookup_acoustid, musicbrainz_search,
-    )
+    global build_sections
     from .tracksense import build_sections

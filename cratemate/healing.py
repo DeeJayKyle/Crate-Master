@@ -92,7 +92,7 @@ _RECOVERY = """
 This track could not be identified by a first search. Its file is named "{file}".
 Search several times, with every spelling that could be meant:
 {spellings}
-Try Beatport, Traxsource, Discogs, Bandcamp, SoundCloud, Audiomack, Boomplay, Apple Music, record
+Try Beatport, Traxsource, Juno, Bandcamp, SoundCloud, Audiomack, Boomplay, Apple Music, record
 pools and the label's own page. It may be a regional or club release (Amapiano, Afrobeats, Gqom,
 Baile Funk, Dembow, Soca, Jersey Club, UK Garage...): name its genre by that scene.
 If only the original of this remix or edit is documented, give the original's year, and the genre
@@ -227,7 +227,7 @@ def heal_tags(library_dir: str | Path, files: list[Path], names: dict | None = N
             continue
         artist, title, mix = names.get(str(f)) or library_names(f)
         name = (match.get("artist") or artist, match.get("title") or title,
-                mix or match.get("mix") or "")
+                mix or "")
         if need:
             todo.append((path, name, need))
         else:

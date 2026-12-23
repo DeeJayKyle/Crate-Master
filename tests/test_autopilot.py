@@ -21,14 +21,14 @@ def offline(monkeypatch):
     known = {}
     asked = []
 
-    def lookup(artist, title, want=cm.TAG_FIELDS, log=None, filepath=None, fingerprint=False):
+    def lookup(artist, title, want=cm.TAG_FIELDS, log=None):
         asked.append((artist, title))
         hit = known.get((artist, title))
         if hit is None:
             return None
-        return {"source": "Deezer", "confidence": 0.95, "canonical_artist": artist,
-                "canonical_title": title, "from": {"names": "Deezer", "genre": "Deezer",
-                                                   "year": "MusicBrainz"}, **hit}
+        return {"source": "YouTube Music", "confidence": 0.95, "canonical_artist": artist,
+                "canonical_title": title, "from": {"names": "YouTube Music", "genre": "YouTube Music",
+                                                   "year": "Google Search"}, **hit}
     monkeypatch.setattr(cm, "lookup_tags", lookup)
     monkeypatch.setattr(cm, "GEMINI_API_KEY", "")
     monkeypatch.setattr(cm, "fpcalc_ready", lambda: False)
@@ -347,7 +347,7 @@ def test_small_cover_gives_way_to_a_big_one(tmp_path, songs, monkeypatch):  # no
     mf.art = cover(200)
     mf.save()
     monkeypatch.setattr(cm, "fetch_art", lambda url, max_size=0: cover(int(url)))
-    match = {"art_url": "300", "covers": [("300", "YouTube"), ("600", "Deezer")], "confidence": .9,
+    match = {"art_url": "300", "covers": [("300", "YouTube"), ("600", "YouTube Music")], "confidence": .9,
              "from": {"names": "YouTube", "art_url": "YouTube"}}
     assert cm._apply_tags(f, ("A", "B", ""), match, False, []) == "updated"
     assert cm.art_size(mediafile.MediaFile(str(f)).art) == 600

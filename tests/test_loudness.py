@@ -157,3 +157,18 @@ def test_comment_has_the_loudness_and_replaces_the_old_block():
     assert cm.merge_energy_comment(once, block.replace("-8", "-12")) == \
         f"my note {block.replace('-8', '-12')} more"
     assert len(re.findall("LUFS", once)) == 1
+
+
+def test_fpcalc_is_found_next_to_the_program_or_inside_it(tmp_path, monkeypatch):
+    exe = "fpcalc" + (".exe" if cm.IS_WINDOWS else "")
+    beside, inside = tmp_path / "app", tmp_path / "bundle"
+    for d in (beside, inside):
+        d.mkdir()
+        (d / exe).write_bytes(b"")
+    monkeypatch.setattr(cm, "_SCRIPT_DIR", tmp_path / "nowhere")
+    monkeypatch.setattr(cm.shutil, "which", lambda n: None)
+    assert cm._tool_path("fpcalc") == "fpcalc" and not cm.fpcalc_ready()
+    monkeypatch.setattr(sys, "_MEIPASS", str(inside), raising=False)
+    assert cm._tool_path("fpcalc") == str(inside / exe) and cm.fpcalc_ready()
+    monkeypatch.setattr(cm, "_SCRIPT_DIR", beside)
+    assert cm._tool_path("fpcalc") == str(beside / exe)

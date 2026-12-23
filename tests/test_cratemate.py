@@ -34,8 +34,7 @@ def cm(tmp_path, monkeypatch):
     import cratemate
     mod = importlib.reload(cratemate)
     monkeypatch.setattr(mod, "GEMINI_API_KEY", "")
-    for name in ("google_search", "google_search_deep", "ytmusic_search", "youtube_search",
-                 "deezer_search", "musicbrainz_search", "discogs_search"):
+    for name in ("google_search", "google_search_deep", "ytmusic_search", "youtube_search"):
         monkeypatch.setattr(mod, name, lambda *a, **k: None)
     monkeypatch.setattr(mod, "GOOGLE_RETRY_WAITS", (0, 0, 0))
     monkeypatch.setattr(mod, "fetch_art", lambda *a, **k: None)
@@ -593,7 +592,7 @@ def test_google_needs_the_gemini_key(cm, monkeypatch):
     assert "Google Search" not in [n for n, _ in cm._active_tag_sources()]
     monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
     assert [n for n, _ in cm._active_tag_sources()] == [
-        "Google Search", "YouTube Music", "YouTube", "Deezer", "MusicBrainz"]  # Discogs: no key
+        "Google Search", "YouTube Music", "YouTube"]
 
 
 def test_google_is_searched_ahead_several_at_a_time(cm, monkeypatch):
@@ -860,8 +859,7 @@ def test_switched_off_sources_are_not_asked(cm, monkeypatch):
     finished = _racers(cm, monkeypatch, {"YouTube": _src("YouTube", genre="House")},
                        order=["YouTube"])
     st = cm.set_tag_source_settings(disabled=["Google Search", "Spotify"])
-    assert st == {"disabled": ["Google Search"], "google_mode": "race",
-                  "fingerprint_all": False}   # unknown names dropped
+    assert st == {"disabled": ["Google Search"], "google_mode": "race"}   # unknown names dropped
     cm.lookup_tags("A", "B")
     import time
     time.sleep(0.5)
@@ -1037,3 +1035,40 @@ def test_save_mode_does_not_search_ahead(cm, monkeypatch):
     cm.prefetch_google([("A", "B")])
     with pytest.raises(ValueError):
         cm.set_tag_source_settings(google_mode="always")
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("124 - 8A - Artist - Title [https://pool.com].mp3", ("Artist", "Title", "")),
+    ("8A - 124 - Artist - Title (Extended Mix) [Clean].mp3", ("Artist", "Title", "Extended Mix")),
+    ("03 - 128 - 5B - Fisher - Losing It [Promo] www.djpool.net.mp3", ("Fisher", "Losing It", "")),
+    ("Artist - Title [Extended].mp3", ("Artist", "Title", "Extended")),
+    ("Drake - Hotline Bling (Dirty) [Intro].mp3", ("Drake", "Hotline Bling", "")),
+    ("50 Cent - In Da Club (Clean).mp3", ("50 Cent", "In Da Club", "")),
+    ("01 50 Cent - In Da Club.mp3", ("50 Cent", "In Da Club", "")),
+    ("U2 - One.mp3", ("U2", "One", "")),
+    ("112 - Peaches & Cream.mp3", ("112", "Peaches & Cream", "")),
+    ("Will.i.am - Scream.mp3", ("Will.i.am", "Scream", "")),
+    ("12 - Artist - Title.mp3", ("Artist", "Title", "")),
+])
+def test_names_without_pool_marks(cm, name, expected):
+    assert cm.parse_filename(name) == expected
+
+
+def test_files_are_looked_up_ahead_several_at_once(cm, tmp_path, monkeypatch):
+    import threading
+    import time
+    lock, now, peak = threading.Lock(), [0], [0]
+
+    def slow(artist, title):
+        with lock:
+            now[0] += 1
+            peak[0] = max(peak[0], now[0])
+        time.sleep(0.1)
+        with lock:
+            now[0] -= 1
+        return None
+    monkeypatch.setattr(cm, "ytmusic_search", slow)
+    for i in range(9):
+        make_mp3(tmp_path / "in" / f"Artist {i} - Song {i}.mp3")
+    cm.process_folder(tmp_path / "in", tmp_path / "lib")
+    assert len(list((tmp_path / "lib").glob("*.mp3"))) == 9 and peak[0] == 3

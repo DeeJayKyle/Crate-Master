@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ArrowRight, AudioLines, CheckCircle2, FolderOpen, HeartPulse, Library, ListFilter, PencilLine, Plus, RefreshCw, Search, Tag, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, ArrowRight, AudioLines, CheckCircle2, CheckSquare, Copy, Disc3, FolderOpen, HeartPulse, Library, ListFilter, ListStart, PencilLine, Play, Plus, RefreshCw, Search, Tag, WandSparkles, X } from "lucide-react";
 import { Nav, PageHead } from "./pages";
-import { browse, openPath, refresh, runTask, toast, useStore } from "./store";
+import { browse, fillField, openPath, refresh, runTask, startAutopilot, toast, useStore } from "./store";
 import { Inspector } from "./inspector";
+import { closeMenu, openMenu } from "./menu";
 import { ask, Field, Filters, Modal, Stars, Track, TrackList, useEngine, useTrackPages } from "./tracks";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
 
@@ -58,22 +59,29 @@ function neighbours(k: string): string[] {
   return [k, `${(n % 12) + 1}${m}`, `${((n + 10) % 12) + 1}${m}`, `${n}${m === "A" ? "B" : "A"}`];
 }
 
+/** The list as it was left, for coming back from another tab. */
+let kept: { start: unknown; f: Filters; sort: [string, boolean] } | null = null;
+
 export function LibraryPage({ nav }: { nav: Nav }) {
   const start = useStore((s) => s.browse);
+  const was = useRef(kept?.start === start ? kept : null).current;
   const task = useStore((s) => s.task);
-  const [f, setF] = useState<Filters>(start?.filters ?? {});
-  const [q, setQ] = useState(String(start?.filters.q ?? ""));
-  const [sort, setSort] = useState<[string, boolean]>(["artist", false]);
+  const [f, setF] = useState<Filters>(was?.f ?? start?.filters ?? {});
+  const [q, setQ] = useState(String((was?.f ?? start?.filters)?.q ?? ""));
+  const [sort, setSort] = useState<[string, boolean]>(was?.sort ?? ["artist", false]);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [edit, setEdit] = useState<Track[] | null>(null);
   const [current, setCurrent] = useState<Track | null>(null);
   const [mixes, setMixes] = useState(false);
   const [more, setMore] = useState(false);
   useEffect(() => {
-    if (!start) return;
+    if (!start || kept?.start === start) return;
     setF(start.filters);
     setQ(String(start.filters.q ?? ""));
   }, [start]);
+  useEffect(() => {
+    kept = { start, f, sort };
+  }, [start, f, sort]);
   useEffect(() => {
     const t = setTimeout(() => setF((x) => ((x.q ?? "") === q ? x : { ...x, q })), 180);
     return () => clearTimeout(t);
@@ -106,6 +114,32 @@ export function LibraryPage({ nav }: { nav: Nav }) {
       list.reload();
       facets.reload();
     }
+  };
+  /** Right-click: for the selection when the track is part of it, else for the track. */
+  const menu = (at: { clientX: number; clientY: number } | HTMLElement, t: Track) => {
+    const paths = sel.has(t.path) ? [...sel] : [t.path];
+    const one = paths.length === 1;
+    openMenu(
+      at,
+      [
+        one && { label: "Play and check cues", icon: Play, go: () => setCurrent(t) },
+        { label: "Edit tags…", icon: PencilLine, hint: "Enter", go: () => (one ? setEdit([t]) : editAll()) },
+        { node: <Stars value={one ? t.rating : 0} label="Rate" onChange={(n) => { closeMenu(); info(paths, { rating: n }); }} /> },
+        "-",
+        crates.data?.found && !!crates.data.crates.length && { label: "Add to crate", icon: Disc3, disabled: !!task, items: crates.data.crates.map((c) => ({ label: c.name, go: () => runTask("crate", { action: "add", crate: c.file, paths }) })) },
+        one && { label: "Find sound-alikes", icon: AudioLines, go: () => { browse({ similar: t.path }); nav("similar"); } },
+        one && { label: "Set cues in Auto-Cue", icon: ListStart, go: () => { fillField("auto-cue", t.path); nav("auto-cue"); } },
+        { label: "Run Autopilot", icon: WandSparkles, go: () => startAutopilot(paths) },
+        "-",
+        one && !!t.artist && { label: `More by ${t.artist}`, icon: Search, go: () => browse({ filters: { q: t.artist } }) },
+        one && !!t.genre && { label: `More ${t.genre}`, icon: ListFilter, go: () => browse({ filters: { genre: t.genre } }) },
+        one && { label: "Show folder", icon: FolderOpen, go: () => openPath(t.path.replace(/[\\/][^\\/]*$/, "")) },
+        { label: one ? "Copy file path" : "Copy file paths", icon: Copy, go: () => navigator.clipboard.writeText(paths.join("\n")).catch(() => undefined) },
+        "-",
+        { label: sel.has(t.path) && one ? "Unselect" : "Select all", icon: CheckSquare, hint: sel.has(t.path) && one ? "X" : "Ctrl A", go: () => (sel.has(t.path) && one ? setSel(new Set()) : selectAll()) },
+      ],
+      one ? t.title || t.name : `${paths.length} tracks`,
+    );
   };
   const num = (k: string, label: string, width = 70) => (
     <input className="input" style={{ width }} inputMode="numeric" placeholder={label} aria-label={label} value={String(f[k] ?? "")} onChange={(e) => set(k, e.target.value.replace(/[^\d.]/g, ""))} />
@@ -272,6 +306,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
               onRate={(t, n) => info([t.path], { rating: n })}
               onOpen={setCurrent}
               onEdit={(t) => setEdit([t])}
+              onMenu={menu}
             />
           ) : (
             list.total === 0 && <Empty icon={<Search size={28} />} title="No tracks match">Change the search or clear the filters.</Empty>

@@ -23,8 +23,8 @@ test("dashboard shows the library", async ({ page }) => {
   await open(page);
   await expect(page.getByTestId("library-count")).toHaveText("4 tracks");
   await expect(page.getByTestId("stat-tracks")).toContainText("4");
-  await page.getByTestId("group-Clean up").click();
-  await page.getByTestId("nav-duplicates").click();
+  await page.getByTestId("expand-files").click();
+  await page.getByTestId("sub-duplicates").click();
   await expect(page.getByRole("heading", { name: "Remove duplicates" })).toBeVisible();
 });
 
@@ -80,6 +80,7 @@ test("settings: API key unlocks AI tools", async ({ page }) => {
   await expect(page.getByTestId("run")).toBeDisabled();
 
   await page.getByTestId("nav-settings").click();
+  await page.getByTestId("tab-settings/tags").click();
   const row = page.getByTestId("key-GEMINI_API_KEY");
   await row.getByRole("textbox").fill("AIzaTEST-not-a-real-key-123");
   await row.getByRole("button", { name: "Save" }).click();
@@ -87,8 +88,8 @@ test("settings: API key unlocks AI tools", async ({ page }) => {
   await expect(row).not.toContainText("not-a-real");
   expect(fs.readFileSync(path.join(root, "config", ".env"), "utf8")).toContain("GEMINI_API_KEY=AIzaTEST");
 
-  await page.getByTestId("group-Clean up").click();
-  await page.getByTestId("nav-rename").click();
+  await page.getByTestId("expand-tags").click();
+  await page.getByTestId("sub-rename").click();
   await expect(page.locator(".callout")).toHaveCount(0);
   await expect(page.getByTestId("run")).toBeEnabled();
 
@@ -100,7 +101,7 @@ test("settings: API key unlocks AI tools", async ({ page }) => {
 
 test("theme can follow the system or be forced", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "light" });
-  await open(page, "settings");
+  await open(page, "settings/look");
   const html = page.locator("html");
   await expect(html).toHaveAttribute("data-theme", "light"); // system = light
   await page.getByTestId("theme-dark").click();
@@ -126,7 +127,7 @@ test("an available update shows a banner with its notes", async ({ page }) => {
 });
 
 test("tag sources can be switched off and back on", async ({ page }) => {
-  await open(page, "settings");
+  await open(page, "settings/tags");
   const card = page.getByTestId("tag-sources");
   const yt = card.getByRole("switch", { name: "YouTube", exact: true });
   await expect(yt).toHaveAttribute("aria-checked", "true");
@@ -140,7 +141,7 @@ test("tag sources can be switched off and back on", async ({ page }) => {
 });
 
 test("genres can be added, removed and reset", async ({ page }) => {
-  await open(page, "settings");
+  await open(page, "settings/tags");
   const card = page.getByTestId("genres");
   await expect(card).toContainText("Afrobeats");
   await card.getByLabel("Add genres").fill("Afro Tech, Kwaito");
@@ -156,7 +157,7 @@ test("genres can be added, removed and reset", async ({ page }) => {
 });
 
 test("Google can be limited to tracks YouTube can't finish", async ({ page }) => {
-  await open(page, "settings");
+  await open(page, "settings/tags");
   const row = page.getByTestId("key-GEMINI_API_KEY");
   await row.getByRole("textbox").fill("AIzaTEST-not-a-real-key-123");
   await row.getByRole("button", { name: "Save" }).click();

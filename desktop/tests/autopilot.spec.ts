@@ -19,7 +19,7 @@ async function open(page: Page, hash: string) {
 test.beforeAll(async ({ request }) => {
   // No searching online: the names in the files are enough here.
   const send = (method: string, params: object) => request.post(`http://127.0.0.1:${process.env.BRIDGE_PORT ?? 1421}/bridge/send`, { data: JSON.stringify({ id: 900001, method, params }) });
-  await send("set_tag_sources", { disabled: ["Google Search", "YouTube Music", "YouTube", "Deezer", "MusicBrainz", "Discogs", "AcoustID"] });
+  await send("set_tag_sources", { disabled: ["Google Search", "YouTube Music", "YouTube"] });
   fs.mkdirSync(inbox, { recursive: true });
   const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
   execFileSync(python, ["-c", `import sys; sys.path[:0] = [sys.argv[1], sys.argv[1] + "/tests"]

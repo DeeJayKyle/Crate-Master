@@ -12,7 +12,7 @@ from pathlib import Path
 from . import core
 from .core import (
     BUILTIN_KEYS, CONFIG_DIR, CONFIG_FILE, C_BLUE, C_BOLD, C_CYAN, C_DIM, C_GREEN, C_MAGENTA,
-    C_PEACH, C_RED, C_RESET, C_WHITE, C_YELLOW, ACOUSTID_API_KEY, DEFAULT_LIBRARY_DIR, DISCOGS_TOKEN,
+    C_PEACH, C_RED, C_RESET, C_WHITE, C_YELLOW, DEFAULT_LIBRARY_DIR,
     GEMINI_API_KEY, IS_FROZEN,
     IS_WINDOWS, VERSION, _LOGO_CRATE, _LOGO_MATE, _OLD_CONFIG_FILE, _WAVE_BLOCKS,
     _WAVE_COLORS, _abort_active_progress, _clean_path_input, _colors_supported, _disable_colors,
@@ -22,8 +22,7 @@ from .core import (
 )
 from .undo import empty_trash, undo_last_operation
 from .db import library_health, scan_library
-from .taggers import _catalog_state, ai_genre_tag, detect_moods
-from .sources import fingerprint_on
+from .taggers import ai_genre_tag, detect_moods
 from .audio_quality import _check_numpy, analyze_bitrate_quality, analyze_sound, similar_tracks
 from .importer import (
     batch_convert_flac, batch_rename_library, clean_source_folder, fix_covers, fix_tags,
@@ -295,11 +294,9 @@ def settings_menu(library_dir: Path) -> Path:
         print(f"  {C_DIM}{'─' * 40}{C_RESET}")
         print(f"  {C_GREEN}1{C_RESET}  Library path     {C_DIM}{library_dir}{C_RESET}")
         print(f"  {C_GREEN}2{C_RESET}  Gemini API Key   {C_DIM}{_mask_key(GEMINI_API_KEY)}{C_RESET}")
-        print(f"  {C_GREEN}3{C_RESET}  AcoustID API Key {C_DIM}{_mask_key(ACOUSTID_API_KEY)}{C_RESET}")
-        print(f"  {C_GREEN}4{C_RESET}  Discogs Token    {C_DIM}{_mask_key(DISCOGS_TOKEN)}{C_RESET}")
         print(f"  {C_DIM}{'─' * 40}{C_RESET}")
-        print(f"  {C_GREEN}5{C_RESET}  Preview progress bar")
-        print(f"  {C_GREEN}6{C_RESET}  Open config folder  {C_DIM}{CONFIG_DIR}{C_RESET}")
+        print(f"  {C_GREEN}3{C_RESET}  Preview progress bar")
+        print(f"  {C_GREEN}4{C_RESET}  Open config folder  {C_DIM}{CONFIG_DIR}{C_RESET}")
         print(f"  {C_DIM}b{C_RESET}  Back")
         print()
 
@@ -321,17 +318,13 @@ def settings_menu(library_dir: Path) -> Path:
         elif choice == "2":
             _update_api_key("GEMINI_API_KEY", "Gemini Key")
         elif choice == "3":
-            _update_api_key("ACOUSTID_API_KEY", "AcoustID Key")
-        elif choice == "4":
-            _update_api_key("DISCOGS_TOKEN", "Discogs Token")
-        elif choice == "5":
             print()
             _preview_progress()
-        elif choice == "6":
+        elif choice == "4":
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
             open_folder(CONFIG_DIR)
         else:
-            print(f"  {C_DIM}Choose 1-6 or b{C_RESET}")
+            print(f"  {C_DIM}Choose 1-4 or b{C_RESET}")
 
     return library_dir
 
@@ -620,8 +613,6 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Update genre, year, artist and title (and missing cover art) from "
                              "YouTube Music, YouTube and Google Search (AI) — all asked at once, "
                              "the first to answer tags the file")
-    parser.add_argument("--fingerprint", action="store_true",
-                        help="Identify every file by its sound (AcoustID; needs fpcalc and a key)")
     parser.add_argument("--remove-dupes", action="store_true",
                         help="Find and remove duplicate tracks, keeping highest quality format")
     parser.add_argument("--clean-source", metavar="FOLDER",
@@ -778,13 +769,6 @@ def main(argv: list[str] | None = None):
         print(f"  {C_CYAN}>{C_RESET} ", end="", flush=True)
         time.sleep(5)
         return
-
-    if args.fingerprint:
-        if fingerprint_on():
-            _catalog_state["fingerprint_all"] = True
-        else:
-            print(f"  {C_YELLOW}--fingerprint needs an AcoustID key (Settings) and Chromaprint's "
-                  f"fpcalc next to the program; going on without it{C_RESET}")
 
     actions = [name for name, on in (
         ("folder", bool(args.targets)), ("--retry-tags", args.retry_tags),

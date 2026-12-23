@@ -1,14 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  CircleHelp,
   Download,
   FolderOpen,
-  History,
+  HeartPulse,
   Info,
-  House,
+  Library as LibraryIcon,
   Loader2,
   RefreshCw,
   Search,
@@ -20,7 +23,7 @@ import {
 } from "lucide-react";
 import { engine } from "./engine";
 import { CleanPlan, DedupPlan, RenamePlan } from "./results";
-import { answerConfirm, cancelTask, clearLogs, dismissToast, formatBytes, getState, openPath, runKey, setQuitAsk, showAutopilot, stopAndQuit, useStore } from "./store";
+import { answerConfirm, cancelTask, clearLogs, dismissToast, formatBytes, getState, openPath, runKey, runTask, setQuitAsk, showAutopilot, stopAndQuit, useStore } from "./store";
 import { AutopilotPage, AutopilotWindow, DropOverlay } from "./autopilot";
 import { Dashboard, HistoryPage, SettingsPage, ToolPage, usePersisted } from "./pages";
 import { AutoCuePage } from "./autocue";
@@ -28,26 +31,65 @@ import { toolById } from "./tools";
 import { AssistantPage, MoodPage, SimilarPage } from "./ai";
 import { BackupsPage, CratesPage, SmartPage } from "./crates";
 import { HealthPage, LibraryPage } from "./library";
-import { FOOT, GROUPS, MAIN, PAGES } from "./nav";
+import { ShortcutsDialog, say, useSaid, useShortcuts } from "./keys";
+import { MenuHost, openMenu } from "./menu";
+import { FOOT, Hub, hubOf, HUBS, pageById, pageOfTask, RELATED, tabName } from "./nav";
 import { PlaylistsPage, SongsPage, WatchPage } from "./newmusic";
 import { Palette } from "./palette";
 import { dismissUpdate, installUpdate, useUpdate } from "./updater";
 
 function usePage(): [string, (p: string) => void] {
-  const read = () => window.location.hash.replace(/^#\/?/, "") || "dashboard";
+  const read = () => {
+    const p = window.location.hash.replace(/^#\/?/, "") || "dashboard";
+    return p === "settings" ? "settings/library" : pageById(p) ? p : "dashboard";
+  };
   const [page, setPage] = useState(read);
   useEffect(() => {
-    const on = () => setPage(read());
+    const on = () => {
+      setPage(read());
+      document.querySelector(".content")?.scrollTo({ top: 0 });
+    };
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
-  return [
-    page,
-    (p: string) => {
-      window.location.hash = "/" + p;
-      document.querySelector(".content")?.scrollTo({ top: 0 });
+  const nav = useCallback((p: string) => {
+    window.location.hash = "/" + p;
+  }, []);
+  return [page, nav];
+}
+
+/** Opens a section where it was left; its first page when it's already open. */
+function useOpenHub(page: string, nav: (p: string) => void) {
+  const [last, setLast] = usePersisted<Record<string, string>>("cm.nav.last", {});
+  const hub = hubOf(page);
+  useEffect(() => {
+    if (last[hub.id] !== page) setLast({ ...last, [hub.id]: page });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
+  return useCallback(
+    (id: string) => {
+      const h = [...HUBS, ...FOOT].find((x) => x.id === id)!;
+      nav(hub.id === id || !h.pages.includes(last[id]) ? h.pages[0] : last[id]);
     },
-  ];
+    [hub.id, last, nav],
+  );
+}
+
+/** Which pages have something going on: a running task, or new downloads. */
+function useMarks() {
+  const task = useStore((s) => s.task?.name);
+  const fresh = useStore((s) => s.app?.watch.new ?? 0);
+  const running = task ? pageOfTask(task) : undefined;
+  return (pages: string[]) => ({ busy: !!running && pages.includes(running), fresh: pages.includes("watch") ? fresh : 0 });
+}
+
+function Marks({ busy, fresh }: { busy: boolean; fresh: number }) {
+  return (
+    <>
+      {fresh > 0 && <span className="nav-count" title={`${fresh} new download(s)`}>{fresh}</span>}
+      {busy && <span className="nav-dot" title="Running" />}
+    </>
+  );
 }
 
 function Logo() {
@@ -61,32 +103,61 @@ function Logo() {
   );
 }
 
-function Sidebar({ page, nav }: { page: string; nav: (p: string) => void }) {
+function Sidebar({ page, nav, openHub }: { page: string; nav: (p: string) => void; openHub: (id: string) => void }) {
   const connected = useStore((s) => s.connected);
-  const task = useStore((s) => s.task);
   const version = useStore((s) => s.app?.version);
-  const fresh = useStore((s) => s.app?.watch.new ?? 0);
   const [open, setOpen] = usePersisted<string[]>("cm.nav.open", []);
-  const running = (id: string) => {
-    if (!task) return false;
-    if (id === "history") return task.name === "undo" || task.name === "empty_trash";
-    if (id === "auto-cue") return task.name.startsWith("tracksense");
-    return toolById(id)?.task === task.name || !!PAGES.find((p) => p.id === id)?.tasks?.includes(task.name);
+  const marks = useMarks();
+  const at = hubOf(page);
+  const toggle = (id: string, on = !open.includes(id)) => setOpen(on ? [...open.filter((x) => x !== id), id] : open.filter((x) => x !== id));
+  // Arrow keys walk through the sidebar; right and left open and close a section.
+  const keys = (e: React.KeyboardEvent<HTMLElement>) => {
+    const all = [...e.currentTarget.querySelectorAll<HTMLElement>("[data-nav]")];
+    const now = all.indexOf(document.activeElement as HTMLElement);
+    const hub = (document.activeElement as HTMLElement)?.dataset.hub;
+    if (now < 0) return;
+    if (e.key === "ArrowDown") all[Math.min(all.length - 1, now + 1)].focus();
+    else if (e.key === "ArrowUp") all[Math.max(0, now - 1)].focus();
+    else if (e.key === "Home") all[0].focus();
+    else if (e.key === "End") all[all.length - 1].focus();
+    else if (e.key === "ArrowRight" && hub) toggle(hub, true);
+    else if (e.key === "ArrowLeft" && hub) toggle(hub, false);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
   };
-  const item = (id: string) => {
-    const def = id === "history" ? { title: "History & trash", icon: History } : id === "settings" ? { title: "Settings", icon: Settings } : id === "dashboard" ? { title: "Home", icon: House } : (toolById(id) ?? PAGES.find((p) => p.id === id)!);
-    const Icon = def.icon;
+  const item = (h: Hub, i: number) => {
+    const many = h.pages.length > 1;
+    const on = many && open.includes(h.id);
     return (
-      <button key={id} className={`nav-item ${page === id ? "active" : ""}`} aria-current={page === id ? "page" : undefined} onClick={() => nav(id)} data-testid={`nav-${id}`}>
-        <Icon size={17} />
-        <span className="ellipsis">{id === "auto-cue" ? "Auto-Cue" : def.title}</span>
-        {id === "watch" && fresh > 0 && <span className="nav-count">{fresh}</span>}
-        {running(id) && <span className="nav-dot" title="Running" />}
-      </button>
+      <div key={h.id}>
+        <div className={`nav-item ${at.id === h.id ? "active" : ""}`}>
+          <button className="nav-main" title={h.title} data-nav data-hub={many ? h.id : undefined} aria-current={at.id === h.id && !on ? "page" : undefined} aria-keyshortcuts={i >= 0 ? `Control+${i + 1}` : undefined} onClick={() => openHub(h.id)} data-testid={`nav-${h.id}`}>
+            <h.icon size={17} />
+            <span className="ellipsis">{h.title}</span>
+            {!on && <Marks {...marks(h.pages)} />}
+          </button>
+          {many && (
+            <button className="nav-more" tabIndex={-1} aria-label={`Pages in ${h.title}`} aria-expanded={on} onClick={() => toggle(h.id)} data-testid={`expand-${h.id}`}>
+              <ChevronDown size={14} className={on ? "" : "shut"} />
+            </button>
+          )}
+        </div>
+        {on && (
+          <div className="nav-sub">
+            {h.pages.map((id) => (
+              <button key={id} data-nav className={page === id ? "on" : ""} aria-current={page === id ? "page" : undefined} onClick={() => nav(id)} data-testid={`sub-${id}`}>
+                <span className="ellipsis">{tabName(id)}</span>
+                <Marks {...marks([id])} />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
     );
   };
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" onKeyDown={keys}>
       <div className="brand">
         <div className="brand-mark">
           <Logo />
@@ -96,32 +167,64 @@ function Sidebar({ page, nav }: { page: string; nav: (p: string) => void }) {
           <div className="brand-sub">DJ library manager</div>
         </div>
       </div>
-      <nav aria-label="Pages">
-        {["dashboard", ...MAIN].map(item)}
-        <div className="nav-line" />
-        {GROUPS.map((g) => {
-          const on = open.includes(g.title) || g.items.includes(page);
-          return (
-            <div key={g.title}>
-              <button className="nav-group" aria-expanded={on} onClick={() => setOpen(open.includes(g.title) ? open.filter((x) => x !== g.title) : [...open, g.title])} data-testid={`group-${g.title}`}>
-                {g.title}
-                {!on && g.items.some(running) && <span className="nav-dot" title="Running" />}
-                {!on && fresh > 0 && g.items.includes("watch") && <span className="nav-count">{fresh}</span>}
-                <ChevronDown size={14} className={on ? "" : "shut"} />
-              </button>
-              {on && g.items.map(item)}
-            </div>
-          );
-        })}
-      </nav>
-      <div className="nav-foot">{FOOT.map(item)}</div>
+      <nav aria-label="Sections">{HUBS.map(item)}</nav>
+      <div className="nav-foot">{FOOT.map((h) => item(h, -1))}</div>
       <div className="sidebar-foot">
         <span className={`status-dot ${connected ? "" : "off"}`} />
-        {connected ? "Engine ready" : "Engine offline"}
+        <span className="engine">{connected ? "Engine ready" : "Engine offline"}</span>
         <span className="spacer" />
-        <span>{version}</span>
+        <span className="engine">{version}</span>
       </div>
     </aside>
+  );
+}
+
+/** The pages of a section, side by side. */
+function Tabs({ page, nav }: { page: string; nav: (p: string) => void }) {
+  const hub = hubOf(page);
+  const marks = useMarks();
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    box.current?.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [page]);
+  if (hub.pages.length < 2) return null;
+  const keys = (e: React.KeyboardEvent) => {
+    const n = hub.pages.length;
+    const i = hub.pages.indexOf(page);
+    const to = e.key === "ArrowRight" ? (i + 1) % n : e.key === "ArrowLeft" ? (i + n - 1) % n : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
+    if (to < 0 || e.altKey || e.ctrlKey) return;
+    e.preventDefault();
+    e.stopPropagation(); // the player uses these keys too
+    nav(hub.pages[to]);
+    box.current?.querySelectorAll<HTMLElement>("[role=tab]")[to].focus();
+  };
+  return (
+    <div className="tabs" role="tablist" aria-label={hub.title} ref={box} onKeyDown={keys} data-testid="tabs">
+      {hub.pages.map((id) => {
+        const Icon = pageById(id)!.icon;
+        return (
+          <button key={id} role="tab" aria-selected={page === id} tabIndex={page === id ? 0 : -1} title={pageById(id)!.short} className={page === id ? "on" : ""} onClick={() => nav(id)} data-testid={`tab-${id}`}>
+            <Icon size={15} /> {tabName(id)}
+            <Marks {...marks([id])} />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function Related({ page }: { page: string }) {
+  const links = RELATED[page];
+  if (!links) return null;
+  return (
+    <nav className="related" aria-label="Related pages" data-testid="related">
+      <span>Related</span>
+      {links.map((id) => (
+        <a key={id} href={`#/${id}`} title={pageById(id)!.short}>
+          {pageById(id)!.title}
+        </a>
+      ))}
+    </nav>
   );
 }
 
@@ -137,11 +240,34 @@ function shortPath(p: string, max = 60) {
   return parts[0] + sep + "…" + sep + tail;
 }
 
-function TopBar({ nav }: { nav: (p: string) => void }) {
+function TopBar({ page, nav }: { page: string; nav: (p: string) => void }) {
   const app = useStore((s) => s.app);
+  const task = useStore((s) => s.task);
+  const walk = (window as unknown as { navigation?: { canGoBack: boolean; canGoForward: boolean } }).navigation;
+  const [can, setCan] = useState({ back: true, on: true });
+  useEffect(() => {
+    if (walk) setCan({ back: walk.canGoBack, on: walk.canGoForward });
+  }, [page, walk]);
+  const library = (e: React.MouseEvent<HTMLElement>) =>
+    openMenu(e.currentTarget, [
+      { label: "Browse tracks", icon: LibraryIcon, hint: "Ctrl L", go: () => nav("library") },
+      { label: "Open in Explorer", icon: FolderOpen, go: () => app && openPath(app.library_dir, true) },
+      { label: "Look for new and changed files", icon: RefreshCw, disabled: !!task, go: () => runTask("scan") },
+      { label: "Check library health", icon: HeartPulse, go: () => nav("health") },
+      "-",
+      { label: "Change library folder…", icon: Settings, go: () => nav("settings/library") },
+    ]);
   return (
     <header className="topbar">
-      <div className="lib-chip" title={app?.library_dir}>
+      <div className="walk">
+        <button className="btn ghost sm icon" aria-label="Back" title="Back (Alt ←)" disabled={!can.back} onClick={() => history.back()} data-testid="back">
+          <ArrowLeft size={16} />
+        </button>
+        <button className="btn ghost sm icon" aria-label="Forward" title="Forward (Alt →)" disabled={!can.on} onClick={() => history.forward()} data-testid="forward">
+          <ArrowRight size={16} />
+        </button>
+      </div>
+      <button className="lib-chip" title={app?.library_dir} aria-haspopup="menu" aria-label="Library" onClick={library} data-testid="library-menu">
         <FolderOpen size={15} color="var(--muted)" style={{ flex: "none" }} />
         <span className="path" data-testid="library-path">
           {app ? shortPath(app.library_dir) : "Loading…"}
@@ -149,15 +275,13 @@ function TopBar({ nav }: { nav: (p: string) => void }) {
         <span className="count" data-testid="library-count">
           {app ? `${app.track_count.toLocaleString()} tracks` : "…"}
         </span>
-      </div>
-      <button className="btn ghost sm" onClick={() => app && openPath(app.library_dir, true)} title="Open the library in Explorer">
-        Open
+        <ChevronDown size={14} color="var(--muted)" style={{ flex: "none" }} />
       </button>
-      <button className="btn ghost sm" onClick={() => nav("settings")}>
-        Change
-      </button>
-      <button className="btn ghost sm quick" onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }))} data-testid="quick-search">
+      <button className="btn ghost sm quick" onClick={() => say("cm:palette")} data-testid="quick-search">
         <Search size={14} /> Search <span className="kbd">Ctrl K</span>
+      </button>
+      <button className="btn ghost sm icon" aria-label="Keyboard shortcuts" title="Keyboard and mouse (F1)" onClick={() => say("cm:keys")} data-testid="help">
+        <CircleHelp size={16} />
       </button>
     </header>
   );
@@ -174,6 +298,7 @@ function Dock() {
   const progress = useStore((s) => s.progress);
   const logs = useStore((s) => s.logs);
   const [open, setOpen] = useState(false);
+  useSaid("cm:log", () => setOpen(!open));
   const ref = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
 
@@ -221,7 +346,7 @@ function Dock() {
             </div>
           </>
         )}
-        <button className="btn ghost sm" onClick={() => setOpen(!open)} data-testid="toggle-log">
+        <button className="btn ghost sm" title="Activity log (Ctrl J)" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="toggle-log">
           <Terminal size={14} /> Activity log {open ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
         </button>
         {open && (
@@ -456,6 +581,10 @@ const PAGE_VIEWS: Record<string, (nav: (p: string) => void) => React.ReactNode> 
 export default function App() {
   const [page, nav] = usePage();
   const tool = toolById(page);
+  const openHub = useOpenHub(page, nav);
+  const [slim, setSlim] = usePersisted("cm.nav.slim", false);
+  useSaid("cm:sidebar", () => setSlim(!slim));
+  useShortcuts(page, nav, openHub);
 
   // Warn before closing the window mid-operation.
   useEffect(() => {
@@ -467,10 +596,11 @@ export default function App() {
   }, []);
 
   return (
-    <div className="app">
-      <Sidebar page={page} nav={nav} />
+    <div className={`app ${slim ? "slim" : ""}`}>
+      <Sidebar page={page} nav={nav} openHub={openHub} />
       <div className="main">
-        <TopBar nav={nav} />
+        <TopBar page={page} nav={nav} />
+        <Tabs page={page} nav={nav} />
         <EngineDown />
         <UpdateBanner />
         <main className="content">
@@ -482,11 +612,12 @@ export default function App() {
             PAGE_VIEWS[page](nav)
           ) : page === "history" ? (
             <HistoryPage />
-          ) : page === "settings" ? (
-            <SettingsPage />
+          ) : page.startsWith("settings/") ? (
+            <SettingsPage tab={page.slice(9)} />
           ) : (
             <Dashboard nav={nav} />
           )}
+          <Related page={page} />
         </main>
         <Dock />
       </div>
@@ -495,6 +626,8 @@ export default function App() {
       <ConfirmDialog />
       <QuitDialog />
       <DropOverlay />
+      <ShortcutsDialog />
+      <MenuHost />
       <Toasts />
     </div>
   );

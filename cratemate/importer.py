@@ -162,7 +162,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
             print(f"    {name}:  no match")
 
     match = (ahead.get(filepath, artist, title, _log_source) if ahead
-             else lookup_tags(artist, title, log=_log_source, filepath=filepath))
+             else lookup_tags(artist, title, log=_log_source))
     sources = dict(match["from"]) if match else {}
     if match:
         got = match["from"]
@@ -189,7 +189,6 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
         if match.get("title"):
             title = match["title"]
             print(f"    Title → {title}  {C_DIM}({got['title']}){C_RESET}")
-        mix = mix or match.get("mix") or ""  # known when the sound was recognised
 
     if not art_data:
         print("    Cover art: none found")
@@ -461,7 +460,6 @@ def _apply_tags(filepath: Path, names: tuple[str, str, str], match: dict | None,
         print(f"    Error reading file: {e}")
         return "failed"
     match = match or {}
-    mix = mix or match.get("mix") or ""
     # Artist/title: only a source's confident correction (see lookup_tags).
     new_artist = match.get("artist") or artist
     new_base_title = match.get("title") or title_clean
@@ -1321,4 +1319,4 @@ def _link() -> None:
     every module is loaded."""
     global fpcalc_ready, read_serato_cues
     from .dj_export import read_serato_cues
-    from .sources import fpcalc_ready
+    from .loudness import fpcalc_ready

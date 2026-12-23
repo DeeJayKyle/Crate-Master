@@ -68,7 +68,7 @@ Everything below ships together as one release, **v3.0.0**. Work happens in stag
 ## Autopilot and accuracy (added later, see [AUTOPILOT_SPEC.md](AUTOPILOT_SPEC.md))
 
 - [x] Seven stages on whatever is dropped, one undo with checkpoints
-- [x] Deezer, MusicBrainz, Discogs and AcoustID, searching until tags are found
+- [x] Searching Google and YouTube until tags are found (Deezer, MusicBrainz, Discogs and AcoustID were tried and removed at the owner's request)
 - [x] Listening models for sections, beats and vocals, measured on hand-labelled songs
 - [x] Loudness, duplicates by sound, Rekordbox and Traktor export
 - [x] Drop overlay with live stages, track view with player, tidier sidebar and home page

@@ -288,7 +288,7 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
           </Empty>
         )}
         {!app?.library_exists && source === "library" && (
-          <button className="btn sm" onClick={() => nav("settings")}>
+          <button className="btn sm" onClick={() => nav("settings/library")}>
             Choose your library folder
           </button>
         )}

@@ -20,18 +20,18 @@ import {
   Tags,
   Play,
   RotateCcw,
-  Settings as SettingsIcon,
   ShieldCheck,
   Trash2,
   Undo2,
 } from "lucide-react";
 import { RunResults } from "./results";
-import { AppState, browse, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setGenres, setFingerprintAll, setGoogleMode, setKey, setLibrary, setTagSourcesDisabled, useStore } from "./store";
+import { AppState, browse, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setGenres, setGoogleMode, setKey, setLibrary, setTagSourcesDisabled, useStore } from "./store";
 import { Need, ToolDef } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
 import { SectionColorsCard } from "./autocue";
 import { DropHere } from "./autopilot";
+import { pageOfTask, pageById } from "./nav";
 import { ISSUE_TOOL, MusicFoldersCard } from "./library";
 import { useEngine } from "./tracks";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
@@ -155,7 +155,7 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
                 Import music
               </button>
             ) : (
-              <button className="btn sm" onClick={() => nav("settings")}>
+              <button className="btn sm" onClick={() => nav(blockers.includes("gemini") ? "settings/tags" : "settings/about")}>
                 Open settings
               </button>
             )
@@ -201,7 +201,7 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
                 onChange={(v) => setOpts({ ...opts, [o.key]: v })}
                 badge={
                   miss.length > 0 ? (
-                    <button className="badge amber" style={{ border: 0, cursor: "pointer" }} onClick={() => nav("settings")}>
+                    <button className="badge amber" style={{ border: 0, cursor: "pointer" }} onClick={() => nav(miss.includes("gemini") ? "settings/tags" : "settings/about")}>
                       Needs {miss.map((m) => (m === "gemini" ? "Gemini key" : NEED_TEXT[m])).join(", ")}
                     </button>
                   ) : undefined
@@ -311,10 +311,10 @@ export function Dashboard({ nav }: { nav: Nav }) {
   const missing = app ? TAG_SOURCES.filter((s) => !sourceReady(app, s)).map((s) => s.name).join(" & ") : "";
 
   const checklist: { ok: boolean; title: string; help: string; go: string; action: string }[] = [
-    { ok: !!app?.library_exists, title: "Library folder", help: app?.library_dir ?? "", go: "settings", action: "Choose" },
+    { ok: !!app?.library_exists, title: "Library folder", help: app?.library_dir ?? "", go: "settings/library", action: "Choose" },
     { ok: (app?.track_count ?? 0) > 0, title: "Import your first tracks", help: "Bring in a folder of downloads.", go: "import", action: "Import" },
-    { ok: !!keys?.GEMINI_API_KEY.set, title: "Gemini key", help: "Google Search (AI) tags, AI name fixing, batch rename and genre tagging.", go: "settings", action: "Add key" },
-    { ok: !!app?.ffmpeg, title: "FFmpeg", help: "FLAC conversion and fake-bitrate detection.", go: "settings", action: "Details" },
+    { ok: !!keys?.GEMINI_API_KEY.set, title: "Gemini key", help: "Google Search (AI) tags, AI name fixing, batch rename and genre tagging.", go: "settings/tags", action: "Add key" },
+    { ok: !!app?.ffmpeg, title: "FFmpeg", help: "FLAC conversion and fake-bitrate detection.", go: "settings/about", action: "Details" },
   ];
   const health = useEngine<{ total: number; issues: { id: string; title: string; count: number }[] }>("library_health", {}).data;
   const todo = (health?.issues ?? []).filter((i) => i.count > 0).slice(0, 6);
@@ -324,10 +324,10 @@ export function Dashboard({ nav }: { nav: Nav }) {
     <div className="page">
       <DropHere />
       <div className="grid grid-4" style={{ margin: "16px 0" }}>
-        <Stat label="Tracks in library" value={app ? app.track_count.toLocaleString() : "…"} tone="accent" testId="stat-tracks" icon={<Music2 size={14} />} />
-        <Stat label="In the trash" value={app ? formatBytes(app.trash.bytes) : "…"} foot={app ? `${app.trash.files} file(s) — restorable` : ""} icon={<Trash2 size={14} />} />
-        <Stat label="Undo steps" value={app ? app.history.length : "…"} foot={app?.history[0] ? `Last: ${app.history[0].operation}` : "Nothing to undo"} icon={<Undo2 size={14} />} />
-        <Stat label="Tag sources" value={`${sources}/${TAG_SOURCES.length}`} foot={missing ? `Add keys for ${missing} in Settings` : active.map((s) => s.short).join(" · ")} icon={<KeyRound size={14} />} />
+        <Stat label="Tracks in library" value={app ? app.track_count.toLocaleString() : "…"} tone="accent" go={() => nav("library")} testId="stat-tracks" icon={<Music2 size={14} />} />
+        <Stat label="In the trash" value={app ? formatBytes(app.trash.bytes) : "…"} foot={app ? `${app.trash.files} file(s) — restorable` : ""} go={() => nav("history")} icon={<Trash2 size={14} />} />
+        <Stat label="Undo steps" value={app ? app.history.length : "…"} foot={app?.history[0] ? `Last: ${app.history[0].operation}` : "Nothing to undo"} go={() => nav("history")} icon={<Undo2 size={14} />} />
+        <Stat label="Tag sources" value={`${sources}/${TAG_SOURCES.length}`} foot={missing ? `Add keys for ${missing} in Settings` : active.map((s) => s.short).join(" · ")} go={() => nav("settings/tags")} icon={<KeyRound size={14} />} />
       </div>
 
       <div className="cols">
@@ -383,7 +383,7 @@ export function Dashboard({ nav }: { nav: Nav }) {
                   </div>
                   <div style={{ flex: 1 }}>
                     <div style={{ fontWeight: 600 }}>
-                      {r.title}
+                      <a href={`#/${pageOfTask(r.name) ?? "dashboard"}`}>{r.title}</a>
                       {r.options.dry_run ? <span className="muted"> · preview</span> : null}
                     </div>
                     <div className="small muted">{r.status === "done" ? `Finished in ${formatSeconds(r.seconds ?? 0)}` : r.status}</div>
@@ -526,8 +526,6 @@ export function HistoryPage() {
 
 const KEYS: { name: KeyName; label: string; help: string; url: string }[] = [
   { name: "GEMINI_API_KEY", label: "Gemini API key", help: "Powers Google Search (AI) tags, AI name fixing, batch rename and genre tagging.", url: "https://aistudio.google.com/apikey" },
-  { name: "ACOUSTID_API_KEY", label: "AcoustID key", help: "Identifies songs by their sound, for files with no usable name. Free: register an application.", url: "https://acoustid.org/new-application" },
-  { name: "DISCOGS_TOKEN", label: "Discogs token", help: "Release years and styles for vinyl-era, club and white-label music. Free with a Discogs account.", url: "https://www.discogs.com/settings/developers" },
 ];
 
 function KeyRow({ k, state }: { k: (typeof KEYS)[number]; state?: { set: boolean; masked: string; builtin?: boolean } }) {
@@ -595,16 +593,19 @@ function KeyRow({ k, state }: { k: (typeof KEYS)[number]; state?: { set: boolean
   );
 }
 
-export function SettingsPage() {
+export function SettingsPage({ tab }: { tab: string }) {
   const app = useStore((s) => s.app);
+  const def = pageById(`settings/${tab}`)!;
   const [lib, setLib] = useState(app?.library_dir ?? "");
   useEffect(() => {
     if (app) setLib(app.library_dir);
   }, [app?.library_dir]);
   return (
     <div className="page">
-      <PageHead icon={<SettingsIcon size={22} />} title="Settings" sub="Where your library lives, which online services CrateMate can use, and the tools it relies on." />
+      <PageHead icon={<def.icon size={22} />} title={def.title} sub={def.short} />
 
+      {tab === "library" && (
+        <>
       <div className="card">
         <div className="card-title">Library folder</div>
         <div className="card-sub">Imported music is organized here. Point this at your existing DJ library to use the library tools on it.</div>
@@ -622,7 +623,10 @@ export function SettingsPage() {
       </div>
 
       <MusicFoldersCard />
-
+        </>
+      )}
+      {tab === "tags" && (
+        <>
       <div className="card">
         <div className="card-title">
           <KeyRound size={16} /> Online services
@@ -635,9 +639,33 @@ export function SettingsPage() {
 
       <TagSourcesCard />
       <GenresCard />
-      <SectionColorsCard />
-
-      <div className="grid grid-2" style={{ marginTop: 16 }}>
+        </>
+      )}
+      {tab === "cues" && <SectionColorsCard />}
+      {tab === "look" && (
+        <div className="card">
+          <div className="card-title">Appearance</div>
+          <div className="card-sub">“System” follows your Windows light/dark setting.</div>
+          <ThemePicker />
+        </div>
+      )}
+      {tab === "about" && (
+        <div className="grid grid-2">
+        <div className="card" style={{ marginTop: 0 }}>
+          <div className="card-title">CrateMate</div>
+          <div className="small muted" style={{ marginBottom: 12 }}>
+            CrateMate {app?.version ?? ""} · desktop edition
+          </div>
+          {updatesSupported && <UpdatesPanel />}
+          <div className="row wrap">
+            <button className="btn" onClick={() => app && openPath(app.config_dir, true)}>
+              <FolderOpen size={15} /> Open settings folder
+            </button>
+            <button className="btn ghost" onClick={() => openUrl("https://github.com/DeeJayKyle/Crate-Master")}>
+              Project page <ArrowRight size={14} />
+            </button>
+          </div>
+        </div>
         <div className="card" style={{ marginTop: 0 }}>
           <div className="card-title">Audio tools</div>
           <div className="checklist-item">
@@ -655,27 +683,8 @@ export function SettingsPage() {
             </div>
           </div>
         </div>
-        <div className="card" style={{ marginTop: 0 }}>
-          <div className="card-title">Appearance</div>
-          <div className="card-sub">“System” follows your Windows light/dark setting.</div>
-          <ThemePicker />
-          <div className="card-title" style={{ marginTop: 22 }}>
-            About
-          </div>
-          <div className="small muted" style={{ marginBottom: 12 }}>
-            CrateMate {app?.version ?? ""} · desktop edition
-          </div>
-          {updatesSupported && <UpdatesPanel />}
-          <div className="row wrap">
-            <button className="btn" onClick={() => app && openPath(app.config_dir, true)}>
-              <FolderOpen size={15} /> Open settings folder
-            </button>
-            <button className="btn ghost" onClick={() => openUrl("https://github.com/DeeJayKyle/Crate-Master")}>
-              Project page <ArrowRight size={14} />
-            </button>
-          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -684,14 +693,9 @@ export const TAG_SOURCES: { name: string; short: string; help: string; needs?: K
   { name: "Google Search", short: "Google", help: "Google Search (AI): Gemini searches Google for each track, like AI Mode. Genre, year, artist and title for almost anything — searched a few tracks ahead, several at once.", needs: ["GEMINI_API_KEY"] },
   { name: "YouTube Music", short: "YT Music", help: "No key needed. Official artist and title, the album's release year and cover art." },
   { name: "YouTube", short: "YouTube", help: "No key needed. Genre from the words in video tags; names and year from official videos only." },
-  { name: "Deezer", short: "Deezer", help: "No key needed. Release year, album genre and large cover art." },
-  { name: "MusicBrainz", short: "MusicBrainz", help: "No key needed. The most reliable original release years; one question a second." },
-  { name: "Discogs", short: "Discogs", help: "Years and styles for club music, vinyl and white labels.", needs: ["DISCOGS_TOKEN"] },
-  { name: "AcoustID", short: "AcoustID", help: "Listens to a file that has no usable name, or that nothing else could tag, and recognises the song.", needs: ["ACOUSTID_API_KEY"] },
 ];
 
 function sourceReady(app: AppState, s: (typeof TAG_SOURCES)[number]) {
-  if (s.name === "AcoustID" && !app.fingerprint?.fpcalc) return false;
   return !s.needs || s.needs.every((k) => app.keys[k]?.set);
 }
 
@@ -720,12 +724,9 @@ function TagSourcesCard() {
               on={on}
               disabled={!ready}
               onChange={(v) => toggle(s.name, v)}
-              badge={!ready ? <span className="badge amber">{s.name === "AcoustID" && !app.fingerprint?.fpcalc ? "fpcalc missing" : "Needs a key"}</span> : on ? <span className="badge green">On</span> : <span className="badge">Off</span>}
+              badge={!ready ? <span className="badge amber">Needs a key</span> : on ? <span className="badge green">On</span> : <span className="badge">Off</span>}
             />
             {s.name === "Google Search" && on && <GoogleModePicker mode={app.tag_sources.google_mode ?? "race"} />}
-            {s.name === "AcoustID" && on && (
-              <Option title="Listen to every file" help="Also checks files that already have a good name. Slower, but catches wrong ones." on={!!app.tag_sources.fingerprint_all} onChange={setFingerprintAll} />
-            )}
           </div>
         );
       })}
