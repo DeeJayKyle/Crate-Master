@@ -249,26 +249,41 @@ export function WatchPage() {
   const app = useStore((s) => s.app);
   const task = useStore((s) => s.task);
   const w = app?.watch;
-  const [typed, setFolder] = useState<string | null>(null); // null: what is saved
-  const folder = typed ?? w?.folder ?? "";
+  const [folder, setFolder] = useState("");
+  const folders = w?.folders ?? [];
   const save = async (p: Record<string, unknown>) => {
-    if (await ask("set_watch", p)) refresh();
+    if (!(await ask("set_watch", p))) return;
+    setFolder("");
+    refresh();
   };
   return (
     <div className="page">
-      <PageHead icon={<Eye size={22} />} title="Watch folder" sub="CrateMate keeps an eye on your downloads while it's open. New songs are offered for import, or imported and tagged by themselves with Autopilot." />
+      <PageHead icon={<Eye size={22} />} title="Watch folders" sub="CrateMate keeps an eye on your download folders while it's open. New songs are offered for import, or imported and tagged by themselves with Autopilot." />
       <div className="cols">
         <div className="card">
-          <label className="field-label">Folder to watch</label>
+          <label className="field-label">Folders to watch</label>
+          <div data-testid="watch-folders">
+            {folders.map((f) => (
+              <div className="checklist-item" key={f}>
+                <Eye size={14} color="var(--muted)" />
+                <span className="mono ellipsis" style={{ flex: 1 }} title={f}>
+                  {f}
+                </span>
+                <button className="btn ghost sm" onClick={() => save({ folders: folders.filter((x) => x !== f), ...(folders.length === 1 ? { on: false } : {}) })}>
+                  Remove
+                </button>
+              </div>
+            ))}
+          </div>
           <PathField value={folder} onChange={setFolder} placeholder="C:\Users\you\Downloads" dialogTitle="Folder to watch" testId="watch-folder" />
           <div className="field-help">Songs already in there are not imported; only what arrives from now on.</div>
-          {folder.trim() !== (w?.folder ?? "") && (
-            <button className="btn primary" style={{ marginTop: 10 }} onClick={() => save({ folder: folder.trim(), on: true })} data-testid="watch-save">
-              Watch this folder
+          {folder.trim() && (
+            <button className="btn primary" style={{ marginTop: 10 }} onClick={() => save({ folders: [...folders, folder.trim()], on: true })} data-testid="watch-save">
+              {folders.length ? "Watch this one too" : "Watch this folder"}
             </button>
           )}
           <div style={{ marginTop: 14 }}>
-            <Option title="Watch for new songs" help="Checked every 20 seconds while CrateMate is open. Unfinished downloads are left alone." on={!!w?.on} disabled={!w?.folder} onChange={(on) => save({ on })} />
+            <Option title="Watch for new songs" help="Checked every 20 seconds while CrateMate is open. Unfinished downloads, and files still being copied, are left alone." on={!!w?.on} disabled={!folders.length} onChange={(on) => save({ on })} />
             <Option title="Autopilot" help="Import new songs right away: clean names, tags and cover, then your playlist and smart crates are filled. Your downloads stay where they are." on={!!w?.autopilot} disabled={!w?.on} onChange={(autopilot) => save({ autopilot })} />
             <Option title="Fix messy filenames with AI" help={app?.keys.GEMINI_API_KEY.set ? "Gemini works out artist, title and mix." : "Needs a Gemini API key in Settings."} on={!!w?.gemini} disabled={!app?.keys.GEMINI_API_KEY.set} onChange={(gemini) => save({ gemini })} />
             <Option title="Convert FLAC to 320 kbps MP3" help={app?.ffmpeg ? "The original FLAC is kept in the watch folder." : "Needs FFmpeg."} on={!!w?.mp3} disabled={!app?.ffmpeg} onChange={(mp3) => save({ mp3 })} />

@@ -140,20 +140,79 @@ test("tag sources can be switched off and back on", async ({ page }) => {
   await expect(page.getByTestId("tag-sources").getByRole("switch", { name: "YouTube", exact: true })).toHaveAttribute("aria-checked", "true");
 });
 
-test("genres can be added, removed and reset", async ({ page }) => {
-  await open(page, "settings/tags");
+test("countries and genres: search, add, other names, grouping, reset", async ({ page }) => {
+  await open(page, "settings/genres");
   const card = page.getByTestId("genres");
-  await expect(card).toContainText("Afrobeats");
-  await card.getByLabel("Add genres").fill("Afro Tech, Kwaito");
-  await card.getByRole("button", { name: "Add" }).click();
-  await expect(card).toContainText("Kwaito");
-  await card.getByRole("button", { name: "Remove Afrobeats" }).click();
-  await expect(card.getByRole("button", { name: "Remove Afrobeats" })).toHaveCount(0);
+  const country = (name: string) => card.getByTestId("country").filter({ hasText: name });
+  await expect(country("Uganda")).toContainText("Kidandali");
+  await page.getByTestId("genre-search").fill("kidandali");
+  await expect(card.getByTestId("country")).toHaveCount(1);
+  await country("Uganda").getByTestId("subgenre-add").fill("Lugaflow");
+  await country("Uganda").getByTestId("subgenre-add").press("Enter");
+  await expect(country("Uganda")).toContainText("Lugaflow");
+  await card.getByRole("button", { name: "Remove Kidandali" }).click();
+  await expect(card.getByTestId("country")).toHaveCount(0);
+  await page.getByTestId("genre-search").fill("");
+  await page.getByTestId("country-add").fill("Zambia");
+  await page.getByTestId("country-add").press("Enter");
+  await expect(country("Zambia")).toBeVisible();
+  await page.getByTestId("alias-from").fill("Band music");
+  await page.getByTestId("alias-to").fill("Kadongo Kamu");
+  await page.getByTestId("alias-to").press("Enter");
+  await expect(page.getByTestId("aliases")).toContainText("Kadongo Kamu");
+  await page.getByTestId("exception-add").fill("Techno");
+  await page.getByTestId("exception-add").press("Enter");
+  await expect(page.getByTestId("exceptions")).toContainText("Techno");
+  await page.getByTestId("grouping-both").click();
+  await page.getByRole("switch", { name: "Any country in the world" }).click();
   await page.reload();
-  await expect(page.getByTestId("genres")).toContainText("Afro Tech");
-  await page.getByTestId("genres").getByRole("button", { name: "Reset" }).click();
-  await expect(page.getByTestId("genres")).toContainText("Afrobeats");
-  await expect(page.getByTestId("genres")).not.toContainText("Kwaito");
+  await expect(page.getByTestId("grouping-both")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("switch", { name: "Any country in the world" })).toHaveAttribute("aria-checked", "false");
+  await expect(country("Uganda")).toContainText("Lugaflow");
+  await card.getByRole("button", { name: "Reset" }).click();
+  await expect(country("Uganda")).toContainText("Kidandali");
+  await expect(country("Uganda")).not.toContainText("Lugaflow");
+  await page.getByTestId("grouping-country_genre").click();
+  await page.getByRole("switch", { name: "Any country in the world" }).click();
+  await expect(page.getByRole("switch", { name: "Any country in the world" })).toHaveAttribute("aria-checked", "true");
+});
+
+test("tempo range is checked and kept", async ({ page }) => {
+  await open(page, "settings/cues");
+  await page.getByLabel("Lowest BPM").fill("90");
+  await page.getByLabel("Highest BPM").fill("120");
+  await page.getByTestId("tempo-save").click();
+  await expect(page.getByTestId("toast").filter({ hasText: "at least twice" })).toBeVisible();
+  await page.getByLabel("Highest BPM").fill("180");
+  await page.getByTestId("tempo-save").click();
+  await expect(page.getByTestId("tempo-save")).toBeDisabled();
+  await page.reload();
+  await expect(page.getByLabel("Lowest BPM")).toHaveValue("90");
+});
+
+test("full screen, and windows of any size", async ({ page }) => {
+  await open(page, "crates");
+  await page.keyboard.press("F11");
+  await expect(page.getByRole("button", { name: "Minimise" })).toBeVisible();
+  await page.keyboard.press("F11");
+  await expect(page.getByRole("button", { name: "Minimise" })).toHaveCount(0);
+  await page.getByTestId("fullscreen").click();
+  await expect(page.getByTestId("fullscreen")).toHaveAttribute("aria-label", "Leave full screen");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("fullscreen")).toHaveAttribute("aria-label", "Full screen");
+  // From the smallest window to a 4K screen nothing is cut off sideways.
+  for (const [width, height] of [[720, 480], [911, 560], [1093, 615], [1366, 728], [1920, 1040], [3840, 2080]]) {
+    await page.setViewportSize({ width, height });
+    for (const id of ["dashboard", "library", "health", "crates", "backups", "watch", "import", "settings/genres", "settings/tags", "autopilot"]) {
+      await page.goto(`/#/${id}`);
+      await expect(page.locator(".content .page").first()).toBeVisible();
+      const over = await page.evaluate(() => {
+        const c = document.querySelector(".content")!;
+        return [document.documentElement.scrollWidth - innerWidth, c.scrollWidth - c.clientWidth, document.querySelector(".dock")!.getBoundingClientRect().bottom - innerHeight];
+      });
+      expect(over.every((x) => x <= 1), `${id} at ${width}×${height}: ${over}`).toBe(true);
+    }
+  }
 });
 
 test("Google can be limited to tracks YouTube can't finish", async ({ page }) => {

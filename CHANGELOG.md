@@ -16,6 +16,7 @@
 ### A tidier app
 - **Eight clear sections.** Related pages are tabs of one section, Settings has tabs too, and a home page shows what needs attention.
 - **Keyboard and mouse:** right-click tracks and crates for everything you can do with them, go back and forward with the mouse or Alt+arrows, and press F1 for all shortcuts.
+- **Fits any window**, remembers its size, and goes full screen without the taskbar (F11).
 - **Track view:** play a song with its waveform, sections, vocals and cues, and correct them on the spot.
 - The library list stays quick with tens of thousands of songs.
 - **Rekordbox and Traktor:** export cues, beatgrids and playlists.
@@ -37,22 +38,33 @@
 ### Your library
 - **Browse library:** search, filter and sort every track, and edit tags one by one or many at once. Shows Serato's BPM, key, track colour and cue points.
 - **Star ratings and your own labels**, kept in CrateMate.
-- **Library health:** what is missing or broken, with the tool that fixes it.
+- **Library health:** what is missing or broken, with the tool that fixes it, and **Fix all now**.
+- **Compatible next tracks** for the song you're looking at.
 - **Several music folders**, including drives that aren't always connected, and **music videos**.
 - **Quick search** with Ctrl+K or /.
 
-### Crates
-- **Serato crates** page: create, rename, move, merge, sort, clean and delete crates. **Harmonic mix order** puts tracks next to ones that mix in key at a similar tempo.
-- **Smart crates** from rules, and **crate templates** such as Genre › Decade › Energy.
+### Crate Studio
+- **Every crate on every drive in one tree**, with missing songs marked. Drag crates into each other and drag songs into the order you want.
+- **Scan & fix missing songs** finds lost songs on all your drives and copies them back, or points Serato to where they are now.
+- **Serato's library file is updated too**, so crate songs are listed and wrong "missing" marks go away.
+- **Folder → crates**, **Crate → folder**, and crates rearranged by a sentence such as "Organize my Friday crate by genre and then by energy". You see the new tree first.
+- **Organize library:** crates by country and genre, decade and year, energy, BPM zone and mood, which keep themselves up to date.
+- **Smart crates** fill themselves from rules you click together or type in your own words.
+- **Harmonic mix order** puts tracks next to ones that mix in key at a similar tempo.
+- **Gig Snapshot:** all crates, Serato's library and CrateMate's database in one ZIP.
+
+### Genres from all over the world
+- **Genres say their country:** Ugandan Dancehall, Naija Afrobeats, UK Drill. The artist's country is found while tagging.
+- **Settings → Genres & countries:** 35 countries with their genres to start with, and any country can be added. Your genre list from older versions is replaced by this page.
 
 ### New music
 - **Compare a song list:** paste a chart or open a CSV to see which songs you have, with store links for the rest.
 - **Playlist links:** a Spotify or YouTube playlist, or a YouTube DJ mix with a tracklist, becomes a Serato crate of the songs you own. Spotify needs a free setup step and a Premium account. No music is downloaded.
-- **Watch folder** offers new downloads for import. With **Autopilot** they are imported, tagged and put in your playlist and smart crates by themselves.
+- **Watch folders:** CrateMate can watch several, and offers new downloads for import. With **Autopilot** they are imported, tagged and put in your playlist and smart crates by themselves.
 - **Review first:** the Fix tags preview has a tick box for every single change.
 
 ### AI
-- **Mood:** Gemini listens to 25 seconds of a track and names its mood.
+- **Mood:** every track gets one of five DJ moods from how it sounds. Gemini can listen too, if you like.
 - **Sound-alikes:** tracks that sound like the one you pick, or that fit a crate. Worked out on your PC.
 - **Assistant:** ask about your music. It suggests crates, searches and tools; nothing changes until you press a button.
 

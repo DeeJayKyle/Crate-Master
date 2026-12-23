@@ -16,9 +16,13 @@
         "title": "CrateMate",
         "width": 1280,
         "height": 820,
-        "minWidth": 980,
-        "minHeight": 640,
+        "minWidth": 720,
+        "minHeight": 480,
         "center": true,
+        "resizable": true,
+        "minimizable": true,
+        "maximizable": true,
+        "visible": false,
         "backgroundColor": "#0d0e11",
         "dragDropEnabled": true
       }

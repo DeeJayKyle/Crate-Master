@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowRight, AudioLines, Bot, Disc3, Library, ListFilter, Loader2, Play, Send, Smile, Sparkles } from "lucide-react";
 import { NeedScan } from "./library";
 import { Nav, PageHead } from "./pages";
-import { browse, runTask, toast, useStore } from "./store";
+import { browse, runTask, useStore } from "./store";
 import { ask, Field, Filters, Track, TrackTable, useEngine } from "./tracks";
 import { Bars, Callout, Empty, Option } from "./ui";
 
@@ -97,7 +97,7 @@ export function SimilarPage() {
                 </div>
                 <span className="spacer" />
                 {sel.size > 0 && crate && (
-                  <button className="btn primary sm" disabled={!!task} onClick={() => runTask("crate", { action: "add", crate, paths: [...sel] })}>
+                  <button className="btn primary sm" disabled={!!task} onClick={() => runTask("crate_update_tracks", { action: "add", crate, paths: [...sel] })}>
                     Add {sel.size} to this crate
                   </button>
                 )}
@@ -145,14 +145,14 @@ export function MoodPage({ nav }: { nav: Nav }) {
   const blocked = !!task || !app?.keys.GEMINI_API_KEY.set || !app?.ffmpeg || left < 1;
   return (
     <div className="page">
-      <PageHead icon={<Smile size={22} />} title="Mood" sub="Gemini listens to 25 seconds from the main part of each track and names its mood. Use it to filter, for smart crates and for crate templates." />
+      <PageHead icon={<Smile size={22} />} title="Mood" sub="Auto-Cue gives every track one of five DJ moods from its energy, key, drums and vocals. Gemini can listen to the rest, or to all of them for a second opinion." />
       <NeedKey nav={nav} />
       <NeedScan facets={facets.data} />
       {facets.data?.scanned && (
         <div className="cols">
           <div className="card">
             <p style={{ marginTop: 0 }}>
-              {known} of {total} tracks have a mood.
+              {known} of {total} tracks have a mood. They fill the Mood crates and can be used in filters and smart crates.
             </p>
             <Option title="Listen again to tracks that have one" help="Replaces their mood." on={again} onChange={setAgain} />
             <div className="row wrap" style={{ marginTop: 14 }}>
@@ -239,8 +239,11 @@ export function AssistantPage({ nav }: { nav: Nav }) {
     else if (a.type === "show") {
       browse({ filters: a.filters });
       nav("library");
-    } else if (a.type === "crate") runTask("crate", { action: "create", name: a.name, paths: a.paths });
-    else if (await ask("save_smart_crate", { crate: a.crate })) toast({ tone: "success", title: `Saved “${a.crate.name}”`, body: "Update it in Serato from Smart crates." });
+    } else if (a.type === "crate") runTask("crate_create", { name: a.name, paths: a.paths });
+    else {
+      browse({ smart: a.crate });
+      nav("crates");
+    }
   };
   const ICON = { show: Library, crate: Disc3, smart: ListFilter, open: ArrowRight };
   const ready = app?.keys.GEMINI_API_KEY.set && facets.data?.scanned;

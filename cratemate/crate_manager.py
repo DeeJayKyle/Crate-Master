@@ -758,7 +758,9 @@ def crates_to_folders(crate: str, out: str | Path, subcrates: bool = True, numbe
                     continue
                 raise ValueError(f"Another file with this name is there already: {dest}")
             jobs.append((src, dest))
-    place = next(p for p in (out, *out.parents) if p.exists())
+    place = next((p for p in (out, *out.parents) if p.exists()), None)
+    if not place:
+        raise ValueError(f"This drive isn't connected: {out.anchor or out}")
     big = [s for s, _ in jobs if s.stat().st_size > FAT32_MOST] if is_fat32(place) else []
     if big:
         jobs = [j for j in jobs if j[0] not in big]

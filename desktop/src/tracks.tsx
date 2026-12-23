@@ -1,7 +1,8 @@
-import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDown, ArrowUp, Star } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Columns3, Star } from "lucide-react";
 import { engine } from "./engine";
+import { openMenu } from "./menu";
 import { toast, useStore } from "./store";
 
 export interface Track {
@@ -11,6 +12,8 @@ export interface Track {
   title: string;
   album: string;
   genre: string;
+  country?: string;
+  decade?: string;
   year: number | null;
   bpm: number | null;
   key: string;
@@ -279,34 +282,100 @@ export function useTrackPages(params: { filters: Filters; sort: string; desc: bo
   return { total, error, row, show, reload, loaded, key };
 }
 
-const GRID: [string, string, string][] = [
-  ["title", "Title", "minmax(200px, 3fr)"],
+/** Every column a track list can show: name, title, width. */
+export const COLUMNS: [string, string, string][] = [
   ["artist", "Artist", "minmax(120px, 1.6fr)"],
-  ["genre", "Genre", "minmax(80px, 1fr)"],
-  ["year", "Year", "56px"],
-  ["bpm", "BPM", "58px"],
-  ["camelot", "Key", "50px"],
-  ["energy", "Energy", "66px"],
+  ["bpm", "BPM", "54px"],
+  ["camelot", "Key", "44px"],
+  ["energy", "Energy", "62px"],
+  ["genre", "Genre", "minmax(120px, 1.1fr)"],
+  ["country", "Country", "minmax(96px, .7fr)"],
+  ["decade", "Decade", "64px"],
+  ["year", "Year", "52px"],
+  ["mood", "Mood", "minmax(110px, .9fr)"],
   ["rating", "Rating", "92px"],
 ];
+const TITLE = "minmax(200px, 3fr)";
 const ROW = 46;
 
-/** The whole library in one smoothly scrolling list: only rows on screen exist. */
+/** The columns on screen, the same in every list and remembered. */
+let shownCols: string[] = (() => {
+  try {
+    const c = JSON.parse(localStorage.getItem("cm.columns") ?? "null");
+    if (Array.isArray(c)) return c;
+  } catch {
+    /* as new */
+  }
+  return ["artist", "bpm", "camelot", "energy", "genre", "country", "year", "rating"];
+})();
+const colSubs = new Set<() => void>();
+export function useColumns(): [string[], (key: string) => void] {
+  const cols = useSyncExternalStore(
+    (f) => (colSubs.add(f), () => colSubs.delete(f)),
+    () => shownCols,
+  );
+  return [
+    cols,
+    (key) => {
+      shownCols = cols.includes(key) ? cols.filter((c) => c !== key) : COLUMNS.map((c) => c[0]).filter((c) => c === key || cols.includes(c));
+      localStorage.setItem("cm.columns", JSON.stringify(shownCols));
+      colSubs.forEach((f) => f());
+    },
+  ];
+}
+export function ColumnsButton() {
+  const [cols, toggle] = useColumns();
+  const menu = (at: HTMLElement) => openMenu(at, COLUMNS.map(([key, label]) => ({ label, icon: cols.includes(key) ? Check : undefined, go: () => toggle(key) })), "Columns");
+  return (
+    <button className="btn ghost sm" aria-haspopup="menu" onClick={(e) => menu(e.currentTarget)} data-testid="columns">
+      <Columns3 size={13} /> Columns
+    </button>
+  );
+}
+
+/** Where a list gets its rows from. */
+export interface TrackSource {
+  total: number | null;
+  row: (i: number) => Track | undefined;
+  show: (from: number, to: number) => void;
+  /** Another key: another list, so it starts at the top. */
+  key: string;
+}
+
+function Cell({ col, t, onRate }: { col: string; t: Track; onRate?: (t: Track, n: number) => void }) {
+  if (col === "energy")
+    return t.energy ? (
+      <span className="badge energy" style={{ "--e": t.energy } as React.CSSProperties}>
+        E{t.energy}
+      </span>
+    ) : null;
+  if (col === "rating") return onRate ? <Stars value={t.rating} label={`Rating of ${t.title}`} onChange={(n) => onRate(t, n)} /> : <>{"★".repeat(t.rating || 0)}</>;
+  if (col === "bpm") return <>{t.bpm ? Math.round(t.bpm * 10) / 10 : ""}</>;
+  return <>{(t as unknown as Record<string, ReactNode>)[col] ?? ""}</>;
+}
+
+/** Thousands of tracks in one smoothly scrolling list: only rows on screen exist. */
 export function TrackList(props: {
-  list: ReturnType<typeof useTrackPages>;
+  list: TrackSource;
   selected: Set<string>;
   onSelect: (s: Set<string>) => void;
   selectAll: () => void;
   current?: string;
-  sort: string;
-  desc: boolean;
-  onSort: (col: string) => void;
-  onRate: (t: Track, n: number) => void;
+  sort?: string;
+  desc?: boolean;
+  onSort?: (col: string) => void;
+  onRate?: (t: Track, n: number) => void;
   onOpen: (t: Track) => void;
-  onEdit: (t: Track) => void;
+  onEdit?: (t: Track) => void;
   onMenu: (at: { clientX: number; clientY: number } | HTMLElement, t: Track) => void;
+  onRemove?: (t: Track) => void;
+  /** Alt+Up and Alt+Down: move the track one place. */
+  onMove?: (t: Track, by: 1 | -1) => void;
+  onDrag?: (e: React.PointerEvent, t: Track) => void;
+  numbered?: boolean;
 }) {
   const { list, selected, onSelect } = props;
+  const [cols] = useColumns();
   const total = list.total ?? 0;
   const box = useRef<HTMLDivElement>(null);
   const last = useRef(-1);
@@ -318,6 +387,9 @@ export function TrackList(props: {
   useEffect(() => {
     box.current?.scrollTo({ top: 0 });
   }, [key]);
+  const shown = COLUMNS.filter((c) => cols.includes(c[0]));
+  const widths = ["22px", ...(props.numbered ? ["34px"] : []), TITLE, ...shown.map((c) => c[2])];
+  const grid = { gridTemplateColumns: widths.join(" "), minWidth: 24 + widths.reduce((a, w) => a + 10 + Number(w.match(/(\d+)px/)?.[1] ?? 0), 0) };
 
   const pick = (i: number, shift: boolean) => {
     const t = list.row(i);
@@ -343,6 +415,7 @@ export function TrackList(props: {
     const t = list.row(now);
     const to = { ArrowDown: now + 1, ArrowUp: now - 1, PageDown: now + page, PageUp: now - page, Home: 0, End: total - 1 }[e.key];
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") props.selectAll();
+    else if (e.altKey && t && props.onMove && (e.key === "ArrowUp" || e.key === "ArrowDown")) props.onMove(t, e.key === "ArrowUp" ? -1 : 1);
     else if (e.ctrlKey || e.metaKey || e.altKey) return;
     else if (to !== undefined) {
       const i = Math.max(0, Math.min(total - 1, to));
@@ -353,7 +426,8 @@ export function TrackList(props: {
         props.onOpen(next);
       } else show(i, i); // not read yet: the same key opens it next time
     } else if (!t) return;
-    else if (e.key === "Enter" || e.key === "F2") props.onEdit(t);
+    else if ((e.key === "Enter" || e.key === "F2") && props.onEdit) props.onEdit(t);
+    else if (e.key === "Delete" && props.onRemove) props.onRemove(t);
     else if (e.key.toLowerCase() === "x") pick(now, e.shiftKey);
     else return;
     e.preventDefault();
@@ -361,45 +435,52 @@ export function TrackList(props: {
   };
   const all = total > 0 && selected.size >= total;
   return (
-    <div className="vt" ref={box} role="table" aria-rowcount={total} aria-label="Tracks" tabIndex={0} onKeyDown={go} data-testid="track-list" onContextMenu={(e) => {
+    <div className="vt" ref={box} role="table" aria-rowcount={total} aria-label="Tracks" tabIndex={0} onKeyDown={go} data-scroll data-testid="track-list" onContextMenu={(e) => {
         // The menu key: no mouse says which track, so it's the open one.
         const t = e.target === box.current ? list.row(at.current) : undefined;
         if (!t) return;
         e.preventDefault();
         props.onMenu(box.current!.querySelector<HTMLElement>(".vt-row.current .vt-title") ?? box.current!, t);
       }}>
-      <div className="vt-row vt-head" role="row">
+      <div className="vt-row vt-head" role="row" style={grid}>
         <span role="columnheader">
           <input type="checkbox" aria-label="Select all" checked={all} onChange={() => (all ? onSelect(new Set()) : props.selectAll())} />
         </span>
-        {GRID.map(([k, label]) => (
+        {props.numbered && <span role="columnheader">#</span>}
+        {[["title", "Title"], ...shown].map(([k, label]) => (
           <span key={k} role="columnheader" aria-sort={props.sort === k ? (props.desc ? "descending" : "ascending") : undefined}>
-            <button className="th-sort" onClick={() => props.onSort(k)}>
-              {label} {props.sort === k && (props.desc ? <ArrowDown size={11} /> : <ArrowUp size={11} />)}
-            </button>
+            {props.onSort ? (
+              <button className="th-sort" onClick={() => props.onSort!(k)}>
+                {label} {props.sort === k && (props.desc ? <ArrowDown size={11} /> : <ArrowUp size={11} />)}
+              </button>
+            ) : (
+              label
+            )}
           </span>
         ))}
       </div>
-      <div role="rowgroup" style={{ height: v.getTotalSize(), position: "relative" }} data-testid="tracks">
+      <div role="rowgroup" style={{ height: v.getTotalSize(), minWidth: grid.minWidth, position: "relative" }} data-testid="tracks">
         {items.map((it) => {
           const t = list.row(it.index);
-          const place = { transform: `translateY(${it.start}px)`, height: ROW };
-          if (!t) return <div key={it.key} className="vt-row vt-wait" role="row" style={place} />;
+          const place = { ...grid, transform: `translateY(${it.start}px)`, height: ROW };
+          if (!t) return <div key={it.key} className="vt-row vt-line vt-wait" role="row" style={place} />;
           return (
             <div
               key={it.key}
-              className={`vt-row ${selected.has(t.path) ? "picked" : ""} ${props.current === t.path ? "current" : ""}`}
+              className={`vt-row vt-line ${selected.has(t.path) ? "picked" : ""} ${props.current === t.path ? "current" : ""}`}
               role="row"
               aria-rowindex={it.index + 1}
+              data-index={it.index}
               style={place}
               onClick={(e) => (e.ctrlKey || e.metaKey || e.shiftKey ? pick(it.index, e.shiftKey) : props.onOpen(t))}
               onMouseDown={(e) => e.shiftKey && e.preventDefault()}
+              onPointerDown={(e) => props.onDrag && !(e.target as HTMLElement).closest("input, button") && props.onDrag(e, t)}
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
                 props.onMenu(e, t);
               }}
-              onDoubleClick={() => props.onEdit(t)}
+              onDoubleClick={() => props.onEdit?.(t)}
               data-testid="track-row"
             >
               <span role="cell">
@@ -414,6 +495,11 @@ export function TrackList(props: {
                   }}
                 />
               </span>
+              {props.numbered && (
+                <span role="cell" className="muted">
+                  {it.index + 1}
+                </span>
+              )}
               <span role="cell" className="vt-title" title={t.path}>
                 {t.color && <span className="track-color" style={{ background: t.color }} title="Serato colour" />}
                 <strong className="ellipsis">{t.title || t.name}</strong>
@@ -431,38 +517,18 @@ export function TrackList(props: {
                     ))}
                   </span>
                 )}
-                {t.mood && <span className="badge accent">{t.mood}</span>}
+                {t.mood && !cols.includes("mood") && <span className="badge accent">{t.mood}</span>}
                 {t.labels?.map((l) => (
                   <span key={l} className="badge">
                     {l}
                   </span>
                 ))}
               </span>
-              <span role="cell" className="ellipsis" title={t.artist}>
-                {t.artist}
-              </span>
-              <span role="cell" className="ellipsis muted">
-                {t.genre}
-              </span>
-              <span role="cell" className="muted">
-                {t.year ?? ""}
-              </span>
-              <span role="cell">{t.bpm ? Math.round(t.bpm * 10) / 10 : ""}</span>
-              <span role="cell" title={t.key}>
-                {t.camelot}
-              </span>
-              <span role="cell">
-                {t.energy ? (
-                  <span className="badge energy" style={{ "--e": t.energy } as React.CSSProperties}>
-                    E{t.energy}
-                  </span>
-                ) : (
-                  ""
-                )}
-              </span>
-              <span role="cell">
-                <Stars value={t.rating} label={`Rating of ${t.title}`} onChange={(n) => props.onRate(t, n)} />
-              </span>
+              {shown.map(([k]) => (
+                <span key={k} role="cell" className={`ellipsis ${["genre", "country", "decade", "year", "mood"].includes(k) ? "muted" : ""}`} title={k === "camelot" ? t.key : ["artist", "genre", "mood"].includes(k) ? String((t as unknown as Record<string, unknown>)[k] ?? "") : undefined}>
+                  <Cell col={k} t={t} onRate={props.onRate} />
+                </span>
+              ))}
             </div>
           );
         })}
@@ -471,15 +537,16 @@ export function TrackList(props: {
   );
 }
 
-export function Modal({ title, sub, onClose, children, foot }: { title: string; sub?: string; onClose: () => void; children: ReactNode; foot: ReactNode }) {
-  useEffect(() => {
-    const on = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+export function Modal({ title, sub, onClose, children, foot, wide }: { title: string; sub?: string; onClose: () => void; children: ReactNode; foot: ReactNode; wide?: boolean }) {
+  // Before the first paint: Escape works from the moment the window shows.
+  useLayoutEffect(() => {
+    const on = (e: KeyboardEvent) => e.key === "Escape" && !document.querySelector('[data-testid="confirm"], .menu') && onClose();
     window.addEventListener("keydown", on);
     return () => window.removeEventListener("keydown", on);
   }, [onClose]);
   return (
     <div className="overlay" role="dialog" aria-modal aria-label={title} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal">
+      <div className={`modal ${wide ? "wide" : ""}`}>
         <div className="modal-head">
           <div>
             <div style={{ fontWeight: 700, fontSize: 17 }}>{title}</div>

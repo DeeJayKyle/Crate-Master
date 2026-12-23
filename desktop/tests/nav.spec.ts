@@ -35,7 +35,7 @@ test("the sidebar works with arrow keys and opens a section's pages", async ({ p
   for (const k of ["ArrowDown", "ArrowDown", "ArrowRight", "ArrowDown", "ArrowDown"]) await page.keyboard.press(k);
   await expect(page.getByTestId("sub-watch")).toBeFocused();
   await page.keyboard.press("Enter");
-  await heading(page, "Watch folder");
+  await heading(page, "Watch folders");
   await page.keyboard.press("Control+b");
   await expect(page.getByTestId("sub-watch")).toBeHidden();
   await expect(page.getByTestId("nav-add")).toBeVisible();

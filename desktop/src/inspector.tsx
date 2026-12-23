@@ -1,9 +1,10 @@
 // One track up close: player, waveform in section colours, vocals, hot cues,
 // and corrections that are written to the file.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AudioWaveform, Loader2, Pause, PencilLine, Play, RotateCcw, Save, Volume2, X } from "lucide-react";
+import { AudioWaveform, ChevronRight, Loader2, Pause, PencilLine, Play, RotateCcw, Save, Volume2, X } from "lucide-react";
 import { clock, Cue, Edit, ink, Section, SectionEditor, Track as Analysed } from "./autocue";
 import { engine } from "./engine";
+import { usePersisted } from "./pages";
 import { runTask, toast, useStore } from "./store";
 import { Track, useEngine } from "./tracks";
 
@@ -143,7 +144,7 @@ function Waveform({ wave, sections, duration }: { wave: Wave; sections: Section[
   return <canvas ref={ref} className="ins-canvas" aria-hidden />;
 }
 
-export function Inspector({ track, onClose, onTags }: { track: Track; onClose: () => void; onTags: () => void }) {
+export function Inspector({ track, onClose, onTags, onPlay }: { track: Track; onClose: () => void; onTags: () => void; onPlay: (path: string) => void }) {
   const { path } = track;
   const task = useStore((s) => s.task);
   const progress = useStore((s) => s.progress);
@@ -420,6 +421,50 @@ export function Inspector({ track, onClose, onTags }: { track: Track; onClose: (
           </button>
         )}
       </div>
+      <NextTracks path={path} onPlay={onPlay} />
     </section>
+  );
+}
+
+interface Next {
+  path: string;
+  artist: string;
+  title: string;
+  bpm: number | null;
+  camelot: string;
+  energy: number | null;
+  score: number;
+  why: string[];
+}
+
+/** What mixes well after this track, with the reasons. */
+function NextTracks({ path, onPlay }: { path: string; onPlay: (path: string) => void }) {
+  const [open, setOpen] = usePersisted("cm.next", true);
+  const { data, error } = useEngine<Next[]>("next_tracks", open ? { path, limit: 12 } : null);
+  return (
+    <div className="next-tracks" data-testid="next-tracks">
+      <button className="crate-group" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <ChevronRight size={13} className={`twist ${open ? "open" : ""}`} />
+        <span>Compatible next tracks</span>
+      </button>
+      {open && error && <div className="small muted">{error}</div>}
+      {open && data && !data.length && <div className="small muted">Nothing in your library fits by key and tempo, or this track has neither yet.</div>}
+      {open && !!data?.length && (
+        <div className="next-list">
+          {data.map((t) => (
+            <button key={t.path} title={t.why.join(", ")} onClick={() => onPlay(t.path)} data-testid="next-track">
+              <b>{t.score}%</b>
+              <span className="ellipsis">
+                <strong>{t.title}</strong> <span className="muted">{t.artist}</span>
+              </span>
+              <small className="muted ellipsis">{t.why.join(", ")}</small>
+              <span className="muted num">
+                {t.bpm ? Math.round(t.bpm) : ""} {t.camelot} {t.energy ? `E${t.energy}` : ""}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }

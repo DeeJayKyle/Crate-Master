@@ -15,7 +15,7 @@ ASSISTANT_TOOLS = {
     "duplicates": "Remove duplicates", "convert": "Convert FLAC to MP3",
     "auto-cue": "Auto-Cue & Energy Crates", "rename": "Batch rename", "genres": "AI genre tagging",
     "fakes": "Detect fake bitrates", "health": "Library health", "library": "Library",
-    "crates": "Serato crates", "smart": "Smart crates", "songs": "Compare a song list",
+    "crates": "Crate Studio (crates, smart crates, missing songs)", "songs": "Compare a song list",
     "playlists": "Playlist links", "watch": "Watch folder", "similar": "Sound-alikes",
     "mood": "Mood", "backups": "Serato backups", "import": "Import music"}
 
@@ -36,7 +36,7 @@ Actions (at most 4):
  {"type":"show","label":"...","filters":{...}}                        open the library filtered
  {"type":"crate","label":"...","name":"...","tracks":[ids]}           new Serato crate, in this order
  {"type":"smart","label":"...","name":"...","match":"all"|"any","order":"...","rules":[
-    {"field":"genre|bpm|year|energy|rating|label|mood|camelot|vocal|intro|added_days",
+    {"field":"genre|country|decade|bpm|year|energy|rating|label|mood|camelot|vocal|intro|added_days",
      "op":"is|is_not|contains|at_least|at_most","value":"..."}]}      new smart crate
  {"type":"open","label":"...","page":"one of the page ids"}           open a tool
 """

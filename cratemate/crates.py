@@ -517,17 +517,17 @@ def _reorder(path: Path, change) -> bytes | None:
 
 
 @after_serato("Move crate")
-def place_crate(crate: str, before: str, dry_run: bool = False) -> None:
-    """Show a crate (and those inside it) in front of another one in Serato."""
-    src, ref = _own_crate(crate), _own_crate(before)
-    if src.parent != ref.parent:
+def place_crate(crate: str, before: str = "", dry_run: bool = False) -> None:
+    """Show a crate (and those inside it) in front of another one in Serato, or last."""
+    src, ref = _own_crate(crate), _own_crate(before) if before else None
+    if ref and src.parent != ref.parent:
         raise ValueError("These crates are on different drives.")
     me = src.stem.lower()
 
     def change(names):
         mine = [n for n in names if n.lower() == me or n.lower().startswith(me + "%%")] or [src.stem]
         rest = [n for n in names if n not in mine]
-        at = next((i for i, n in enumerate(rest) if n.lower() == ref.stem.lower()), len(rest))
+        at = next((i for i, n in enumerate(rest) if ref and n.lower() == ref.stem.lower()), len(rest))
         return rest[:at] + mine + rest[at:]
     path = src.parent.parent / ORDER_FILE
     data = _reorder(path, change)
@@ -711,6 +711,8 @@ def read_smart_rules(text: str) -> list[dict]:
     take(r"\bE(\d{1,2})\s*(?:-|to)\s*E?(\d{1,2})\b", lambda m: span("energy", m[1], m[2]))
     take(r"\benergy\s*E?(\d{1,2})\s*\+", lambda m: rule("energy", "at_least", float(m[1])))
     take(r"\benergy\s*E?(\d{1,2})\b", lambda m: span("energy", m[1], None))
+    for words, op, value in (("high", "at_least", 7.0), ("medium|mid", "between", [5.0, 6.0]), ("low", "at_most", 4.0)):
+        take(rf"\b(?:{words})[- ]energy\b", lambda m, op=op, value=value: rule("energy", op, value))
     decades: list[str] = []
     take(r"\b((?:19|20)?\d0)['’]?s\b\+?", lambda m: decades.append(
         decade_of(int(m[1]) if len(m[1]) == 4 else 1900 + int(m[1]) if int(m[1]) >= 30 else 2000 + int(m[1]))))

@@ -5,12 +5,14 @@ import { Nav, PageHead } from "./pages";
 import { browse, fillField, openPath, refresh, runTask, startAutopilot, toast, useStore } from "./store";
 import { Inspector } from "./inspector";
 import { closeMenu, openMenu } from "./menu";
-import { ask, Field, Filters, Modal, Stars, Track, TrackList, useEngine, useTrackPages } from "./tracks";
+import { ask, ColumnsButton, Field, Filters, Modal, Stars, Track, TrackList, useEngine, useTrackPages } from "./tracks";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
 
 interface Facets {
   genre: [string, number][];
   mood: [string, number][];
+  country: [string, number][];
+  decade: [string, number][];
   camelot: [string, number][];
   label: [string, number][];
   folder: [string, number][];
@@ -23,6 +25,7 @@ interface Facets {
 export const ISSUE_TOOL: Record<string, [string, string]> = {
   no_artist: ["rename", "Batch rename"],
   no_genre: ["fix-tags", "Fix tags"],
+  no_country: ["settings/genres", "Choose countries"],
   no_year: ["fix-tags", "Fix tags"],
   no_art: ["fix-covers", "Find covers"],
   low_bitrate: ["fakes", "Check quality"],
@@ -67,6 +70,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
   const start = useStore((s) => s.browse);
   const was = useRef(kept?.start === start ? kept : null).current;
   const task = useStore((s) => s.task);
+  const into = start?.into;
   const [f, setF] = useState<Filters>(was?.f ?? start?.filters ?? {});
   const [q, setQ] = useState(String((was?.f ?? start?.filters)?.q ?? ""));
   const [sort, setSort] = useState<[string, boolean]>(was?.sort ?? ["artist", false]);
@@ -79,6 +83,11 @@ export function LibraryPage({ nav }: { nav: Nav }) {
     if (!start || kept?.start === start) return;
     setF(start.filters);
     setQ(String(start.filters.q ?? ""));
+  }, [start]);
+  const play = (path: string) => ask<{ tracks: Track[] }>("library", { filters: { paths: [path] }, limit: 1 }).then((d) => d?.tracks[0] && setCurrent(d.tracks[0]));
+  useEffect(() => {
+    if (start?.play && was === null) play(start.play);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [start]);
   useEffect(() => {
     kept = { start, f, sort };
@@ -127,7 +136,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
         { label: "Edit tags…", icon: PencilLine, hint: "Enter", go: () => (one ? setEdit([t]) : editAll()) },
         { node: <Stars value={one ? t.rating : 0} label="Rate" onChange={(n) => { closeMenu(); info(paths, { rating: n }); }} /> },
         "-",
-        crates.data?.found && !!crates.data.crates.length && { label: "Add to crate", icon: Disc3, disabled: !!task, items: crates.data.crates.map((c) => ({ label: c.name, go: () => runTask("crate", { action: "add", crate: c.file, paths }) })) },
+        crates.data?.found && !!crates.data.crates.length && { label: "Add to crate", icon: Disc3, disabled: !!task, items: crates.data.crates.map((c) => ({ label: c.name, go: () => runTask("crate_update_tracks", { action: "add", crate: c.file, paths }) })) },
         one && { label: "Find sound-alikes", icon: AudioLines, go: () => { browse({ similar: t.path }); nav("similar"); } },
         one && { label: "Set cues in Auto-Cue", icon: ListStart, go: () => { fillField("auto-cue", t.path); nav("auto-cue"); } },
         { label: "Run Autopilot", icon: WandSparkles, go: () => startAutopilot(paths) },
@@ -145,7 +154,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
   const num = (k: string, label: string, width = 70) => (
     <input className="input" style={{ width }} inputMode="numeric" placeholder={label} aria-label={label} value={String(f[k] ?? "")} onChange={(e) => set(k, e.target.value.replace(/[^\d.]/g, ""))} />
   );
-  const pick = (k: "genre" | "mood" | "label" | "folder", all: string) =>
+  const pick = (k: "genre" | "country" | "decade" | "mood" | "label" | "folder", all: string) =>
     (facets.data?.[k].length ?? 0) > (k === "folder" ? 1 : 0) && (
       <select className="input" value={String(f[k] ?? "")} aria-label={all} onChange={(e) => set(k, e.target.value)} data-testid={`filter-${k}`}>
         <option value="">{all}</option>
@@ -162,12 +171,17 @@ export function LibraryPage({ nav }: { nav: Nav }) {
     <div className="page wide">
       {!shown && <PageHead icon={<Library size={22} />} title="Browse library" sub="Every track in your music folders, with Serato's BPM, key, colours and cues. Click a track to hear it and check its cues." />}
       <NeedScan facets={facets.data} />
+      {into && (
+        <Callout tone="info" action={<button className="btn sm" onClick={() => { browse({ crate: into.file }); nav("crates"); }} data-testid="into-done">Back to the crate</button>}>
+          Select songs and add them to <strong>{into.name}</strong>.
+        </Callout>
+      )}
       {facets.data?.folders.some((d) => !d.online) && (
         <Callout tone="info">
           Not connected: {facets.data.folders.filter((d) => !d.online).map((d) => d.path).join(", ")}. Its tracks stay listed.
         </Callout>
       )}
-      {shown && <Inspector key={shown.path} track={shown} onClose={() => setCurrent(null)} onTags={() => setEdit([shown])} />}
+      {shown && <Inspector key={shown.path} track={shown} onClose={() => setCurrent(null)} onTags={() => setEdit([shown])} onPlay={play} />}
       {facets.data?.scanned && (
         <div className="card">
           <div className="row">
@@ -179,6 +193,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
           </div>
           <div className="filters">
             {pick("genre", "All genres")}
+            {pick("country", "All countries")}
             <select
               className="input"
               value={key}
@@ -213,6 +228,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
             {num("energy_min", "Energy from", 116)}
             {(more || f.year_min) && num("year_min", "Year from", 98)}
             {(more || f.rating_min) && num("rating_min", "Stars from", 104)}
+            {(more || f.decade) && pick("decade", "All decades")}
             {(more || f.mood) && pick("mood", "All moods")}
             {(more || f.label) && pick("label", "All labels")}
             {(more || f.folder) && pick("folder", "All folders")}
@@ -228,6 +244,8 @@ export function LibraryPage({ nav }: { nav: Nav }) {
             </button>
             {Array.isArray(f.paths) && <span className="badge accent">{f.paths.length === 1 ? "One track" : `These ${f.paths.length} tracks`}</span>}
             {f.issue && <span className="badge amber">Health: {String(f.issue).replace("_", " ")}</span>}
+            <span className="spacer" />
+            <ColumnsButton />
             {active > 0 && (
               <button
                 className="btn ghost sm"
@@ -249,6 +267,11 @@ export function LibraryPage({ nav }: { nav: Nav }) {
             ) : (
               <>
                 <strong>{sel.size} selected</strong>
+                {into && (
+                  <button className="btn primary sm" disabled={!!task} onClick={() => runTask("crate_update_tracks", { action: "add", crate: into.file, paths: [...sel] })} data-testid="add-into">
+                    <Plus size={13} /> Add to {into.name}
+                  </button>
+                )}
                 <button className="btn sm" onClick={editAll} data-testid="edit-tags">
                   <PencilLine size={13} /> Edit tags
                 </button>
@@ -261,7 +284,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
                     aria-label="Add to a Serato crate"
                     disabled={!!task}
                     data-testid="add-to-crate"
-                    onChange={(e) => runTask("crate", { action: "add", crate: e.target.value, paths: [...sel] })}
+                    onChange={(e) => runTask("crate_update_tracks", { action: "add", crate: e.target.value, paths: [...sel] })}
                   >
                     <option value="">Add to crate…</option>
                     {crates.data.crates.map((c) => (
@@ -357,7 +380,7 @@ const EDIT: [keyof Track, string][] = [
   ["comment", "Comment"],
 ];
 
-function EditDialog({ tracks, onClose }: { tracks: Track[]; onClose: () => void }) {
+export function EditDialog({ tracks, onClose }: { tracks: Track[]; onClose: () => void }) {
   const task = useStore((s) => s.task);
   const same = useMemo(() => Object.fromEntries(EDIT.map(([k]) => [k, tracks.every((t) => t[k] === tracks[0][k]) ? String(tracks[0][k] ?? "") : null])), [tracks]);
   const [v, setV] = useState<Record<string, string>>({});
@@ -421,7 +444,7 @@ export function HealthPage({ nav }: { nav: Nav }) {
   };
   return (
     <div className="page">
-      <PageHead icon={<HeartPulse size={22} />} title="Library health" sub="What's missing or broken in your library, and the tool that fixes it. Nothing here changes a file by itself." />
+      <PageHead icon={<HeartPulse size={22} />} title="Library health" sub="What's missing or broken in your library. Fix it all at once, or one thing at a time with the tool made for it." />
       <NeedScan facets={facets.data} />
       {data && data.total > 0 && (
         <>
@@ -437,6 +460,9 @@ export function HealthPage({ nav }: { nav: Nav }) {
               </div>
               <span className="spacer" />
               <ScanButton />
+              <button className="btn primary" disabled={!!task || !app} onClick={() => app && startAutopilot([app.library_dir])} title="Autopilot on the whole library: names, tags, quality, duplicates, cues, comments and crates. One undo takes it all back." data-testid="fix-all">
+                <WandSparkles size={15} /> Fix all now
+              </button>
             </div>
             {data.issues.map((i) => (
               <div className="checklist-item" key={i.id} data-testid={`issue-${i.id}`}>
@@ -461,14 +487,22 @@ export function HealthPage({ nav }: { nav: Nav }) {
           </div>
           {data.crates.length > 0 && (
             <div className="card">
-              <div className="card-title">Serato crates with missing files</div>
+              <div className="row">
+                <div className="card-title" style={{ margin: 0 }}>
+                  Serato crates with missing files
+                </div>
+                <span className="spacer" />
+                <button className="btn" onClick={() => { browse({ open: "fix" }); nav("crates"); }} data-testid="health-fix-missing">
+                  <HeartPulse size={15} /> Find the songs
+                </button>
+              </div>
               <div className="card-sub">These crates list files that are no longer there.</div>
               {data.crates.map((c) => (
                 <div className="checklist-item" key={c.file}>
                   <div style={{ flex: 1, fontWeight: 600 }}>{c.name}</div>
                   <span className="badge amber">{c.missing} missing</span>
-                  <button className="btn sm" disabled={!!task} onClick={() => runTask("crate", { action: "clean", crate: c.file })}>
-                    Take them out
+                  <button className="btn ghost sm" onClick={() => { browse({ crate: c.file }); nav("crates"); }}>
+                    Open crate <ArrowRight size={13} />
                   </button>
                 </div>
               ))}

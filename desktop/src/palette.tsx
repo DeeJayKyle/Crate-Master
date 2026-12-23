@@ -1,16 +1,22 @@
 import { useEffect, useRef, useState } from "react";
-import { FolderOpen, Keyboard, LucideIcon, Moon, Music2, RefreshCw, Search, Sun, Terminal, Undo2 } from "lucide-react";
+import { FolderOpen, HeartPulse, Keyboard, Layers, ListFilter, LucideIcon, Maximize2, Moon, Music2, Package, RefreshCw, Search, Sun, Terminal, Undo2 } from "lucide-react";
 import { isTyping, say, undoLast, useSaid } from "./keys";
 import { EVERY_PAGE, hubOf } from "./nav";
 import { browse, getState, openPath, runTask } from "./store";
 import { setTheme } from "./theme";
 import { Track, useEngine } from "./tracks";
+import { toggleFullScreen } from "./window";
 
 /** Things to do, by any word one might type. */
 const ACTIONS: { id: string; title: string; words: string; icon: LucideIcon; go: (nav: (p: string) => void) => void }[] = [
   { id: "do-undo", title: "Undo the last change", words: "revert back", icon: Undo2, go: undoLast },
   { id: "do-scan", title: "Look for new and changed files", words: "scan rescan refresh library", icon: RefreshCw, go: () => runTask("scan") },
   { id: "do-open", title: "Open the library in Explorer", words: "folder files", icon: FolderOpen, go: () => openPath(getState().app?.library_dir, true) },
+  { id: "do-gig", title: "Take a Gig Snapshot", words: "backup save crates serato", icon: Package, go: () => runTask("gig_backup") },
+  { id: "do-missing", title: "Scan & fix missing songs", words: "find lost relink serato crates repair", icon: HeartPulse, go: (nav) => (browse({ open: "fix" }), nav("crates")) },
+  { id: "do-smart", title: "New smart crate", words: "rules builder serato", icon: ListFilter, go: (nav) => (browse({ open: "smart" }), nav("crates")) },
+  { id: "do-organize", title: "Organize library into crates", words: "genre country decade energy bpm mood serato", icon: Layers, go: (nav) => (browse({ open: "organize" }), nav("crates")) },
+  { id: "do-full", title: "Full screen", words: "taskbar window f11 maximise", icon: Maximize2, go: toggleFullScreen },
   { id: "do-dark", title: "Dark theme", words: "appearance colour mode", icon: Moon, go: () => setTheme("dark") },
   { id: "do-light", title: "Light theme", words: "appearance colour mode", icon: Sun, go: () => setTheme("light") },
   { id: "do-log", title: "Activity log", words: "output messages", icon: Terminal, go: () => say("cm:log") },

@@ -99,11 +99,11 @@ class LogStream(io.TextIOBase):
 
 # ── tasks ────────────────────────────────────────────────────────────────────
 
-def _dir(value, what: str) -> Path:
+def _dir(value, what: str, new: bool = False) -> Path:
     if not value:
         raise ValueError(f"Choose a {what} first.")
     p = Path(os.path.expanduser(cm._clean_path_input(str(value))))
-    if not p.is_dir():
+    if not p.is_dir() and not (new and p.is_absolute() and p.parent.is_dir()):  # a new folder on a drive that is there
         raise ValueError(f"{what.capitalize()} not found: {p}")
     return p
 
@@ -212,7 +212,7 @@ TASKS = {
         _dir(o.get("folder"), "folder"), str(o.get("parent") or ""), bool(o.get("copy")),
         dry_run=bool(o.get("dry_run"))), "Folder to crates"),
     "crates_to_folders": (lambda o: cm.crates_to_folders(
-        o.get("crate") or "", _dir(o.get("out"), "folder to copy to"), o.get("subcrates") is not False,
+        o.get("crate") or "", _dir(o.get("out"), "folder to copy to", new=True), o.get("subcrates") is not False,
         bool(o.get("numbered")), dry_run=bool(o.get("dry_run"))), "Crate to folder"),
     "crate_reorganize_command": (lambda o: cm.reorganize_crates_by_command(
         str(o.get("command") or ""), o.get("plan"), bool(o.get("dry_run"))), "Crate command"),
@@ -489,7 +489,12 @@ class Engine:
 
     def m_crates_list_tree(self, p):
         """Every crate of every drive with its health."""
-        return {**cm.crate_tree(), "axes": self._axes(), "examples": cm.EXAMPLES,
+        tree, config = cm.crate_tree(), cm.load_config()
+        kinds = {cm._path_key(str(f)): kind for key, kind in (("auto_crates", "axis"), ("smart_crate_files", "smart"))
+                 for f in config.get(key) or []}
+        for c in tree["crates"]:
+            c["auto"] = kinds.get(cm._path_key(c["file"]), "")  # filled by CrateMate: changes by hand don't last
+        return {**tree, "axes": self._axes(), "examples": cm.EXAMPLES,
                 "waiting": [j["text"] for j in cm.serato_jobs()]}
 
     @staticmethod

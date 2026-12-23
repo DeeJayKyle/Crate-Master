@@ -10,9 +10,10 @@ use std::sync::Mutex;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow, WindowEvent};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
+use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 static LAST_CLOSE_CLICK: AtomicU64 = AtomicU64::new(0);
 
@@ -146,10 +147,40 @@ fn kill_pid(pid: u32) {
 /// and save its undo log before it exits.
 #[tauri::command]
 fn quit(app: AppHandle) {
+    let _ = app.save_window_state(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED);
     let child = app.state::<Engine>().child.lock().unwrap().take();
     drop(child);
     std::thread::sleep(std::time::Duration::from_millis(400));
     app.exit(0);
+}
+
+/// Keep the window inside the part of the screen the taskbar leaves free: small and
+/// scaled-up screens, or a screen that was unplugged since the last time.
+fn fit_window(window: &WebviewWindow) -> tauri::Result<()> {
+    if window.is_maximized()? {
+        return Ok(()); // Windows sizes a maximised window around the taskbar itself
+    }
+    let Some(monitor) = window.current_monitor()?.or(window.primary_monitor()?) else {
+        return Ok(());
+    };
+    let free = monitor.work_area();
+    let (outer, inner, at) = (window.outer_size()?, window.inner_size()?, window.outer_position()?);
+    let size = PhysicalSize::new(outer.width.min(free.size.width), outer.height.min(free.size.height));
+    if size != outer {
+        window.set_size(PhysicalSize::new(
+            size.width.saturating_sub(outer.width.saturating_sub(inner.width)),
+            size.height.saturating_sub(outer.height.saturating_sub(inner.height)),
+        ))?;
+    }
+    let inside = |pos: i32, start: i32, room: u32, len: u32| pos.clamp(start, start + (room - len) as i32);
+    let to = PhysicalPosition::new(
+        inside(at.x, free.position.x, free.size.width, size.width),
+        inside(at.y, free.position.y, free.size.height, size.height),
+    );
+    if to != at {
+        window.set_position(to)?;
+    }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -159,7 +190,22 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        // Size, place and maximised are remembered; full screen is not.
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
+                .build(),
+        )
         .manage(Engine::default())
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = fit_window(&window);
+                // Hidden until here, so it never jumps about on the screen.
+                window.show()?;
+                let _ = window.set_focus();
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![engine_start, engine_send, engine_stop, quit])
         .on_window_event(|window, event| {
             // Let the UI decide: it asks first if an operation is running.

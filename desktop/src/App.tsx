@@ -13,6 +13,9 @@ import {
   Info,
   Library as LibraryIcon,
   Loader2,
+  Maximize2,
+  Minimize2,
+  Minus,
   RefreshCw,
   Search,
   Settings,
@@ -29,19 +32,21 @@ import { Dashboard, HistoryPage, SettingsPage, ToolPage, usePersisted } from "./
 import { AutoCuePage } from "./autocue";
 import { toolById } from "./tools";
 import { AssistantPage, MoodPage, SimilarPage } from "./ai";
-import { BackupsPage, CratesPage, SmartPage } from "./crates";
+import { BackupsPage } from "./crates";
+import { CratesPage } from "./studio";
 import { HealthPage, LibraryPage } from "./library";
 import { ShortcutsDialog, say, useSaid, useShortcuts } from "./keys";
 import { MenuHost, openMenu } from "./menu";
 import { FOOT, Hub, hubOf, HUBS, pageById, pageOfTask, RELATED, tabName } from "./nav";
 import { PlaylistsPage, SongsPage, WatchPage } from "./newmusic";
 import { Palette } from "./palette";
+import { closeWindow, minimise, toggleFullScreen, useFullScreen } from "./window";
 import { dismissUpdate, installUpdate, useUpdate } from "./updater";
 
 function usePage(): [string, (p: string) => void] {
   const read = () => {
     const p = window.location.hash.replace(/^#\/?/, "") || "dashboard";
-    return p === "settings" ? "settings/library" : pageById(p) ? p : "dashboard";
+    return p === "settings" ? "settings/library" : p === "smart" ? "crates" : pageById(p) ? p : "dashboard";
   };
   const [page, setPage] = useState(read);
   useEffect(() => {
@@ -244,6 +249,7 @@ function TopBar({ page, nav }: { page: string; nav: (p: string) => void }) {
   const app = useStore((s) => s.app);
   const task = useStore((s) => s.task);
   const walk = (window as unknown as { navigation?: { canGoBack: boolean; canGoForward: boolean } }).navigation;
+  const full = useFullScreen();
   const [can, setCan] = useState({ back: true, on: true });
   useEffect(() => {
     if (walk) setCan({ back: walk.canGoBack, on: walk.canGoForward });
@@ -283,6 +289,19 @@ function TopBar({ page, nav }: { page: string; nav: (p: string) => void }) {
       <button className="btn ghost sm icon" aria-label="Keyboard shortcuts" title="Keyboard and mouse (F1)" onClick={() => say("cm:keys")} data-testid="help">
         <CircleHelp size={16} />
       </button>
+      <button className="btn ghost sm icon" aria-label={full ? "Leave full screen" : "Full screen"} title={full ? "Leave full screen (F11)" : "Full screen, without the taskbar (F11)"} onClick={toggleFullScreen} data-testid="fullscreen">
+        {full ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+      </button>
+      {full && (
+        <span className="winbtns">
+          <button className="btn ghost sm icon" aria-label="Minimise" title="Minimise" onClick={minimise}>
+            <Minus size={16} />
+          </button>
+          <button className="btn ghost sm icon close" aria-label="Close CrateMate" title="Close" onClick={closeWindow}>
+            <X size={16} />
+          </button>
+        </span>
+      )}
     </header>
   );
 }
@@ -572,7 +591,6 @@ const PAGE_VIEWS: Record<string, (nav: (p: string) => void) => React.ReactNode> 
   library: (nav) => <LibraryPage nav={nav} />,
   health: (nav) => <HealthPage nav={nav} />,
   crates: (nav) => <CratesPage nav={nav} />,
-  smart: () => <SmartPage />,
   backups: () => <BackupsPage />,
   similar: () => <SimilarPage />,
   mood: (nav) => <MoodPage nav={nav} />,

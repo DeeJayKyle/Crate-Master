@@ -20,7 +20,7 @@ export interface AppState {
   keys: Record<KeyName, { set: boolean; masked: string; builtin?: boolean }>;
   tag_sources: { disabled: string[]; google_mode: GoogleMode };
   neural?: { ready: boolean; hardware: string };
-  genres: { list: string[]; default: boolean };
+  bpm_range: [number, number];
   ffmpeg: boolean;
   ffmpeg_hint: string;
   numpy: boolean;
@@ -34,7 +34,7 @@ export interface AppState {
   trash: { files: number; bytes: number };
   serato: { found: boolean; follow: boolean; waiting: number };
   music_folders: { path: string; online: boolean }[];
-  watch: { folder: string; on: boolean; autopilot: boolean; gemini: boolean; mp3: boolean; new: number };
+  watch: { folders: string[]; on: boolean; autopilot: boolean; gemini: boolean; mp3: boolean; new: number };
   spotify: boolean;
   task: TaskInfo | null;
 }
@@ -115,6 +115,15 @@ export interface Browse {
   filters: Record<string, string | number | string[] | undefined>;
   similar?: string;
   similarCrate?: string;
+  /** The crate Crate Studio opens. */
+  crate?: string;
+  /** A window Crate Studio opens, and the smart crate to finish in it. */
+  open?: string;
+  smart?: unknown;
+  /** The track the library plays. */
+  play?: string;
+  /** Songs are being chosen for this crate. */
+  into?: { file: string; name: string };
 }
 
 const MAX_LOG = 4000;
@@ -228,7 +237,7 @@ function onMessage(msg: EngineMessage) {
       refresh();
       break;
     case "watch":
-      if (msg.more) toast({ tone: "info", title: `${msg.new} new song(s) in your watch folder`, body: "Open Watch folder to import them." });
+      if (msg.more) toast({ tone: "info", title: `${msg.new} new song(s) in your watch folders`, body: "Open Watch folders to import them." });
       refresh();
       break;
     case "confirm":
@@ -389,15 +398,6 @@ export async function setGoogleMode(google_mode: GoogleMode) {
     await refresh();
   } catch (e) {
     toast({ tone: "error", title: "Couldn't save that", body: (e as Error).message });
-  }
-}
-
-export async function setGenres(genres: string[] | null) {
-  try {
-    await engine.call("set_genres", genres ? { genres } : { reset: true });
-    await refresh();
-  } catch (e) {
-    toast({ tone: "error", title: "Couldn't save the genres", body: (e as Error).message });
   }
 }
 

@@ -74,6 +74,14 @@ Everything below ships together as one release, **v3.0.0**. Work happens in stag
 - [x] Loudness, duplicates by sound, Rekordbox and Traktor export
 - [x] Drop overlay with live stages, track view with player, tidier sidebar and home page
 
+## Crate Studio, genres by country, last upgrades (added later)
+
+- [x] Crate Studio: all drives, missing songs, Serato's library file, folders and crates, commands, drag and drop
+- [x] Genres linked to countries, five moods, crates by country, decade, energy, BPM and mood, smart crate builder
+- [x] Gig Snapshot, tempo range, several watch folders, next tracks, Fix all now
+- [x] Window fits every screen; full screen without the taskbar
+- [ ] Hand check of full screen and of Serato's library file on a real Windows PC
+
 ## Stage 7: Final release, v3.0.0
 
 - [ ] Full test run on Windows and Linux

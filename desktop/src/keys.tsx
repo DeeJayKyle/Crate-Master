@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { FOOT, HUBS, hubOf } from "./nav";
 import { getState, reloadAll, runTask, toast } from "./store";
 import { Modal } from "./tracks";
+import { isFullScreen, setFullScreen, toggleFullScreen } from "./window";
 
 /** What F1 lists. The handlers are below, in the track list, the player and the menus. */
 const SHORTCUTS: [string, [string, string][]][] = [
@@ -23,6 +24,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ["F5", "Read everything again"],
     ["Ctrl J", "Activity log"],
     ["Ctrl B", "Small or wide sidebar"],
+    ["F11", "Full screen, without the taskbar (Esc leaves it)"],
   ]],
   ["Track list", [
     ["↑ ↓  Home End  Page", "Move and open tracks"],
@@ -30,6 +32,9 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ["Ctrl A", "Select all"],
     ["X", "Select this track"],
     ["Enter or F2", "Edit tags (also double-click)"],
+    ["Alt ↑  Alt ↓  or drag", "Move a song within its crate"],
+    ["Drag onto a crate", "Copy songs there (with Shift: move)"],
+    ["Del", "Take songs out of a crate"],
     ["Right-click or Shift F10", "Everything you can do with it"],
   ]],
   ["Player", [
@@ -77,9 +82,15 @@ export function useShortcuts(page: string, nav: (p: string) => void, open: (hub:
         reloadAll();
         return;
       }
+      if (e.key === "F11") {
+        e.preventDefault();
+        toggleFullScreen();
+        return;
+      }
       if (e.key === "Tab" && e.ctrlKey) e.preventDefault();
       if (document.querySelector(".overlay, .menu")) return;
       const typing = isTyping(e.target);
+      if (e.key === "Escape" && isFullScreen() && !typing && !document.querySelector(".inspector")) setFullScreen(false);
       if (e.altKey && !mod && (e.key === "ArrowLeft" || e.key === "ArrowRight")) e.key === "ArrowLeft" ? history.back() : history.forward();
       else if (e.key === "F1" || (e.key === "?" && !typing)) say("cm:keys");
       else if (!mod || e.altKey) return;

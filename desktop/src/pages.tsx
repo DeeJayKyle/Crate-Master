@@ -10,11 +10,9 @@ import {
   Loader2,
   Monitor,
   Moon,
-  Plus,
-  X,
   Zap,
   PiggyBank,
-  ListMusic,
+  Gauge,
   Sun,
   Music2,
   Tags,
@@ -25,15 +23,16 @@ import {
   Undo2,
 } from "lucide-react";
 import { RunResults } from "./results";
-import { AppState, browse, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setGenres, setGoogleMode, setKey, setLibrary, setTagSourcesDisabled, useStore } from "./store";
+import { AppState, browse, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setGoogleMode, setKey, setLibrary, setTagSourcesDisabled, useStore } from "./store";
 import { Need, ToolDef } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
 import { SectionColorsCard } from "./autocue";
 import { DropHere } from "./autopilot";
 import { pageOfTask, pageById } from "./nav";
+import { GenresPage } from "./genres";
 import { ISSUE_TOOL, MusicFoldersCard } from "./library";
-import { useEngine } from "./tracks";
+import { ask, useEngine } from "./tracks";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
 
 export type Nav = (page: string) => void;
@@ -600,6 +599,12 @@ export function SettingsPage({ tab }: { tab: string }) {
   useEffect(() => {
     if (app) setLib(app.library_dir);
   }, [app?.library_dir]);
+  if (tab === "genres")
+    return (
+      <div className="page">
+        <GenresPage />
+      </div>
+    );
   return (
     <div className="page">
       <PageHead icon={<def.icon size={22} />} title={def.title} sub={def.short} />
@@ -638,10 +643,14 @@ export function SettingsPage({ tab }: { tab: string }) {
       </div>
 
       <TagSourcesCard />
-      <GenresCard />
         </>
       )}
-      {tab === "cues" && <SectionColorsCard />}
+      {tab === "cues" && (
+        <>
+          <SectionColorsCard />
+          <TempoCard />
+        </>
+      )}
       {tab === "look" && (
         <div className="card">
           <div className="card-title">Appearance</div>
@@ -755,51 +764,31 @@ function GoogleModePicker({ mode }: { mode: "race" | "save" }) {
   );
 }
 
-function GenresCard() {
-  const app = useStore((s) => s.app);
-  const [value, setValue] = useState("");
-  if (!app?.genres) return null;
-  const list = app.genres.list;
-  const add = () => {
-    const names = value.split(",").map((g) => g.trim()).filter((g) => g && !list.some((x) => x.toLowerCase() === g.toLowerCase()));
-    if (names.length) setGenres([...list, ...names]);
-    setValue("");
-  };
+/** Half or double time: the range measured tempos are brought into. */
+function TempoCard() {
+  const range = useStore((s) => s.app?.bpm_range);
+  const [low, setLow] = useState("");
+  const [high, setHigh] = useState("");
+  useEffect(() => {
+    if (range) setLow(String(range[0])), setHigh(String(range[1]));
+  }, [range?.[0], range?.[1]]);
+  if (!range) return null;
+  const changed = low !== String(range[0]) || high !== String(range[1]);
+  const box = (v: string, set: (x: string) => void, label: string) => <input className="input" style={{ width: 80 }} inputMode="numeric" aria-label={label} value={v} onChange={(e) => set(e.target.value.replace(/\D/g, ""))} />;
   return (
-    <div className="card" data-testid="genres">
+    <div className="card" data-testid="tempo">
       <div className="card-title">
-        <ListMusic size={16} /> Genres
+        <Gauge size={16} /> Tempo range
       </div>
-      <div className="card-sub">
-        Tracks are only ever tagged with a genre from this list. Google, YouTube and AI genre tagging all pick from it, and other spellings are mapped onto it (<em>dnb</em> → Drum &amp; Bass, <em>Afro-Pop</em> → Afrobeats). A genre that isn't listed is left blank rather than guessed.
-      </div>
-      <div className="genre-chips">
-        {list.map((g) => (
-          <span className="genre-chip" key={g}>
-            {g}
-            <button aria-label={`Remove ${g}`} title={`Remove ${g}`} disabled={list.length <= 1} onClick={() => setGenres(list.filter((x) => x !== g))}>
-              <X size={12} />
-            </button>
-          </span>
-        ))}
-      </div>
-      <div className="row" style={{ marginTop: 12 }}>
-        <input
-          className="input"
-          placeholder="Add genres, separated by commas — e.g. Afro Tech, Kwaito"
-          aria-label="Add genres"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && add()}
-        />
-        <button className="btn primary" disabled={!value.trim()} onClick={add}>
-          <Plus size={14} /> Add
+      <div className="card-sub">A beat can be counted at half or double speed. Tempos CrateMate measures are brought into this range; Drum & Bass, Hardcore and Singeli keep theirs, and so does a BPM from Serato.</div>
+      <div className="row wrap">
+        {box(low, setLow, "Lowest BPM")}
+        <span className="muted">to</span>
+        {box(high, setHigh, "Highest BPM")}
+        <span className="muted">BPM</span>
+        <button className="btn primary" disabled={!changed || !low || !high} onClick={async () => (await ask("set_bpm_range", { low: Number(low), high: Number(high) })) && refresh()} data-testid="tempo-save">
+          Save
         </button>
-        {!app.genres.default && (
-          <button className="btn ghost" onClick={() => setGenres(null)} title="Go back to the built-in genre list">
-            <RotateCcw size={14} /> Reset
-          </button>
-        )}
       </div>
     </div>
   );

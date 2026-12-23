@@ -38,6 +38,7 @@ EXAMPLES = (
 _FIELDS = {"bpm": r"bpm|tempo|speed", "genre": r"genres?|styles?", "energy": r"energy",
            "key": r"(?:camelot|harmonic|musical)?\s*keys?|camelot", "year": r"years?",
            "decade": r"decades?", "mood": r"moods?", "rating": r"ratings?|stars?",
+           "country": r"countr(?:y|ies)|nations?",
            "artist": r"artists?", "vocal": r"vocals?|instrumentals?"}
 _SORTS = {"camelot": r"camelot|(?:musical )?key", "bpm": r"bpm|tempo", "energy": r"energy",
           "artist": r"artist", "title": r"title|name", "year": r"year",
@@ -61,7 +62,7 @@ def _target(text: str, names: list[str]) -> tuple[str | None, str]:
             sure = (3 if re.match(r"['\"”]?\s*(?:crate|folder)\b", after, re.I) else 0) \
                 + (3 if re.search(r"['\"“]$", before) else 0) \
                 + (2 if re.search(r"\b(?:my|the|inside|in|within|from|of|crate|split|sort|organi[sz]e|"
-                                  r"separate|divide|clean|delete|rename|merge|dedup\w*)\s*['\"“]?$",
+                                  r"separate|divide|group|break|categori[sz]e|clean|delete|rename|merge|dedup\w*)\s*['\"“]?$",
                                   before, re.I) else 0) \
                 - (4 if re.search(r"\bby\s*$", before, re.I) else 0)
             if sure > 0 and (sure, len(shown)) > best[:2]:
@@ -277,7 +278,7 @@ def _value(level: dict, t: dict) -> str:
         return {"Vocal": "Vocal", "Inst": "Instrumental"}.get(t.get("vocal") or "", "")
     if f == "artist":
         return t.get("artist") or ""
-    blank = {k: t.get(k) for k in ("genre", "year", "energy", "bpm", "camelot", "mood", "rating")}
+    blank = {k: t.get(k) for k in ("genre", "country", "year", "energy", "bpm", "camelot", "mood", "rating")}
     return str(TEMPLATE_FIELDS[f][1](blank) or "")
 
 
@@ -335,7 +336,8 @@ class _Work:
                 except OSError:
                     pass
             self.info[root, _path_key(r)] = {"bpm": None, "camelot": "", "energy": None, "year": None,
-                                             "genre": "", "artist": "", "title": "", "mood": "",
+                                             "genre": "", "country": "", "artist": "", "title": "",
+                                             "mood": "",
                                              "rating": 0, **t, "rel": r}
 
     def track(self, f: Path, rel: str) -> dict:

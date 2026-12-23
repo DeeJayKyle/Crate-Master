@@ -125,6 +125,9 @@ def test_axes_and_grouping_can_be_chosen(world):
         ("genre", "is", ["Ugandan Reggae", "Jamaican Dancehall"])]),
     ("Uganda, Kenya, over 100 bpm, 8A 9A, no vocals", [
         ("bpm", "at_least", 100), ("camelot", "is", ["8A", "9A"]), ("vocal", "is", "Inst"), ("country", "is", ["Uganda", "Kenya"])]),
+    ("Ugandan Dancehall 2010s 90-110 bpm high energy", [
+        ("bpm", "between", [90, 110]), ("energy", "at_least", 7), ("decade", "is", ["2010s"]),
+        ("genre", "is", ["Ugandan Dancehall"])]),
     ("Dark & Club, 2015 - 2020", [("year", "between", [2015, 2020]), ("mood", "is", ["Dark & Club"])]),
     ("country=uganda, jamaica; energy=6-9; genre=ug reggae; vocal=yes", [
         ("country", "is", ["Uganda", "Jamaica"]), ("energy", "between", [6, 9]), ("genre", "is", ["Ugandan Reggae"]),

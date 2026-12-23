@@ -76,7 +76,7 @@ Drop files, folders, playlists (`.m3u`, `.m3u8`, `.pls`) or Serato crates on the
 4. **Remove duplicates:** compares by name and by sound, and keeps the copy with the best real quality.
 5. **Set cue points:** sections, energy and vocals, with up to 8 Serato hot cues.
 6. **Write comments:** for example `[E8] [Vocal] [16B Intro] Intro→Drop→Outro`.
-7. **Fill Serato crates** by energy, intro length, vocals and genre.
+7. **Fill Serato crates** by country and genre, decade, energy, BPM and mood.
 
 <p align="center">
   <img src="docs/screenshot-autopilot.png" alt="Autopilot at work" width="860">
@@ -163,17 +163,37 @@ Finds each track's tempo, bars and sections, scores its energy 1–10, and write
 - **Rekordbox and Traktor:** cues, beatgrids and playlists as `rekordbox.xml` or a Traktor `.nml` file you import there.
 
 ### Serato follows your files
-When CrateMate renames, moves, converts, retags or removes a file, your crates and Serato's library are updated too. This happens only while Serato DJ is closed; otherwise the changes wait. Before every write, the crates and Serato's library are saved as a ZIP in the settings folder (the newest 20 are kept), and **Serato backups** restores any of them. The switch to turn this off is on the same page.
+When CrateMate renames, moves, converts, retags or removes a file, your crates and Serato's library are updated too. This happens only while Serato DJ is closed; otherwise the changes wait. Before every write, the crates and Serato's library are saved as a ZIP in the settings folder (the newest 20 are kept, and every Gig Snapshot), and **Serato backups** restores any of them. The switch to turn this off is on the same page.
 
 ### Browse library and Library health
 <p align="center">
   <img src="docs/screenshot-library.png" alt="Browse library" width="860">
 </p>
 
-A list of every track, kept in `library.db` in the settings folder and updated with **Scan library**. Search, filter by genre, key (including keys that mix), BPM, energy, year, stars, mood or label, and edit tags for one or many tracks. BPM, key, colours and cue points come from Serato. **Library health** counts missing files, unreadable files, gaps in tags, missing covers, low bitrates and crates with missing tracks. More music folders can be added in Settings; tracks on a drive that isn't connected stay listed. Music videos are listed too.
+A list of every track, kept in `library.db` in the settings folder and updated with **Scan library**. Search, filter by genre, country, decade, key (including keys that mix), BPM, energy, year, stars, mood or label, and edit tags for one or many tracks. BPM, key, colours and cue points come from Serato. **Library health** counts missing files, unreadable files, gaps in tags, missing covers, low bitrates and crates with missing tracks, and **Fix all now** runs Autopilot on the whole library. More music folders can be added in Settings; tracks on a drive that isn't connected stay listed. Music videos are listed too.
 
-### Serato crates, smart crates and templates
-Create, rename, move, merge, sort, clean and delete crates. The **harmonic mix order** places tracks so that neighbours mix in key at a similar tempo. **Smart crates** fill themselves from rules (genre, BPM, energy, stars, label, mood…). A **template** makes a crate for each combination of up to three details, such as House › 1990s › 04-06 Groove. Your music files are never touched, and every change can be undone.
+### Crate Studio
+<p align="center">
+  <img src="docs/screenshot-crates.png" alt="Crate Studio" width="860">
+</p>
+
+All your Serato crates, on every drive, in one tree. Every change is previewed or backed up first and can be undone.
+
+- **Build and arrange:** create, rename, merge, sort and delete crates. Drag a crate into another one or between its neighbours; drag songs to reorder them or onto another crate (with Shift they move).
+- **Scan & fix missing songs** looks for lost songs in your music folders and on your drives, and copies them back to where Serato expects them. Or it leaves them where they are and points Serato there. The report lists what was copied, relinked and is still missing.
+- **Serato's own library** (`database V2`) is kept in step: songs in crates are listed there, and wrong "missing" marks are cleared.
+- **Folder → crates** makes a crate for every folder; **Crate → folder** copies a crate's songs to a stick.
+- **Organize library** puts each track into crates by country and genre, decade and year, energy, BPM zone and mood, and keeps them up to date.
+- **Smart crates** fill themselves from rules: country, genre, decade, BPM, energy, key, mood, vocals, stars, label and more. Type "90s Ugandan Reggae, 95-112 BPM" and the rules are filled in.
+- **Say what to do:** "Organize my Friday crate by country and then by energy" shows the new tree before anything is written. Usual wording works without the internet; with a Gemini key, freer wording does too.
+- **Gig Snapshot** (Backups page) saves all crates, Serato's library and CrateMate's database in one ZIP, on this PC or a USB stick.
+
+### Genres and countries
+<p align="center">
+  <img src="docs/screenshot-genres.png" alt="Global genres and countries" width="860">
+</p>
+
+Genres say where the artist is from: Ugandan Dancehall, Naija Afrobeats, UK Drill. Styles that belong to one country keep their name there, such as Amapiano or Kidandali. Settings → **Genres & countries** lists every country with its genres, where you can add your own, set other names for them, and choose the country of artists nobody could place.
 
 ### Compare a song list and Playlist links
 Paste a chart or open a CSV to see which songs you have, which are unclear, and store links for the rest. A **playlist link** becomes a Serato crate of the songs you own, and new imports are added to it later. Only the song list is read; no music is downloaded.
@@ -181,15 +201,16 @@ Paste a chart or open a CSV to see which songs you have, which are unclear, and 
 - **YouTube and YouTube Music:** public playlists and albums, and DJ mixes whose description has a timed tracklist. No account needed.
 - **Spotify:** create an app on [Spotify's developer page](https://developer.spotify.com/dashboard) (Spotify asks for a Premium account) with the redirect address `http://127.0.0.1:8898/callback`, paste its Client ID in **Playlist links** and sign in. CrateMate asks only for permission to read playlists. Without this, export the playlist as CSV and use **Compare a song list**.
 
-### Watch folder and Autopilot
-While the app is open, a folder such as Downloads is checked every 20 seconds and new songs are offered for import. With **Autopilot** on, they are imported and tagged by themselves, and added to your playlist and smart crates. Autopilot switches itself off if an import fails.
+### Watch folders and Autopilot
+While the app is open, folders such as Downloads are checked every 20 seconds and new songs are offered for import. With **Autopilot** on, they are imported and tagged by themselves, and added to your playlist and smart crates. Autopilot switches itself off if an import fails.
 
 ### Mood, sound-alikes and the assistant
 <p align="center">
   <img src="docs/screenshot-assistant.png" alt="Assistant" width="860">
 </p>
 
-- **Mood** (Gemini) names the mood of each track from a 25-second clip.
+- **Mood:** each track gets one of five DJ moods from its energy, key, drums and vocals. Gemini can listen to a 25-second clip for the rest.
+- **Compatible next tracks**, under the track view, lists what mixes well after the current song, and why.
 - **Sound-alikes** compares tracks by sound, key, tempo and energy on your own PC.
 - **The assistant** (Gemini) answers questions about your library and suggests crates, searches and tools. It can't change anything itself.
 
@@ -203,6 +224,7 @@ Eight sections in the sidebar hold related pages as tabs. Click a section to ope
 | `Alt+←` `Alt+→`, mouse side buttons | Back and forward |
 | `Ctrl+Enter`, `Ctrl+Shift+Enter` | Preview, or run the tool |
 | `Ctrl+Z` | Undo the last change (asks first) |
+| `F11` | Full screen, without the taskbar |
 | `Space`, `1` … `8`, `←` `→` | Play, jump to a cue, skip 5 seconds |
 
 ### What is sent to Google Gemini
@@ -293,6 +315,14 @@ cratemate --health                             # what is missing or broken
 cratemate --sort-crate "House/Deep"            # harmonic mix order (or --by bpm, energy, artist…)
 cratemate --smart-crates                       # refresh your smart crates in Serato
 cratemate --crate-template genre,decade,energy
+cratemate --organize-crates                    # crates by country, genre, decade, energy, BPM and mood
+cratemate --smart-crate "Island" "90s & 2000s Ugandan Reggae, 95-112 BPM"
+cratemate --crate-list                         # every crate on every drive; also --crate-create, --crate-rename, --crate-delete
+cratemate --crate-repair                       # find missing songs (--relink-only: don't copy them)
+cratemate --folders-to-crates "D:\Music\Sets"
+cratemate --crates-to-folders "House/Deep" --out /media/usb --numbered
+cratemate --crate-command "Organize my Friday crate by genre and then by energy"
+cratemate --crate-sync                         # bring Serato's library in step with the crates
 cratemate --serato-sync                        # write waiting changes (close Serato DJ first)
 cratemate --serato-backups                     # list backups; --restore-serato NAME puts one back
 
