@@ -2,7 +2,25 @@
 
 ## v3.0.0 — Serato, crates, a library browser and an assistant
 
+### Autopilot: drop music, get it done
+- **Drop files, folders, playlists or Serato crates anywhere on the window.** CrateMate cleans the names, finds the tags, checks the sound quality, removes duplicates, sets cue points, writes comments and fills your Serato crates. You see every stage live and can cancel at any time.
+- **One undo** takes back the whole run, or only its last stages. **Preview** shows everything first.
+- On the command line, `cratemate <folder>` now runs Autopilot. The old behaviour is `cratemate <folder> --import-only`.
+
+### Better tags
+- **More sources:** Deezer, MusicBrainz and Discogs, and **AcoustID**, which recognises a song by its sound. Discogs and AcoustID need a free key.
+- **CrateMate keeps looking.** Tracks still missing something are searched again with other spellings and by sound. What can't be found is listed and can be retried.
+- The preview shows which source each tag came from.
+- **Loudness** (LUFS and ReplayGain) is written to the tags, and duplicates found by sound keep the copy with the best real quality.
+
+### A tidier app
+- A calmer sidebar with groups you can fold, and a home page that shows what needs attention.
+- **Track view:** play a song with its waveform, sections, vocals and cues, and correct them on the spot.
+- The library list stays quick with tens of thousands of songs.
+- **Rekordbox and Traktor:** export cues, beatgrids and playlists.
+
 ### Auto-Cue & Energy Crates
+- **Much more accurate sections.** Three listening models, which run on your PC, separate the vocals, drums and bass, find the bars and name the sections.
 - **Auto-Cue & Energy Crates.** CrateMate listens to each track, finds its tempo, bars and sections (Intro, Verse, Buildup, Drop, Breakdown, Outro and more) and sets up to 8 colour-coded Serato hot cues exactly on the beat, in MP3 and FLAC files. Run it on the whole library, on all your Serato crates at once, on one crate, or on a folder or track.
 - **See it and change it first.** The preview shows every track as a coloured timeline with its vocals and cues. Click a section to rename, split or merge it, change its energy, or move a cue.
 - **Cue presets:** Automatic, Mix points, Vocal sections, or your own: CrateMate can **learn from tracks you cued yourself** and repeat your pattern.

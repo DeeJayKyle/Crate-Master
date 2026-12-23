@@ -8,13 +8,13 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB.svg)](https://python.org)
 
-A Windows desktop app (and command-line tool) that cleans up downloaded music files and organizes them into a DJ-ready library. Parses filenames, gets genre, year, artist and title from Google Search (AI), YouTube Music and YouTube, optionally uses Gemini AI for intelligent tagging, and copies everything to your library with clean names and embedded tags. Windows users get a full desktop app with an installer; the command-line version runs on Windows, macOS and Linux.
+A Windows desktop app (and command-line tool) that cleans up downloaded music files and organizes them into a DJ-ready library. Drop music on it and Autopilot cleans the names, finds the tags and covers, checks the sound quality, removes duplicates, sets Serato cue points and fills your Serato crates, all in one run you can undo with one click. Windows users get a full desktop app with an installer; the command-line version runs on Windows, macOS and Linux.
 
 <p align="center">
   <img src="docs/screenshot-dashboard.png" alt="CrateMate desktop app" width="860">
 </p>
 
-**Your originals are never touched.** CrateMate only copies, never moves or deletes source files during import.
+**Your originals are never touched.** CrateMate copies songs into your library; the files you drop stay where they are. Songs already in your library are improved in place, and every change can be undone.
 
 ## Why this exists
 
@@ -29,7 +29,7 @@ CrateMate takes a messy downloads folder and turns it into a clean, tagged, cove
 1. From the [latest release](https://github.com/deejaykyle/crate-master/releases/latest), download **`CrateMate-<version>-Setup.exe`** (or the `.msi` for managed/IT installs).
 2. Run it. It installs for your user only — no admin rights needed — and adds CrateMate to the Start menu.
 
-Everything is included: FFmpeg for FLAC→MP3 and quality analysis, and the spectrum analyser. Every tool has a **Preview** button that shows exactly what would change, destructive steps show the exact files in a confirmation dialog, progress is live with a Cancel button, and **History & trash** undoes any operation. Drag a folder onto the window to import it. Light and dark themes follow Windows.
+Everything is included: FFmpeg, the listening models that find song sections, and the song recogniser. Nothing else needs installing, and the listening happens on your PC. Every tool has a **Preview** button that shows exactly what would change, destructive steps show the exact files in a confirmation dialog, progress is live with a Cancel button, and **History & trash** undoes any operation. Drop music anywhere on the window to start Autopilot. Light and dark themes follow Windows.
 
 **Automatic updates:** CrateMate checks for a new version shortly after it starts and every few hours. When one is ready, a banner shows what's new; click **Install & restart** and it updates in place, keeping your library and settings. Each update is verified with a signature built into the app before it's installed. You can turn off automatic checks, or check now, in **Settings → Updates**.
 
@@ -68,28 +68,39 @@ On first run, a setup wizard walks you through configuring your library path and
 
 ## What it does
 
-For each music file in a source folder:
+Drop files, folders, playlists (`.m3u`, `.m3u8`, `.pls`) or Serato crates on the window, or run `cratemate <folder>`. **Autopilot** starts at once and works through seven stages:
 
-1. **Parses the filename** to extract artist, title, and mix info (Extended Mix, Remix, etc.)
-2. **(Optional) Gemini AI fixing** - sends filenames to Gemini to handle names that regex can't parse
-3. **Falls back to existing ID3/FLAC tags** if the filename is missing info
-4. **Asks Google Search (AI), YouTube Music and YouTube at the same time, as a team.** The first source to answer with both **genre and year** tags the file, fixing **artist and title** when it's sure (cover art too); the others move on to the next file. BPM, key and cues are left to Serato / Rekordbox
-5. **Replaces junk album art** (tiny promo/placeholder images); real artwork is kept if no better art is found
-6. **Copies** the file to `~/Music/DJ_Library/Artist - Title (Mix).ext`
-7. **Writes clean tags** (artist, title, genre, album, year) and embeds high-quality cover art
-8. **Shows import statistics** - files processed, art sources, genre breakdown, total size, duration
+1. **Clean names:** artist, title and mix from the file name, its tags or Gemini. New songs are copied into the library; songs already there are renamed in place.
+2. **Find tags:** genre, year, album and cover from all tag sources, searching harder until the gaps are filled.
+3. **Check sound quality:** finds upscaled files and measures loudness (LUFS and ReplayGain tags).
+4. **Remove duplicates:** compares by name and by sound, and keeps the copy with the best real quality.
+5. **Set cue points:** sections, energy and vocals, with up to 8 Serato hot cues.
+6. **Write comments:** for example `[E8] [Vocal] [16B Intro] Intro→Drop→Outro`.
+7. **Fill Serato crates** by energy, intro length, vocals and genre.
 
-Imports are undoable (`u` in the menu / `--undo` removes the copies). Files already in the library are detected before any online lookups, and files inside the library folder and macOS `._` junk files are skipped automatically. Lookup results are cached on disk (`catalog_cache.json`, 60 days), so re-runs and later *Fix tags* / *Fix covers* passes don't repeat them.
+<p align="center">
+  <img src="docs/screenshot-autopilot.png" alt="Autopilot at work" width="860">
+</p>
+
+The window shows each stage live with its speed, and Cancel stops safely. **Undo** takes back the whole run, or only the last stages. Turn on **Preview** to see everything first without changing a file.
+
+Files with exactly the same content count as one song, whatever their names are.
+
+Lookup results are cached on disk (`catalog.db`, 60 days), so re-runs and later *Fix tags* / *Fix covers* passes don't repeat them.
 
 ## Features
 
 ### Import pipeline
-The core import flow: parse filenames, fetch metadata, copy to library with clean names and full tags. Three tag sources work on every track at once, as a team:
+Import on its own copies songs into the library with clean names and full tags (`--import-only`). These tag sources work together, here and in Autopilot:
 
 | Source | Key | What it gives |
 |--------|-----|---------------|
 | **Google Search (AI)** | Gemini (built in) | Gemini runs a live Google search for the track (the engine behind Google's AI Mode) and reads genre, release year, artist and title from the results. Answers that didn't come from a search are ignored. |
 | **YouTube Music** | none | Official artist and title, the album's release year, cover art |
+| **Deezer** | none | Genre, year and high-resolution covers |
+| **MusicBrainz** | none | Artist, title, release year and genre |
+| **Discogs** | free token | Styles and year, strong on vinyl and club releases |
+| **AcoustID** | free key | Recognises a song by its sound, even when the file name says nothing |
 | **YouTube** | none | Genre from the words in video tags ("tech house", "afrobeats"…); names and year from official videos only |
 
 The first source to answer with both **genre and year** tags the file; the others don't hold it up and move on to the next one. If no source has both, the first answer with either one wins and the others fill the gap. Google is also searched a few tracks **ahead**, several at once (`CRATEMATE_GOOGLE_PARALLEL`, default 4), so its answer is often ready before the file comes up; files already in the library are never searched. Every answer is cached. Each source can be switched off in Settings, and after each run a **Tag sources** summary shows how often each source tagged a file first and how fast it answered.
@@ -103,12 +114,14 @@ The first source to answer with both **genre and year** tags the file; the other
 **Not taken from the internet:** BPM, key, cues and beatgrids — Serato, Rekordbox or Traktor analyse those from the audio.
 
 ### Fix missing covers
-Re-scans the library and fetches album art for any files missing cover images, from YouTube Music (release covers) and YouTube art tracks.
+Re-scans the library and fetches album art for any files missing cover images, from Deezer, YouTube Music and YouTube art tracks.
 
 ### Fix tags
-Updates **genre and year** (and adds cover art where it's missing) for existing library files, using the same race between all sources. **Artist and title** change only on a sure match (see above), and the file is then renamed to match. Duration, BPM and key are never changed. In the desktop app, the preview has a tick box for every change, so you write only what you want. Changes are undoable.
+Updates **genre and year** (and adds cover art where it's missing) for existing library files. Tracks that stay incomplete are searched again with other spellings, by sound and in the catalogues; what still can't be found is kept in a list you can retry (`--retry-tags`). **Artist and title** change only on a sure match (see above), and the file is then renamed to match. Duration, BPM and key are never changed. In the desktop app, the preview has a tick box for every change, so you write only what you want. Changes are undoable.
 
 ### Remove duplicates
+Autopilot also compares how songs sound, and keeps the copy with the best **real** quality, so a true 320 kbps MP3 beats a FLAC made from a 128 kbps file. The Remove duplicates tool works by name:
+
 Finds duplicate tracks using a two-pass matcher: an exact canonical-key pass (strips generic version labels like Original/Extended/Radio/Club and feat. credits, normalizes collaboration separators) followed by a fuzzy pass (≥92% similarity) to catch typos and subtle variations. **Named remixes, VIPs, dubs, acapellas and instrumentals are treated as different tracks**, and titles that differ only by a number ("Part 1" / "Part 2") are never fuzzy-matched. Shows every group first, then asks you to type `YES`. Removed duplicates go to the [CrateMate trash](#trash), so they can be restored with undo. Keeps the highest-quality version (FLAC > AIFF/WAV > M4A > MP3 > OGG, then largest file). Empty folders left behind after deletion are automatically removed.
 
 ### Clean up source folder
@@ -126,11 +139,21 @@ Classifies tracks into ~30 curated electronic music genres using Gemini. Optiona
 ### Auto-Cue & Energy Crates
 Finds each track's tempo, bars and sections, scores its energy 1–10, and writes Serato hot cues (MP3 and FLAC), an energy comment like `[E8] [Vocal] [16B Intro] Intro→Drop→Outro`, and Serato crates sorted by energy, intro length and vocals.
 
+<p align="center">
+  <img src="docs/screenshot-track.png" alt="Track view with waveform, sections and cues" width="860">
+</p>
+
 - **Cues you already have are kept** unless you turn on overwriting. Loops, track colour and existing beatgrids are always kept.
 - **Presets:** `automatic`, `mix_points` (with warnings 16 and 8 bars before the outro), `vocal_sections`, or one learned from tracks you cued yourself.
+- **How it listens:** three open models run on your PC. [Demucs](https://github.com/facebookresearch/demucs) separates drums, bass, vocals and the rest, [Beat This!](https://github.com/CPJKU/beat_this) finds beats and bars, and [All-In-One](https://github.com/mir-aidj/all-in-one) names the sections. A graphics card makes it much faster; without one expect a few minutes per song.
+- **Track view:** play a song, see its waveform, sections and vocals, jump between cues, and correct names or cues before saving.
 - Section names are an estimate made by listening. The desktop app shows them on a timeline where you can correct them before anything is written.
 - Slow songs can be read at double tempo (75 BPM as 150). Files under 30 seconds or over 20 minutes are skipped.
 - Crates are only written while Serato DJ is closed, after a ZIP backup in the settings folder.
+
+### Loudness, Rekordbox and Traktor
+- **Loudness** writes LUFS and ReplayGain tags. The sound itself isn't changed.
+- **Rekordbox and Traktor:** cues, beatgrids and playlists as `rekordbox.xml` or a Traktor `.nml` file you import there.
 
 ### Serato follows your files
 When CrateMate renames, moves, converts, retags or removes a file, your crates and Serato's library are updated too. This happens only while Serato DJ is closed; otherwise the changes wait. Before every write, the crates and Serato's library are saved as a ZIP in the settings folder (the newest 20 are kept), and **Serato backups** restores any of them. The switch to turn this off is on the same page.
@@ -209,16 +232,19 @@ Long-running operations show a single-line progress indicator with counter, ETA,
 ## CLI reference
 
 ```bash
-# Import
-cratemate ~/Downloads/music                    # import with regex parser
-cratemate ~/Downloads/music --gemini           # import with Gemini AI
-cratemate ~/Downloads/music --dry-run          # preview without copying
-cratemate ~/Downloads/music --mp3              # convert FLACs to MP3 during import
+# Autopilot and import
+cratemate ~/Downloads/music                    # Autopilot: all seven stages, one undo
+cratemate set.m3u8 --dry-run                   # preview without changing anything
+cratemate ~/Downloads/music --import-only      # only copy, clean the names and tag
+cratemate ~/Downloads/music --gemini           # import, with Gemini reading the names
+cratemate ~/Downloads/music --mp3              # import and convert FLACs to MP3
 cratemate ~/Downloads/music --library ~/Music/MyLibrary   # custom library path
 
 # Library maintenance
 cratemate --fix-covers                         # fetch missing cover art
-cratemate --fix-tags                           # update tags from Google and YouTube (first wins)
+cratemate --fix-tags                           # update tags from all sources
+cratemate --retry-tags                         # search again for what couldn't be found
+cratemate --fingerprint                        # recognise songs by their sound
 cratemate --remove-dupes                       # remove duplicate tracks
 cratemate --clean-source ~/Downloads/music     # delete already-imported source files
 cratemate --convert-flac                       # batch convert library FLACs to MP3
@@ -232,12 +258,15 @@ cratemate --ai-genres --organize               # tag + move to genre folders
 # Quality analysis
 cratemate --detect-fakes                       # scan lossy files for fake bitrates
 cratemate --detect-fakes --lossless            # also scan FLAC/WAV/AIFF
+cratemate --loudness                           # write LUFS and ReplayGain tags
 
 # Cue points, energy and Serato crates
 cratemate --tracksense                         # whole library: cues + energy comments
 cratemate --tracksense all-crates              # every track in your Serato crates
 cratemate --tracksense "House/Deep" --cue-preset mix_points --serato-crates
 cratemate --tracksense /path/to/folder --overwrite-cues
+cratemate --rekordbox                          # cues, grids and playlists for Rekordbox
+cratemate --traktor                            # the same for Traktor
 cratemate --learn-cues "My cued crate"         # learn a preset, then --cue-preset custom
 
 # Library, Serato and crates
@@ -292,17 +321,22 @@ All config lives in one folder — `~/.config/cratemate/` on macOS/Linux, `%APPD
 | `.env` | API keys |
 | `undo_log.json` | Undo history |
 | `library.db` | Track list, ratings, labels and moods |
+| `catalog.db` | Online lookups and song analyses, so nothing is done twice |
 | Serato backup ZIPs | Your crates and Serato's library, saved before each change |
 
 On first run, a setup wizard walks through everything. Change settings anytime via the `s` menu option.
 
 ### API keys
 
-There is one key, and it's optional: YouTube Music and YouTube need none. Without a Gemini key, Google Search (AI) and the AI tools are skipped. In the desktop app, add it under **Settings → Online services**.
+All keys are optional and free to get: Deezer, MusicBrainz, YouTube Music and YouTube need none. A source without its key is skipped. In the desktop app, add it under **Settings → Online services**.
 
 | Key | Purpose | Get it |
 |-----|---------|--------|
 | `GEMINI_API_KEY` | Google Search (AI) tags, AI filename parsing, batch rename, genre tagging, mood, unclear song matches, assistant | [Google AI Studio](https://aistudio.google.com/apikey) |
+| `ACOUSTID_API_KEY` | Recognise songs by their sound | [Register an application](https://acoustid.org/new-application) and use its API key |
+| `DISCOGS_TOKEN` | Discogs styles and years | [Discogs developer settings](https://www.discogs.com/settings/developers) |
+
+> AcoustID's free service and Deezer's API are for non-commercial use. Ask them first if you plan to sell the app.
 
 > **Google Search (AI) has limits and can cost money.** Grounding with Google Search is a Gemini API feature with a free allowance and then a per-search price ([pricing](https://ai.google.dev/gemini-api/docs/pricing)); every track is one search, cached afterwards. When the key's quota runs out, CrateMate says so once and carries on with YouTube for the rest of the run. Scraping google.com or AI Mode directly isn't supported by Google and would be blocked, so CrateMate doesn't do it.
 
@@ -310,7 +344,7 @@ Copy `.env.example` to `.env` in the config folder and fill in your keys, or use
 
 #### Keys built into a release
 
-So that the app works right after installing, a release can come with keys already included. Add `GEMINI_API_KEY` as a **repository secret** (GitHub → Settings → Secrets and variables → Actions). Release builds (tags and `main`) put them inside the app. They are never committed to the repository or included in branch or pull-request builds. Settings shows them as **Built in**. A key the user saves replaces the built-in one, and removing it switches back.
+So that the app works right after installing, a release can come with keys already included. Add `GEMINI_API_KEY`, `ACOUSTID_API_KEY` or `DISCOGS_TOKEN` as a **repository secret** (GitHub → Settings → Secrets and variables → Actions). Release builds (tags and `main`) put them inside the app. They are never committed to the repository or included in branch or pull-request builds. Settings shows them as **Built in**. A key the user saves replaces the built-in one, and removing it switches back.
 
 > **Built-in keys can be extracted.** Anyone who downloads a public release can pull them out of the program, so treat them as shared. Every user's Google searches count against it: set a spending cap in Google Cloud (or use a free-tier key), watch its usage, and rotate them if they're abused: update the secret and publish a new release.
 
@@ -329,7 +363,8 @@ So that the app works right after installing, a release can come with keys alrea
 | Dependency | Purpose | Install |
 |------------|---------|---------|
 | FFmpeg | FLAC-to-MP3 conversion, bitrate detection | `brew install ffmpeg` / `apt install ffmpeg` / `winget install Gyan.FFmpeg` |
-| numpy, scipy, librosa | Song sections, energy and fake bitrate detection | Installed automatically |
+| fpcalc ([Chromaprint](https://acoustid.org/chromaprint)) | Recognise songs and compare them by sound | In the Windows app; elsewhere `brew install chromaprint` / `apt install libchromaprint-tools` |
+| numpy, scipy, librosa, onnxruntime | Song sections, energy and fake bitrate detection | Installed automatically |
 
 ## Project structure
 
@@ -353,7 +388,7 @@ LICENSE                      # MIT license
 
 The desktop app is a thin, fast native shell around the same tested core the command line uses:
 
-- **Tauri 2 (Rust)** for the window and installer. It uses the WebView2 runtime built into Windows instead of shipping its own browser like Electron, so the app shell itself is only a few MB. Most of the installer is the bundled FFmpeg and the audio engine.
+- **Tauri 2 (Rust)** for the window and installer. It uses the WebView2 runtime built into Windows instead of shipping its own browser like Electron, so the app shell itself is only a few MB. Most of the installer is the listening models, FFmpeg and the audio engine.
 - **React + TypeScript** (Vite) for the interface.
 - **The Python core** (`cratemate/`) runs as a hidden background engine (`cratemate-engine.exe`, built with PyInstaller). It talks to the UI with one JSON message per line: progress, results, confirmation requests and cancel. So every feature works exactly as tested, with no rewrite risk.
 

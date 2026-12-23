@@ -226,7 +226,7 @@ jobs:
           function Count-Lib { @(Get-ChildItem $lib -Recurse -Filter *.mp3 |
                                  Where-Object { $_.FullName -notmatch 'cratemate-trash' }).Count }
 
-          .\dist\CrateMate.exe $in --library $lib
+          .\dist\CrateMate.exe $in --import-only --library $lib
           if ($LASTEXITCODE -ne 0) { throw "import failed" }
           Get-ChildItem $lib -Recurse | Select-Object -ExpandProperty FullName
           if ((Count-Lib) -ne 4) { throw "expected 4 imported tracks, got $(Count-Lib)" }
@@ -261,10 +261,20 @@ jobs:
           $lib = Join-Path $env:RUNNER_TEMP "ff lib"
           New-Item -ItemType Directory -Force $in | Out-Null
           & "$pkg\ffmpeg.exe" -loglevel error -f lavfi -i "sine=frequency=440:duration=20" "$in\Test Artist ZQ - Flac Track ZQ.flac"
-          & "$pkg\CrateMate.exe" $in --library $lib --mp3
+          & "$pkg\CrateMate.exe" $in --import-only --library $lib --mp3
           if (-not (Test-Path "$lib\Test Artist ZQ - Flac Track ZQ.mp3")) { throw "FLAC was not converted to MP3" }
           & "$pkg\CrateMate.exe" --detect-fakes --lossless --library $lib
           if ($LASTEXITCODE -ne 0) { throw "fake-bitrate detection failed" }
+
+          # Autopilot: a messy folder becomes a library, and one undo takes it back.
+          $lib = Join-Path $env:RUNNER_TEMP "auto lib"
+          Rename-Item (Get-ChildItem $in)[0].FullName "01 - test_artist_zq - auto_track_zq.flac"
+          & "$pkg\CrateMate.exe" $in --library $lib --yes
+          if ($LASTEXITCODE -ne 0) { throw "Autopilot failed" }
+          $made = @(Get-ChildItem $lib -File -Recurse -Filter *.flac)
+          if ($made.Count -ne 1 -or $made[0].Name -ne "Test Artist Zq - Auto Track Zq.flac") { throw "Autopilot made: $($made.Name)" }
+          & "$pkg\CrateMate.exe" --undo --yes
+          if (@(Get-ChildItem $lib -File -Recurse -Filter *.flac -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'cratemate-trash' }).Count) { throw "undo left the Autopilot copy" }
           Write-Host "FFmpeg end-to-end test passed"
 
       - name: Checksums

@@ -65,6 +65,14 @@ Everything below ships together as one release, **v3.0.0**. Work happens in stag
 - [x] Assistant chat that only suggests actions
 - [x] Autopilot: import and tag new songs from the watch folder
 
+## Autopilot and accuracy (added later, see [AUTOPILOT_SPEC.md](AUTOPILOT_SPEC.md))
+
+- [x] Seven stages on whatever is dropped, one undo with checkpoints
+- [x] Deezer, MusicBrainz, Discogs and AcoustID, searching until tags are found
+- [x] Listening models for sections, beats and vocals, measured on hand-labelled songs
+- [x] Loudness, duplicates by sound, Rekordbox and Traktor export
+- [x] Drop overlay with live stages, track view with player, tidier sidebar and home page
+
 ## Stage 7: Final release, v3.0.0
 
 - [ ] Full test run on Windows and Linux
