@@ -1,6 +1,6 @@
 # Work plan: CrateMate 3.0
 
-Status: **stage 1 built, waiting for a check in Serato.** Written 23 December 2026.
+Status: **stages 1 to 6 built; stage 7 waits for the owner's hand test and OK.** Written 23 December 2026.
 
 Everything below ships together as one release, **v3.0.0**. Work happens in stages on the development branch. A stage is finished when its tests pass and its boxes are ticked here. No version is published before stage 7.
 
@@ -29,47 +29,47 @@ Everything below ships together as one release, **v3.0.0**. Work happens in stag
 
 ## Stage 2: Serato safety
 
-- [ ] Serato follows files: crates and library are updated after rename, move, convert, remove duplicates and undo
-- [ ] Serato sees new tags: genre and year are written into Serato's library after Fix tags and AI genres
-- [ ] Serato backups page: list and restore
+- [x] Serato follows files: crates and library are updated after rename, move, convert, remove duplicates and undo
+- [x] Serato sees new tags: genre and year are written into Serato's library after Fix tags and AI genres
+- [x] Serato backups page: list and restore
 
 ## Stage 3: Library
 
-- [ ] Track database (SQLite, part of Python, so no extra size)
-- [ ] Library browser: search, sort, filter, edit tags with undo
-- [ ] Several music folders, with offline drives
-- [ ] Library health page
-- [ ] Ratings and own labels
-- [ ] Serato BPM and key; Serato cues and colours shown, with a warning before converting a FLAC that has cues
-- [ ] Music videos
-- [ ] Quick search (Ctrl+K) and shortcuts
+- [x] Track database (SQLite, part of Python, so no extra size)
+- [x] Library browser: search, sort, filter, edit tags with undo
+- [x] Several music folders, with offline drives
+- [x] Library health page
+- [x] Ratings and own labels
+- [x] Serato BPM and key; Serato cues and colours shown, with a warning before converting a FLAC that has cues
+- [x] Music videos
+- [x] Quick search (Ctrl+K) and shortcuts
 
 ## Stage 4: Crates
 
-- [ ] Serato crate manager: rename, move, merge, sort, delete, remove missing tracks
-- [ ] Harmonic crate order (Camelot key, then BPM)
-- [ ] Smart crates from rules, and crate templates such as Genre → Decade → Energy
+- [x] Serato crate manager: rename, move, merge, sort, delete, remove missing tracks
+- [x] Harmonic crate order (Camelot key, then BPM)
+- [x] Smart crates from rules, and crate templates such as Genre → Decade → Energy
 
 ## Stage 5: New music
 
-- [ ] Compare a song list (pasted text or CSV), with store links for missing songs
-- [ ] Playlist links to crates (Spotify, YouTube, YouTube DJ mixes)
-- [ ] Smarter song matching with Gemini for unclear matches
-- [ ] Watch folder
-- [ ] Review changes first: tick or reject each change in Fix tags
+- [x] Compare a song list (pasted text or CSV), with store links for missing songs
+- [x] Playlist links to crates (Spotify, YouTube, YouTube DJ mixes)
+- [x] Smarter song matching with Gemini for unclear matches
+- [x] Watch folder
+- [x] Review changes first: tick or reject each change in Fix tags
 
 ## Stage 6: AI
 
-- [ ] Mood from a 25-second clip (Gemini)
-- [ ] Sound-alikes, and tracks that fit a crate
-- [ ] Assistant chat that only suggests actions
-- [ ] Autopilot: import and tag new songs from the watch folder
+- [x] Mood from a 25-second clip (Gemini)
+- [x] Sound-alikes, and tracks that fit a crate
+- [x] Assistant chat that only suggests actions
+- [x] Autopilot: import and tag new songs from the watch folder
 
 ## Stage 7: Final release, v3.0.0
 
 - [ ] Full test run on Windows and Linux
 - [ ] Hand test on a real Windows PC with real music and Serato, on a **copy** of the library
-- [ ] README, changelog, screenshots, and version 3.0.0 in every version file
+- [x] README, changelog, screenshots, and version 3.0.0 in every version file
 - [ ] Merge to `main`, after the owner's OK
 - [ ] Push the tag `v3.0.0`, after the owner's OK. This builds the installer, publishes the release and offers it to every installed copy through auto-update.
 

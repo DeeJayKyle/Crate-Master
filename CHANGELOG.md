@@ -1,13 +1,41 @@
 # Changelog
 
-## v3.0.0 — in development
+## v3.0.0 — Serato, crates, a library browser and an assistant
 
+### Auto-Cue & Energy Crates
 - **Auto-Cue & Energy Crates.** CrateMate listens to each track, finds its tempo, bars and sections (Intro, Verse, Buildup, Drop, Breakdown, Outro and more) and sets up to 8 colour-coded Serato hot cues exactly on the beat, in MP3 and FLAC files. Run it on the whole library, on all your Serato crates at once, on one crate, or on a folder or track.
 - **See it and change it first.** The preview shows every track as a coloured timeline with its vocals and cues. Click a section to rename, split or merge it, change its energy, or move a cue.
 - **Cue presets:** Automatic, Mix points, Vocal sections, or your own: CrateMate can **learn from tracks you cued yourself** and repeat your pattern.
 - **Energy comments** such as `[E8] [Vocal] [16B Intro] Intro→Drop→Outro` for Serato smart crates. Your own notes stay.
 - **Energy crates in Serato** by energy, intro length and vocals. Your crates are backed up first and never removed.
 - Cues you set yourself are kept unless you choose to overwrite them, and everything can be undone.
+
+### Serato stays in step
+- **Serato follows your files.** When CrateMate renames, moves, converts or removes a file, your crates and Serato's library are updated too, so tracks no longer show up as missing. New tags reach Serato as well. If Serato DJ is open, the changes wait until you close it.
+- **Serato backups** page: your crates and Serato's library are saved before every change, and any backup can be restored with one click.
+- Converting FLACs leaves out tracks that have Serato cue points, unless you say otherwise.
+
+### Your library
+- **Browse library:** search, filter and sort every track, and edit tags one by one or many at once. Shows Serato's BPM, key, track colour and cue points.
+- **Star ratings and your own labels**, kept in CrateMate.
+- **Library health:** what is missing or broken, with the tool that fixes it.
+- **Several music folders**, including drives that aren't always connected, and **music videos**.
+- **Quick search** with Ctrl+K or /.
+
+### Crates
+- **Serato crates** page: create, rename, move, merge, sort, clean and delete crates. **Harmonic mix order** puts tracks next to ones that mix in key at a similar tempo.
+- **Smart crates** from rules, and **crate templates** such as Genre › Decade › Energy.
+
+### New music
+- **Compare a song list:** paste a chart or open a CSV to see which songs you have, with store links for the rest.
+- **Playlist links:** a Spotify or YouTube playlist, or a YouTube DJ mix with a tracklist, becomes a Serato crate of the songs you own. Spotify needs a free setup step and a Premium account. No music is downloaded.
+- **Watch folder** offers new downloads for import. With **Autopilot** they are imported, tagged and put in your playlist and smart crates by themselves.
+- **Review first:** the Fix tags preview has a tick box for every single change.
+
+### AI
+- **Mood:** Gemini listens to 25 seconds of a track and names its mood.
+- **Sound-alikes:** tracks that sound like the one you pick, or that fit a crate. Worked out on your PC.
+- **Assistant:** ask about your music. It suggests crates, searches and tools; nothing changes until you press a button.
 
 ## v2.1.1 — Missing tags are fetched from Google
 

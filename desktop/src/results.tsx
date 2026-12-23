@@ -1,7 +1,7 @@
-import { ReactNode, useMemo } from "react";
+import { ReactNode, useEffect, useMemo, useState } from "react";
 import { ArrowRight, CheckCircle2, ImageOff, ListChecks } from "lucide-react";
-import { formatBytes, Report, Run } from "./store";
-import { Bars, Empty, Stat } from "./ui";
+import { formatBytes, Report, Run, runTask, useStore } from "./store";
+import { Bars, Callout, Empty, Stat } from "./ui";
 
 const COVER_SOURCES: [string, string][] = [
   ["youtube", "YouTube"],
@@ -159,35 +159,82 @@ function topSource(rows: any[]) {
   return top ? top[0] : "—";
 }
 
+const changeKey = (path: string, field: string) => `${path}|${field}`;
+
 function TagResults({ run }: { run: Run }) {
   const rows = of(run, "tag_change");
+  const task = useStore((s) => s.task);
+  const applied = useStore((s) => s.runs["edit_tags"]);
+  const [off, setOff] = useState<Set<string>>(new Set());
+  useEffect(() => setOff(new Set()), [run.tid]);
   if (!rows.length) return null;
+  const review = !!run.options.dry_run && run.status !== "running" && !!rows[0].path;
+  const done = review && applied && applied.startedAt > run.startedAt && applied.options.operation === run.title && applied.status === "done";
+  const toggle = (keys: string[]) => {
+    const next = new Set(off);
+    const on = keys.some((k) => !next.has(k));
+    keys.forEach((k) => (on ? next.add(k) : next.delete(k)));
+    setOff(next);
+  };
+  const total = rows.reduce((a, r) => a + r.changes.length, 0);
+  const apply = () => {
+    const changes: Record<string, Record<string, string>> = {};
+    for (const r of rows)
+      for (const c of r.changes)
+        if (!off.has(changeKey(r.path, c.field))) (changes[r.path] ??= {})[c.field] = c.field === "art" ? r.art : c.new;
+    runTask("edit_tags", { changes, rename: true, operation: run.title });
+  };
   return (
     <>
       <div className="grid grid-3" style={{ marginBottom: 16 }}>
         <Stat label={rows[0].dry_run ? "Tracks to update" : "Tracks updated"} value={rows.length} tone="green" />
-        <Stat label="Fields changed" value={rows.reduce((a, r) => a + r.changes.length, 0)} />
+        <Stat label="Fields changed" value={total} />
         <Stat label="Tagged by" value={topSource(rows)} foot="Source that answered first most often" />
       </div>
-      <Table head={["Track", "Changes"]} count={rows.length}>
-        {rows.slice(0, LIMIT).map((d, i) => (
-          <tr key={i}>
-            <td style={{ width: "36%" }}>{d.file}</td>
-            <td>
-              {d.changes.map((c: any, j: number) => (
-                <div key={j} className="small">
-                  <span className="badge" style={{ marginRight: 8 }}>
-                    {c.field}
-                  </span>
-                  <span className="muted">{c.old || "(empty)"}</span>
-                  <ArrowRight size={12} className="arrow" />
-                  {c.new}
-                  {c.source && <span className="muted"> · {c.source}</span>}
-                </div>
-              ))}
-            </td>
-          </tr>
-        ))}
+      {done ? (
+        <Callout tone="info">The changes you ticked were written. Undo them from History.</Callout>
+      ) : (
+        review && (
+          <div className="row" style={{ marginBottom: 12 }}>
+            <span className="small muted">Untick anything you don't want.</span>
+            <span className="spacer" />
+            <button className="btn sm" onClick={() => setOff(off.size ? new Set() : new Set(rows.flatMap((r) => r.changes.map((c: any) => changeKey(r.path, c.field)))))}>
+              {off.size ? "Tick all" : "Untick all"}
+            </button>
+            <button className="btn primary sm" disabled={!!task || off.size === total} onClick={apply} data-testid="apply-ticked">
+              Write {total - off.size} change(s)
+            </button>
+          </div>
+        )
+      )}
+      <Table head={[...(review ? [""] : []), "Track", "Changes"]} count={rows.length}>
+        {rows.slice(0, review ? rows.length : LIMIT).map((d, i) => {
+          const keys = d.changes.map((c: any) => changeKey(d.path, c.field));
+          return (
+            <tr key={i} className={review && keys.every((k: string) => off.has(k)) ? "rejected" : ""}>
+              {review && (
+                <td style={{ width: 30 }}>
+                  <input type="checkbox" aria-label={`All changes to ${d.file}`} checked={!keys.every((k: string) => off.has(k))} onChange={() => toggle(keys)} />
+                </td>
+              )}
+              <td style={{ width: "36%" }}>{d.file}</td>
+              <td>
+                {d.changes.map((c: any, j: number) => (
+                  <label key={j} className="small" style={{ display: "block", opacity: off.has(keys[j]) ? 0.45 : 1 }}>
+                    {review && <input type="checkbox" style={{ marginRight: 8 }} aria-label={`${c.field} of ${d.file}`} checked={!off.has(keys[j])} onChange={() => toggle([keys[j]])} />}
+                    <span className="badge" style={{ marginRight: 8 }}>
+                      {c.field === "art" ? "cover" : c.field}
+                    </span>
+                    <span className="muted">{c.old || "(empty)"}</span>
+                    <ArrowRight size={12} className="arrow" />
+                    {c.field === "art" ? "new cover" : c.new}
+                    {c.source && <span className="muted"> · {c.source}</span>}
+                  </label>
+                ))}
+              </td>
+            </tr>
+          );
+        })}
       </Table>
     </>
   );
@@ -307,6 +354,7 @@ function ConvertResults({ run }: { run: Run }) {
     </>
   );
 }
+STATUS.cued = ["Has cues, kept", "amber"];
 STATUS.mp3_exists = ["MP3 exists", ""];
 STATUS.preview_convert = ["Would convert", "accent"];
 

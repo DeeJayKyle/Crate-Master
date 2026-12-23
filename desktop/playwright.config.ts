@@ -29,6 +29,9 @@ if (fresh) {
   fs.writeFileSync(path.join(root, "config", "config.json"), JSON.stringify({ library_dir: lib, serato_dir: path.join(root, "_Serato_") }));
 }
 
+// Other ports let two test files run side by side.
+const port = Number(process.env.UI_PORT ?? 1420);
+const bridge = Number(process.env.BRIDGE_PORT ?? 1421);
 const chromium = "/opt/pw-browsers/chromium";
 
 export default defineConfig({
@@ -36,7 +39,7 @@ export default defineConfig({
   timeout: 60_000,
   workers: 1,
   use: {
-    baseURL: "http://127.0.0.1:1420",
+    baseURL: `http://127.0.0.1:${port}`,
     viewport: { width: 1360, height: 860 },
     trace: "off",
     launchOptions: fs.existsSync(chromium) ? { executablePath: chromium } : {},
@@ -44,10 +47,10 @@ export default defineConfig({
   webServer: [
     {
       command: "node scripts/dev-bridge.mjs",
-      port: 1421,
-      env: { CRATEMATE_CONFIG_DIR: path.join(root, "config") },
+      port: bridge,
+      env: { CRATEMATE_CONFIG_DIR: path.join(root, "config"), BRIDGE_PORT: String(bridge) },
       reuseExistingServer: false,
     },
-    { command: "npx vite --host 127.0.0.1", port: 1420, reuseExistingServer: false },
+    { command: `npx vite --host 127.0.0.1 --port ${port}${process.env.UI_PORT ? " --bypass-lock" : ""}`, env: { BRIDGE_PORT: String(bridge) }, port, reuseExistingServer: false },
   ],
 });

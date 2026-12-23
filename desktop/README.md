@@ -6,6 +6,8 @@ background process (`cratemate_engine.py --serve`, shipped as `cratemate-engine.
 
 ```
 src/              React UI — App.tsx (shell, dock, dialogs), pages.tsx, results.tsx, tools.tsx
+src/library.tsx, crates.tsx, newmusic.tsx, ai.tsx   The pages that are not simple tools (list: nav.ts)
+src/tracks.tsx    Track table and the useEngine hook they share
 src/engine.ts     Connection to the engine (Tauri events in the app, HTTP bridge in a browser)
 src/store.ts      App state: engine status, running task, progress, results, toasts
 src-tauri/        Rust shell: starts the engine sidecar and passes messages through

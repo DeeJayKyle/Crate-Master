@@ -6217,13 +6217,13 @@ def _read_track(path: Path, folder: Path, serato: dict | None = None) -> dict:
     row = {"path": str(path), "pkey": _path_key(str(path)), "folder": str(folder),
            "name": path.name, "size": st.st_size, "mtime": st.st_mtime_ns,
            "kind": "video" if path.suffix.lower() in VIDEO_EXTENSIONS else "audio",
-           "artist": f_artist, "title": f_title, "mix": mix, "album": "", "genre": "",
+           "artist": f_artist, "title": f_title + (f" ({mix})" if mix else ""), "mix": mix, "album": "", "genre": "",
            "year": None, "bpm": None, "key": "", "comment": "", "duration": None,
            "bitrate": None, "has_art": 0, "cues": "[]", "color": "", "error": "",
            "missing": 0}
     try:
         mf = mediafile.MediaFile(str(path))
-        row.update(artist=(mf.artist or f_artist).strip(), title=(mf.title or f_title).strip(),
+        row.update(artist=(mf.artist or f_artist).strip(), title=(mf.title or row["title"]).strip(),
                    album=mf.album or "", genre=mf.genre or "", year=mf.year or None,
                    bpm=float(mf.bpm) if mf.bpm else None, key=mf.initial_key or "",
                    comment=mf.comments or "", duration=mf.length or None,
@@ -8020,7 +8020,7 @@ C_GRAY = "\033[38;5;244m"
 C_BLUE = "\033[38;5;69m"
 C_BLUE_LT = "\033[38;5;111m"
 
-VERSION = "v2.1.1"
+VERSION = "v3.0.0"
 
 # ── SPLASH LOGO ────────────────────────────────────────────────────────────
 

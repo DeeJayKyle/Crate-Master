@@ -9,7 +9,7 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
-    proxy: { "/bridge": "http://127.0.0.1:1421" },
+    proxy: { "/bridge": `http://127.0.0.1:${process.env.BRIDGE_PORT ?? 1421}` },
   },
   build: { target: "es2022", chunkSizeWarningLimit: 1000 },
 });

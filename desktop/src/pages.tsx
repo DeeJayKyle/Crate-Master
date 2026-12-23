@@ -27,11 +27,13 @@ import {
   Wrench,
 } from "lucide-react";
 import { RunResults } from "./results";
-import { AppState, formatBytes, formatSeconds, KeyName, openPath, refresh, Run, runKey, runTask, setGenres, setGoogleMode, setKey, setLibrary, setTagSourcesDisabled, useStore } from "./store";
+import { AppState, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setGenres, setGoogleMode, setKey, setLibrary, setTagSourcesDisabled, useStore } from "./store";
 import { Need, ToolDef, TOOLS } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
 import { SectionColorsCard } from "./autocue";
+import { MusicFoldersCard } from "./library";
+import { PAGES } from "./nav";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
 
 export type Nav = (page: string) => void;
@@ -351,7 +353,7 @@ export function Dashboard({ nav }: { nav: Nav }) {
             </div>
           </div>
           <div className="grid grid-3">
-            {TOOLS.map((t) => {
+            {[...TOOLS, ...PAGES].map((t) => {
               const I = t.icon;
               return (
                 <button key={t.id} className="tile" onClick={() => nav(t.id)} data-testid={`tile-${t.id}`}>
@@ -511,15 +513,6 @@ const KEYS: { name: KeyName; label: string; help: string; url: string }[] = [
   { name: "GEMINI_API_KEY", label: "Gemini API key", help: "Powers Google Search (AI) tags, AI name fixing, batch rename and genre tagging.", url: "https://aistudio.google.com/apikey" },
 ];
 
-async function openUrl(url: string) {
-  try {
-    const { open } = await import("@tauri-apps/plugin-shell");
-    await open(url);
-  } catch {
-    window.open(url, "_blank", "noopener");
-  }
-}
-
 function KeyRow({ k, state }: { k: (typeof KEYS)[number]; state?: { set: boolean; masked: string; builtin?: boolean } }) {
   const [value, setValue] = useState("");
   const [saving, setSaving] = useState(false);
@@ -610,6 +603,8 @@ export function SettingsPage() {
           {app && <span className="small muted">{app.track_count.toLocaleString()} tracks</span>}
         </div>
       </div>
+
+      <MusicFoldersCard />
 
       <div className="card">
         <div className="card-title">

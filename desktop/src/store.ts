@@ -29,6 +29,10 @@ export interface AppState {
   section_defaults: Record<string, string>;
   history: { operation: string; timestamp: string; count: number }[];
   trash: { files: number; bytes: number };
+  serato: { found: boolean; follow: boolean; waiting: number };
+  music_folders: { path: string; online: boolean }[];
+  watch: { folder: string; on: boolean; autopilot: boolean; gemini: boolean; mp3: boolean; new: number };
+  spotify: boolean;
   task: TaskInfo | null;
 }
 
@@ -85,6 +89,16 @@ export interface Store {
   quitAsk: boolean;
   dragging: boolean;
   drop: { page: string; value: string; seq: number } | null;
+  /** Goes up when files or crates may have changed; pages then read again. */
+  rev: number;
+  /** What the next page should show (a filter, a track, a crate). */
+  browse: Browse | null;
+}
+
+export interface Browse {
+  filters: Record<string, string | number | string[] | undefined>;
+  similar?: string;
+  similarCrate?: string;
 }
 
 const MAX_LOG = 4000;
@@ -102,6 +116,8 @@ let state: Store = {
   quitAsk: false,
   dragging: false,
   drop: null,
+  rev: 0,
+  browse: null,
 };
 
 const subscribers = new Set<() => void>();
@@ -188,6 +204,14 @@ function onMessage(msg: EngineMessage) {
       });
       break;
     }
+    case "changed":
+      set((s) => ({ rev: s.rev + 1 }));
+      refresh();
+      break;
+    case "watch":
+      if (msg.more) toast({ tone: "info", title: `${msg.new} new song(s) in your watch folder`, body: "Open Watch folder to import them." });
+      refresh();
+      break;
     case "confirm":
       set({ confirm: { cid: Number(msg.cid), text: String(msg.text), tid: state.task?.tid ?? null } });
       break;
@@ -199,6 +223,7 @@ function onMessage(msg: EngineMessage) {
         const run = key ? s.runs[key] : undefined;
         return {
           task: null,
+          rev: s.rev + 1,
           progress: null,
           confirm: null,
           runs: run ? { ...s.runs, [key!]: { ...run, status, error: msg.error as string | null, seconds: Number(msg.seconds) } } : s.runs,
@@ -330,6 +355,20 @@ export async function setSectionColors(colors: Record<string, string> | null) {
 
 export async function openPath(path?: string, create = false) {
   await engine.call("open_path", { path, create });
+}
+
+export async function openUrl(url: string) {
+  try {
+    const { open } = await import("@tauri-apps/plugin-shell");
+    await open(url);
+  } catch {
+    window.open(url, "_blank", "noopener");
+  }
+}
+
+/** Tell the page that opens next what to show. */
+export function browse(b: Partial<Browse>) {
+  set({ browse: { filters: {}, ...b } });
 }
 
 export function clearLogs() {

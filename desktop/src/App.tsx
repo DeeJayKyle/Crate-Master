@@ -12,6 +12,7 @@ import {
   LayoutDashboard,
   Loader2,
   RefreshCw,
+  Search,
   Settings,
   Square,
   Terminal,
@@ -24,6 +25,12 @@ import { answerConfirm, cancelTask, clearLogs, configureDrop, dismissToast, form
 import { Dashboard, HistoryPage, SettingsPage, ToolPage } from "./pages";
 import { AutoCuePage } from "./autocue";
 import { TOOLS, toolById } from "./tools";
+import { AssistantPage, MoodPage, SimilarPage } from "./ai";
+import { BackupsPage, CratesPage, SmartPage } from "./crates";
+import { HealthPage, LibraryPage } from "./library";
+import { PAGES } from "./nav";
+import { PlaylistsPage, SongsPage, WatchPage } from "./newmusic";
+import { Palette } from "./palette";
 import { dismissUpdate, installUpdate, useUpdate } from "./updater";
 
 function usePage(): [string, (p: string) => void] {
@@ -58,7 +65,9 @@ function Sidebar({ page, nav }: { page: string; nav: (p: string) => void }) {
   const connected = useStore((s) => s.connected);
   const task = useStore((s) => s.task);
   const version = useStore((s) => s.app?.version);
-  const groups = ["Add music", "Library", "AI & analysis"] as const;
+  const groups = ["Add music", "Library", "Serato", "AI & analysis"] as const;
+  const fresh = useStore((s) => s.app?.watch.new ?? 0);
+  const pages = (g: string) => PAGES.filter((p) => p.group === g).map((p) => item(p.id, p.id === "watch" && fresh ? `${p.title} (${fresh})` : p.title, p.icon, !!task && !!p.tasks?.includes(task.name)));
   const item = (id: string, label: string, Icon: any, running = false) => (
     <button key={id} className={`nav-item ${page === id ? "active" : ""}`} onClick={() => nav(id)} data-testid={`nav-${id}`}>
       <Icon size={17} />
@@ -78,10 +87,13 @@ function Sidebar({ page, nav }: { page: string; nav: (p: string) => void }) {
         </div>
       </div>
       {item("dashboard", "Dashboard", LayoutDashboard)}
+      {pages("")}
       {groups.map((g) => (
         <div key={g}>
           <div className="nav-group">{g}</div>
+          {g !== "AI & analysis" && pages(g)}
           {TOOLS.filter((t) => t.group === g).map((t) => item(t.id, t.title, t.icon, task?.name === t.task || (t.id === "auto-cue" && !!task?.name.startsWith("tracksense"))))}
+          {g === "AI & analysis" && pages(g)}
         </div>
       ))}
       <div className="nav-group">Manage</div>
@@ -127,6 +139,9 @@ function TopBar({ nav }: { nav: (p: string) => void }) {
       </button>
       <button className="btn ghost sm" onClick={() => nav("settings")}>
         Change
+      </button>
+      <button className="btn ghost sm quick" onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }))} data-testid="quick-search">
+        <Search size={14} /> Search <span className="kbd">Ctrl K</span>
       </button>
     </header>
   );
@@ -424,6 +439,20 @@ function EngineDown() {
   );
 }
 
+const PAGE_VIEWS: Record<string, (nav: (p: string) => void) => React.ReactNode> = {
+  assistant: (nav) => <AssistantPage nav={nav} />,
+  watch: () => <WatchPage />,
+  songs: () => <SongsPage />,
+  playlists: () => <PlaylistsPage />,
+  library: (nav) => <LibraryPage nav={nav} />,
+  health: (nav) => <HealthPage nav={nav} />,
+  crates: (nav) => <CratesPage nav={nav} />,
+  smart: () => <SmartPage />,
+  backups: () => <BackupsPage />,
+  similar: () => <SimilarPage />,
+  mood: (nav) => <MoodPage nav={nav} />,
+};
+
 export default function App() {
   const [page, nav] = usePage();
   const tool = toolById(page);
@@ -452,6 +481,8 @@ export default function App() {
             <AutoCuePage nav={nav} />
           ) : tool ? (
             <ToolPage key={tool.id} tool={tool} nav={nav} />
+          ) : PAGE_VIEWS[page] ? (
+            PAGE_VIEWS[page](nav)
           ) : page === "history" ? (
             <HistoryPage />
           ) : page === "settings" ? (
@@ -462,6 +493,7 @@ export default function App() {
         </main>
         <Dock />
       </div>
+      <Palette nav={nav} />
       <ConfirmDialog />
       <QuitDialog />
       <DropOverlay page={page} />

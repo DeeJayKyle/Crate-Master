@@ -40,7 +40,7 @@ test("remove duplicates: preview, confirm, undo", async ({ page }) => {
   await expect(page.getByTestId("confirm")).toBeVisible();
   await page.getByTestId("confirm-no").click();
   await expect(page.getByTestId("confirm")).toBeHidden();
-  await expect(page.getByTestId("toast").filter({ hasText: "Nothing was changed" })).toBeVisible();
+  await expect(page.getByTestId("toast").filter({ hasText: "was cancelled before any files were touched" })).toBeVisible();
   await expect(page.getByTestId("run")).toBeEnabled();
   expect(countMp3(lib)).toBe(4);
 

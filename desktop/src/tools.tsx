@@ -85,7 +85,7 @@ export const TOOLS: ToolDef[] = [
     title: "Fix tags",
     short: "Fill in genre, year, artist and title.",
     description:
-      "Updates genre, year, artist and title (and adds missing artwork) from Google Search (AI), YouTube Music and YouTube — all asked at once, the first to answer tags the track. Artist and title change only on a sure match, and the file is renamed to match with its mix kept. Album, BPM, key and cue data are never touched.",
+      "Updates genre, year, artist and title (and adds missing artwork) from Google Search (AI), YouTube Music and YouTube — all asked at once, the first to answer tags the track. Preview first to tick exactly the changes you want. Album, BPM, key and cue data are never touched.",
     icon: Tags,
     group: "Library",
     needs: ["library"],
@@ -105,7 +105,7 @@ export const TOOLS: ToolDef[] = [
     needs: ["library"],
     preview: true,
     action: "Find covers",
-    steps: ["Finds tracks with no embedded artwork.", "Asks all five sources at once.", "Embeds the first cover found."],
+    steps: ["Finds tracks with no embedded artwork.", "Asks the sources at once.", "Embeds the first cover found."],
   },
   {
     id: "duplicates",
@@ -131,7 +131,8 @@ export const TOOLS: ToolDef[] = [
     icon: FileAudio,
     group: "Library",
     needs: ["library", "ffmpeg"],
-    options: [{ key: "keep", title: "Keep the original FLAC files", help: "Leave each FLAC next to its new MP3 instead of moving it to the trash." }],
+    options: [{ key: "keep", title: "Keep the original FLAC files", help: "Leave each FLAC next to its new MP3 instead of moving it to the trash." },
+      { key: "cued", title: "Also convert FLACs that have Serato cues", help: "Off: they stay FLAC, because an MP3 can't take the cue points along." }],
     preview: true,
     action: "Convert FLACs",
     steps: ["Finds FLAC files that don't have an MP3 yet.", "Encodes 320 kbps CBR with FFmpeg and checks the output.", "Moves the FLAC to the trash (unless you keep it)."],

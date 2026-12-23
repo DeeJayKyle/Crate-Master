@@ -106,7 +106,7 @@ The first source to answer with both **genre and year** tags the file; the other
 Re-scans the library and fetches album art for any files missing cover images, from YouTube Music (release covers) and YouTube art tracks.
 
 ### Fix tags
-Updates **genre and year** (and adds cover art where it's missing) for existing library files, using the same race between all sources. Artist, title, album and filenames are never changed, nor are duration, BPM or key. Changes are undoable.
+Updates **genre and year** (and adds cover art where it's missing) for existing library files, using the same race between all sources. **Artist and title** change only on a sure match (see above), and the file is then renamed to match. Duration, BPM and key are never changed. In the desktop app, the preview has a tick box for every change, so you write only what you want. Changes are undoable.
 
 ### Remove duplicates
 Finds duplicate tracks using a two-pass matcher: an exact canonical-key pass (strips generic version labels like Original/Extended/Radio/Club and feat. credits, normalizes collaboration separators) followed by a fuzzy pass (≥92% similarity) to catch typos and subtle variations. **Named remixes, VIPs, dubs, acapellas and instrumentals are treated as different tracks**, and titles that differ only by a number ("Part 1" / "Part 2") are never fuzzy-matched. Shows every group first, then asks you to type `YES`. Removed duplicates go to the [CrateMate trash](#trash), so they can be restored with undo. Keeps the highest-quality version (FLAC > AIFF/WAV > M4A > MP3 > OGG, then largest file). Empty folders left behind after deletion are automatically removed.
@@ -115,7 +115,7 @@ Finds duplicate tracks using a two-pass matcher: an exact canonical-key pass (st
 Finds files in a source folder that already have a matching copy (same artist, title **and** version) in the library and offers to delete them. Requires explicit typed confirmation, and removed files go to a `.cratemate-trash` folder inside the source folder (undoable). Files inside the library itself are never considered, even if the library lives inside the source folder.
 
 ### FLAC to MP3 conversion
-Convert FLAC files to 320kbps CBR MP3 using FFmpeg. Available during import (`--mp3` flag) or as a batch operation on existing library files (`--convert-flac`, add `--keep-flac` to keep the originals). Preserves all tags and cover art. Replaced FLACs go to the trash, so the whole conversion can be undone.
+Convert FLAC files to 320kbps CBR MP3 using FFmpeg. Available during import (`--mp3` flag) or as a batch operation on existing library files (`--convert-flac`, add `--keep-flac` to keep the originals). Preserves all tags and cover art. FLACs with Serato cue points are left alone, because the MP3 would lose them (`--convert-cued` converts them too). Replaced FLACs go to the trash, so the whole conversion can be undone.
 
 ### Batch rename (Gemini AI)
 Re-parses existing library filenames using Gemini AI and renames files with cleaner names. Updates artist/title tags to match. Undoable.
@@ -132,11 +132,50 @@ Finds each track's tempo, bars and sections, scores its energy 1–10, and write
 - Slow songs can be read at double tempo (75 BPM as 150). Files under 30 seconds or over 20 minutes are skipped.
 - Crates are only written while Serato DJ is closed, after a ZIP backup in the settings folder.
 
+### Serato follows your files
+When CrateMate renames, moves, converts, retags or removes a file, your crates and Serato's library are updated too. This happens only while Serato DJ is closed; otherwise the changes wait. Before every write, the crates and Serato's library are saved as a ZIP in the settings folder (the newest 20 are kept), and **Serato backups** restores any of them. The switch to turn this off is on the same page.
+
+### Browse library and Library health
+<p align="center">
+  <img src="docs/screenshot-library.png" alt="Browse library" width="860">
+</p>
+
+A list of every track, kept in `library.db` in the settings folder and updated with **Scan library**. Search, filter by genre, key (including keys that mix), BPM, energy, year, stars, mood or label, and edit tags for one or many tracks. BPM, key, colours and cue points come from Serato. **Library health** counts missing files, unreadable files, gaps in tags, missing covers, low bitrates and crates with missing tracks. More music folders can be added in Settings; tracks on a drive that isn't connected stay listed. Music videos (MP4, MOV, MKV and others) are listed too.
+
+### Serato crates, smart crates and templates
+Create, rename, move, merge, sort, clean and delete crates. The **harmonic mix order** places tracks so that neighbours mix in key at a similar tempo. **Smart crates** fill themselves from rules (genre, BPM, energy, stars, label, mood…). A **template** makes a crate for each combination of up to three details, such as House › 1990s › 04-06 Groove. Your music files are never touched, and every change can be undone.
+
+### Compare a song list and Playlist links
+Paste a chart or open a CSV to see which songs you have, which are unclear, and store links for the rest. A **playlist link** becomes a Serato crate of the songs you own, and new imports are added to it later. Only the song list is read; no music is downloaded.
+
+- **YouTube and YouTube Music:** public playlists and albums, and DJ mixes whose description has a timed tracklist. No account needed.
+- **Spotify:** create an app on [Spotify's developer page](https://developer.spotify.com/dashboard) (Spotify asks for a Premium account) with the redirect address `http://127.0.0.1:8898/callback`, paste its Client ID in **Playlist links** and sign in. CrateMate asks only for permission to read playlists. Without this, export the playlist as CSV and use **Compare a song list**.
+
+### Watch folder and Autopilot
+While the app is open, a folder such as Downloads is checked every 20 seconds and new songs are offered for import. With **Autopilot** on, they are imported and tagged by themselves, and added to your playlist and smart crates. Autopilot switches itself off if an import fails.
+
+### Mood, sound-alikes and the assistant
+<p align="center">
+  <img src="docs/screenshot-assistant.png" alt="Assistant" width="860">
+</p>
+
+- **Mood** (Gemini) names the mood of each track from a 25-second clip.
+- **Sound-alikes** compares tracks by sound, key, tempo and energy on your own PC.
+- **The assistant** (Gemini) answers questions about your library and suggests crates, searches and tools. It can't change anything itself.
+
+### What is sent to Google Gemini
+| Feature | Sent |
+|---------|------|
+| Tags, filename fixing, AI genres | Artist, title and file name |
+| Unclear song matches | The song names and the closest file names |
+| Mood | A 25-second clip, without the track's name or tags |
+| Assistant | Your question, library totals, crate names, and names and tags of the tracks it looks up. No audio or file locations |
+
 ### Fake bitrate detection (experimental)
 Spectral analysis to identify files that claim to be high-quality but were transcoded from lower bitrate sources. Uses FFT-based frequency cutoff detection with confidence scoring. Requires FFmpeg and numpy.
 
 ### Undo
-Every operation that changes files can be undone: import, fix tags (tags **and** filenames), remove duplicates, clean up source folder, FLAC conversion, batch rename and AI genre tagging/organizing. Undo keeps a history of the last 20 operations — press `u` (or run `--undo`) repeatedly to step further back; each step shows what it will reverse and asks for `YES`. Undo never overwrites a file that has since reappeared at the original location. History is stored in the config folder (`undo_log.json`).
+Every operation that changes files can be undone: import, fix tags (tags **and** filenames), tag edits, cue points, crate changes, remove duplicates, clean up source folder, FLAC conversion, batch rename and AI genre tagging/organizing. Undo keeps a history of the last 20 operations — press `u` (or run `--undo`) repeatedly to step further back; each step shows what it will reverse and asks for `YES`. Undo never overwrites a file that has since reappeared at the original location. History is stored in the config folder (`undo_log.json`).
 
 ### Trash
 CrateMate never deletes your music outright. Duplicates, cleaned-up source files and converted FLACs are moved to a hidden `.cratemate-trash` folder on the same drive (instant, no copying), where undo can restore them. They don't count as library tracks. When you're happy, **`t` Empty trash** (or `--empty-trash`) frees the space for good — undo steps that relied on those files are removed from the history at the same time.
@@ -161,6 +200,8 @@ Long-running operations show a single-line progress indicator with counter, ETA,
   AI & Analysis
   8  AI genre tagging (Gemini)
   9  Detect fake bitrates (experimental)
+  10 Auto-Cue & Energy Crates
+  11 Library health
 
   o  Open library   u  Undo last   t  Empty trash   s  Settings   q  Quit
 ```
@@ -177,7 +218,7 @@ cratemate ~/Downloads/music --library ~/Music/MyLibrary   # custom library path
 
 # Library maintenance
 cratemate --fix-covers                         # fetch missing cover art
-cratemate --fix-tags                           # update tags from all five sources (first wins)
+cratemate --fix-tags                           # update tags from Google and YouTube (first wins)
 cratemate --remove-dupes                       # remove duplicate tracks
 cratemate --clean-source ~/Downloads/music     # delete already-imported source files
 cratemate --convert-flac                       # batch convert library FLACs to MP3
@@ -198,6 +239,24 @@ cratemate --tracksense all-crates              # every track in your Serato crat
 cratemate --tracksense "House/Deep" --cue-preset mix_points --serato-crates
 cratemate --tracksense /path/to/folder --overwrite-cues
 cratemate --learn-cues "My cued crate"         # learn a preset, then --cue-preset custom
+
+# Library, Serato and crates
+cratemate --scan                               # update the track list
+cratemate --health                             # what is missing or broken
+cratemate --sort-crate "House/Deep"            # harmonic mix order (or --by bpm, energy, artist…)
+cratemate --smart-crates                       # refresh your smart crates in Serato
+cratemate --crate-template genre,decade,energy
+cratemate --serato-sync                        # write waiting changes (close Serato DJ first)
+cratemate --serato-backups                     # list backups; --restore-serato NAME puts one back
+
+# New music
+cratemate --compare wishlist.csv               # which songs you have
+cratemate --playlist "https://music.youtube.com/playlist?list=..."
+cratemate --import-new                         # import what's new in the watch folder
+
+# Mood and sound-alikes
+cratemate --moods                              # Gemini listens to 25 seconds of each track
+cratemate --similar "Artist - Title.mp3"
 
 # Undo & trash
 cratemate --undo                               # reverse the most recent operation (repeat to go back further)
@@ -231,7 +290,9 @@ All config lives in one folder — `~/.config/cratemate/` on macOS/Linux, `%APPD
 |------|---------|
 | `config.json` | Library path and preferences |
 | `.env` | API keys |
-| `undo_log.json` | Last operation undo data |
+| `undo_log.json` | Undo history |
+| `library.db` | Track list, ratings, labels and moods |
+| Serato backup ZIPs | Your crates and Serato's library, saved before each change |
 
 On first run, a setup wizard walks through everything. Change settings anytime via the `s` menu option.
 
@@ -241,7 +302,7 @@ There is one key, and it's optional: YouTube Music and YouTube need none. Withou
 
 | Key | Purpose | Get it |
 |-----|---------|--------|
-| `GEMINI_API_KEY` | Google Search (AI) tags, AI filename parsing, batch rename, genre tagging | [Google AI Studio](https://aistudio.google.com/apikey) |
+| `GEMINI_API_KEY` | Google Search (AI) tags, AI filename parsing, batch rename, genre tagging, mood, unclear song matches, assistant | [Google AI Studio](https://aistudio.google.com/apikey) |
 
 > **Google Search (AI) has limits and can cost money.** Grounding with Google Search is a Gemini API feature with a free allowance and then a per-search price ([pricing](https://ai.google.dev/gemini-api/docs/pricing)); every track is one search, cached afterwards. When the key's quota runs out, CrateMate says so once and carries on with YouTube for the rest of the run. Scraping google.com or AI Mode directly isn't supported by Google and would be blocked, so CrateMate doesn't do it.
 
