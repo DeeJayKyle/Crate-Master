@@ -146,9 +146,60 @@ def _tracksense_cached(filepath: Path) -> tuple[str, dict | None]:
             not key.startswith(f"{TRACKSENSE_CACHE_PREFIX}{version}:"):
         key = f"{TRACKSENSE_CACHE_PREFIX}{version}:{_audio_fingerprint(filepath)}"
         _remember_audio(filepath, key)
-    entry = cache.get(key)
-    data = entry.get("ts") if isinstance(entry, dict) else None
-    return key, data if isinstance(data, dict) else None
+    return key, analysis_of(key)
+
+
+# ── corrections: sections put right by hand stay right ──
+#
+# They are kept in catalog.db by the sound's own hash, apart from the analysis: so
+# they outlive renaming, moving, new tags and a new analysis.
+
+def _edit_key(key: str) -> str:
+    """tracksense:4:sha1-… -> tracksense:edit:sha1-…"""
+    return f"{TRACKSENSE_CACHE_PREFIX}edit:{key[len(TRACKSENSE_CACHE_PREFIX):].partition(':')[2]}"
+
+
+def analysis_of(key: str | None) -> dict | None:
+    """A stored analysis with the user's corrections in place of what was heard."""
+    entry = catalog().get(key) if key else None
+    ts = entry.get("ts") if isinstance(entry, dict) else None
+    return _corrected(key, ts) if isinstance(ts, dict) else None
+
+
+def _corrected(key: str, ts: dict) -> dict:
+    saved = (catalog().get(_edit_key(key)) or {}).get("marks")
+    downs = ts.get("downbeats")
+    if not saved or not downs:
+        return ts
+    marks, used = [], set()
+    for m in saved:  # by time: another analysis may count its bars differently
+        bar = min(range(len(downs)), key=lambda i: abs(downs[i] - m["sec"]))
+        if bar not in used:
+            used.add(bar)
+            marks.append({"label": m["label"], "bar": bar, "energy": m.get("energy")})
+    return {**ts, "marks": marks, "heard_marks": ts["marks"]}
+
+
+def save_sections(filepath: str | Path, ts: dict, marks: list[dict]) -> dict | None:
+    """Keep corrected sections; an empty list goes back to the detected ones.
+    Returns an undo action, or None when nothing changes."""
+    key = _edit_key(_tracksense_cached(Path(filepath))[0])
+    before = (catalog().get(key) or {}).get("marks")
+    after = [{"label": section_label(m["label"]), "sec": ts["downbeats"][int(m["bar"])],
+              "energy": m.get("energy")} for m in sorted(marks, key=lambda m: int(m["bar"]))] or None
+    if after == before:
+        return None
+    catalog()[key] = {"t": int(time.time()), "marks": after}
+    return {"type": "sections", "path": str(filepath), "key": key, "before": before, "after": after}
+
+
+def _undo_sections(a: dict) -> str | None:
+    now = (catalog().get(a["key"]) or {}).get("marks")
+    if now != a["after"]:
+        return f"Skipped: the sections of {Path(a['path']).name} were changed again since"
+    catalog()[a["key"]] = {"t": int(time.time()), "marks": a["before"]}
+    save_catalog_cache()
+    return None
 
 
 def _decode_mono(filepath: Path):
@@ -431,7 +482,7 @@ def analyze_tracksense(filepath: str | Path, use_cache: bool = True, tick=None) 
     ts["sections"] = [{k: v for k, v in s.items() if k != "color"}
                       for s in build_sections(ts)["sections"]]
     catalog()[key] = {"t": int(time.time()), "ts": ts}
-    return json.loads(json.dumps(ts))
+    return json.loads(json.dumps(_corrected(key, ts)))
 
 
 def _check_length(dur: float) -> None:
@@ -602,7 +653,7 @@ def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
     vocals = ts["vocal_segments"]
     stems = ts.get("bar_stems")  # only with the listening models
 
-    def section(label, start, end, bar, bars, energy):
+    def section(label, start, end, bar, bars, energy, by_hand=False):
         # Sung bars: at least a quarter of the bar has a voice in it.
         lines = [*downs[bar:bar + bars], end] if bars else [start, end]
         sung = sum(sum(max(0.0, min(z, b) - max(y, a)) for a, b in vocals) >= 0.25 * (z - y)
@@ -611,7 +662,7 @@ def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
                 "start_bar": bar, "bar_count": bars, "bar_length": f"{bars}B" if bars else "",
                 "stem_energy": {k: round(sum(v[bar:bar + bars]) / bars, 2)
                                 for k, v in stems.items()} if stems and bars else None,
-                "energy_1_to_10": energy,
+                "energy_1_to_10": energy, "energy_set": by_hand,
                 "has_vocals": sung > 0 and sung >= VOCAL_SHARE * max(1, len(lines) - 1),
                 "color": colors[label]}
 
@@ -626,7 +677,8 @@ def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
                   else max(1, min(10, round(1 + 9 * sum(part) / len(part)))))
         end = downs[stop] if stop < n else max(trim_b, downs[-1])
         start = downs[m["bar"]] if i or trim_a > 0 else 0.0
-        out.append(section(m["label"], start, end, m["bar"], stop - m["bar"], energy))
+        out.append(section(m["label"], start, end, m["bar"], stop - m["bar"], energy,
+                           bool(m["energy"])))
     if trim_b < ts["duration"] - 0.05:
         out.append(section("Trim", trim_b, ts["duration"], n, 0, 1))
 
@@ -983,9 +1035,12 @@ def _cue_rules_at(track: dict, sec: float) -> list[tuple[str, int, int]]:
 def tracksense_payload(filepath: Path, ts: dict, preset: str = "automatic",
                        pin_to_slots: bool = True, edit: dict | None = None) -> dict:
     """Everything the preview shows for one track. ``edit`` holds changes made
-    there: {"sections": [{label, bar, energy?}], "cues": [{slot, bar, name?}]}."""
+    there: {"sections": [{label, bar, energy?}] (empty: as detected), "cues": [{slot, bar, name?}]}."""
     edit = edit or {}
-    track = build_sections(ts, edit.get("sections"))
+    if edit.get("sections") == []:  # back to what was heard
+        ts = {**ts, "marks": ts.get("heard_marks", ts["marks"]), "heard_marks": None}
+    track = build_sections(ts, edit.get("sections") or None)
+    track["corrected"] = bool(edit.get("sections") or ts.get("heard_marks"))
     cues = (_manual_cues(track, edit["cues"]) if edit.get("cues") is not None
             else generate_magic_cues(track, preset, pin_to_slots))
     by_bar = {c["bar"]: c["slot"] for c in cues}
@@ -1146,6 +1201,11 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
                 if not dry_run:
                     status = "analyzed"
                     key = _tracksense_cached(f)[0]
+                    marks = ((edits or {}).get(str(f)) or {}).get("sections")
+                    action = save_sections(f, ts, marks) if marks is not None else None
+                    if action:
+                        undo_actions.append(action)
+                        status = "written"
                     if write_cues and can_cue:
                         grid = (track["bpm"], track["downbeats"]) if track["steady"] else (None, None)
                         result, action = write_serato_cues(f, track["cues"], *grid,

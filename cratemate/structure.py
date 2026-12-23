@@ -183,6 +183,82 @@ def measure(stems, downbeats, end: float):
     return bars, sung
 
 
+def _notes(x, edges, parts: int = 8):
+    """The notes in each eighth of a bar, as 12 loudnesses: bars x parts x 12."""
+    import numpy as np
+    from scipy import fft
+    n = len(x) // 4
+    x = x[:n * 4].reshape(n, 4).mean(axis=1).astype(np.float32)  # 11 kHz is enough for notes
+    sr, size = SR / 4, 4096
+    freqs = np.arange(size // 2 + 1) * sr / size
+    use = (freqs > 80) & (freqs < 2000)
+    pitch = np.round(12 * np.log2(freqs[use] / 440) + 69).astype(int) % 12
+    to_note = (pitch[None] == np.arange(12)[:, None]).astype(np.float32)
+    at = np.concatenate([a + (b - a) * (np.arange(parts) + 0.5) / parts for a, b in zip(edges, edges[1:])])
+    start = np.clip((at * sr).astype(int) - size // 2, 0, max(0, n - size))
+    window = np.hanning(size).astype(np.float32)
+    out = np.zeros((len(at), 12), np.float32)
+    if n < size:
+        return out.reshape(-1, parts, 12)
+    for a in range(0, len(at), 256):  # in parts, to keep memory low
+        frames = x[start[a:a + 256, None] + np.arange(size)] * window
+        out[a:a + 256] = np.sqrt(np.abs(fft.rfft(frames, axis=1))[:, use]) @ to_note.T
+    return out.reshape(-1, parts, 12)
+
+
+# How long a repeat must be, and how much more alike than the song is anyway.
+REPEAT_BARS, REPEAT_FLOOR, REPEAT_SPAN = 6, 0.25, 0.3
+REPEAT_NAMES, REPEAT_CUTS = 0.5, 1.0   # how much the repeats weigh against the bar itself
+
+
+def repeats(stems, downbeats, end: float):
+    """How surely bar j is bar i again, 0-1: the same melody and chords, for six
+    bars in a row. A song's second verse and chorus say what the first ones are."""
+    import numpy as np
+    n = len(downbeats)
+    edges = np.append(downbeats, end)
+    parts = []
+    for x in (stems[3], stems[1].astype(np.int32) + stems[2]):
+        notes = _notes(x, edges)
+        loud = np.linalg.norm(notes, axis=2, keepdims=True)
+        notes = notes - notes.mean(axis=2, keepdims=True)
+        notes = notes / (np.linalg.norm(notes, axis=2, keepdims=True) + 1e-6)
+        notes = notes * np.minimum(1, loud / (np.percentile(loud, 75) + 1e-6))
+        parts.append(notes.reshape(n, -1))
+    v = np.concatenate(parts, axis=1)
+    v = v / (np.linalg.norm(v, axis=1, keepdims=True) + 1e-6)
+    same = v @ v.T
+    run = np.zeros((n, n))
+    size = REPEAT_BARS
+    for k in range(size, n):           # along each diagonal: k bars apart
+        d = np.diagonal(same, k)
+        if len(d) < size:
+            break
+        total = np.concatenate([[0], np.cumsum(d)])
+        means = (total[size:] - total[:-size]) / size
+        best = np.full(len(d), -1.0)
+        for o in range(size):          # the best stretch of six that holds this bar
+            best[o:o + len(means)] = np.maximum(best[o:o + len(means)], means)
+        i = np.arange(len(d))
+        run[i, i + k] = run[i + k, i] = best
+    apart = run[np.triu_indices(n, size)]
+    if not len(apart):
+        return run
+    base = float(np.median(apart))
+    return np.clip((run - base - REPEAT_FLOOR) / REPEAT_SPAN, 0, 1)
+
+
+def _shared(row, again, weight: float):
+    """Each bar's value, averaged with those of the bars it repeats."""
+    import numpy as np
+    row = np.atleast_2d(row)
+    power = again ** 2
+    total = power.sum(axis=1)
+    others = row @ power.T / np.maximum(total, 1e-9)
+    w = weight * np.minimum(1, total)
+    return row * (1 - w) + others * w
+
+
 def _scaled(db, top: float, depth: float):
     import numpy as np
     return np.clip(1 + (db - top) / depth, 0, 1)
@@ -204,7 +280,7 @@ def _shift(row, width: int):
 SOFT = 0.12   # score of a turn that splits an overlong stretch
 
 
-def boundaries(cut, labels, bars: dict, downbeats, longest: int = 32) -> list[int]:
+def boundaries(cut, labels, bars: dict, downbeats, longest: int = 32, again=None) -> list[int]:
     """The bars where a new section starts, always at a bar line. A stretch of
     ``longest`` bars or more is split at its clearest turn, even a soft one."""
     import numpy as np
@@ -213,6 +289,9 @@ def boundaries(cut, labels, bars: dict, downbeats, longest: int = 32) -> list[in
     reach = max(1, int(gap * FPS / 2))
     at = np.round(np.asarray(downbeats) * FPS).astype(int)
     heard = np.array([cut[max(0, a - reach):a + reach + 1].max(initial=0) for a in at])
+    if again is not None:
+        # A change heard in one round of the song is a change in the others too.
+        heard = np.maximum(heard, _shared(heard, again, REPEAT_CUTS)[0])
     levels = np.stack([_scaled(bars[k], np.percentile(bars[k], 95), 24)
                        for k in ("drums", "bass", "other")] + [bars["sung"]])
     change = np.abs(_shift(levels, 4)).sum(axis=0)
@@ -227,7 +306,7 @@ def boundaries(cut, labels, bars: dict, downbeats, longest: int = 32) -> list[in
     cuts = [0]
     for i in np.argsort(-score, kind="stable"):
         i = int(i)
-        if score[i] < 0.22:
+        if score[i] < 0.2:
             break
         if heard[i] < 0.03 and change[i] < 1.0:
             continue
@@ -396,7 +475,21 @@ def _name_club(segs: list[dict], quiet: float, loud: float, top: float) -> None:
         s["label"] = label
 
 
+def _verse_or_chorus(segs: list[dict]) -> None:
+    """The model leans to "verse" in some songs and to "chorus" in others. Within one
+    song the two lie well apart, so the middle between them decides."""
+    import numpy as np
+    sung = [s for s in segs if s["sung"] > 0.2 and s["label"] in ("Verse", "Chorus")]
+    lean = [float(np.log((s["odds"]["Chorus"] + 0.02) / (s["odds"]["Verse"] + 0.02))) for s in sung]
+    if len(lean) < 3 or max(lean) - min(lean) < 1.2:
+        return
+    middle = float(np.clip(0.8 * (max(lean) + min(lean)) / 2, -1.2, 1.2))
+    for s, x in zip(sung, lean):
+        s["label"] = "Chorus" if x > middle else "Verse"
+
+
 def _name_pop(segs: list[dict], quiet: float, loud: float, top: float) -> None:
+    _verse_or_chorus(segs)
     for i, s in enumerate(segs):
         label = s["label"]
         if label == "Intro" and i and any(x["label"] != "Intro" for x in segs[:i]):
@@ -665,7 +758,11 @@ def analyse(heard: dict, mix) -> dict:
 
     pop, club = per_bar(heard["pop"]), per_bar(heard["club"])
     is_club = heard["is_club"] >= 0.5
-    cuts = boundaries(heard["cut"], club if is_club else pop, bars, downs, 32 if is_club else 24)
+    again = repeats(stems, downs, end)
+    if not is_club:
+        pop = _shared(pop, again, REPEAT_NAMES)
+    cuts = boundaries(heard["cut"], club if is_club else pop, bars, downs, 32 if is_club else 24,
+                      None if is_club else again)
     marks = name_sections(cuts, dict(zip(POP_LABELS, pop)), dict(zip(CLUB_LABELS, club)),
                           heard["is_club"], bars)
     kicks = bars["drums"] > np.percentile(bars["drums"], 95) - 8

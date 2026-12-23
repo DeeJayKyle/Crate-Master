@@ -271,6 +271,58 @@ def test_every_type_can_be_reached():
     assert seen | {"Pre-Chorus", "Bridge"} == set(cm.SECTION_LABELS)
 
 
+# ── repeats ──
+
+def test_a_round_of_the_song_that_comes_back_is_recognised():
+    rng = np.random.default_rng(5)
+    bar = int(4 * BEAT * SR)
+    t = np.arange(bar // 4) / SR
+    def tune(bars):      # a melody: four notes a bar
+        return np.concatenate([np.sin(2 * np.pi * 220 * 2 ** (k / 12) * t) for k in rng.integers(0, 12, 4 * bars)])
+    a, b, c = tune(8), tune(8), tune(8)
+    song = np.concatenate([a, b, c, a, b])
+    stems = np.zeros((4, len(song)), np.int16)
+    stems[3] = song * 12000
+    downs = np.arange(40) * len(a) / 8 / SR
+    again = structure.repeats(stems, downs, len(song) / SR)
+    assert all(again[i, i + 24] > .9 for i in range(16))       # a and b, 24 bars later
+    assert again[16:24].max() < .3                             # c comes once
+    assert np.allclose(again, again.T)
+    # What is heard clearly in one round counts in the other.
+    cut = np.zeros(40)
+    cut[8] = .8
+    assert structure._shared(cut, again, 1.0)[0][32] > .7
+    assert structure._shared(cut, again, 1.0)[0][20] < .1
+
+
+def test_a_change_the_model_missed_in_the_second_round_is_found():
+    """Bars 0-15 come again as 16-31. Nothing gets louder or quieter at bar 24, so
+    only the first round can tell that something new starts there."""
+    n = 32
+    downs = np.arange(n) * 2.0
+    cut = np.zeros(int(n * 2.0 * structure.FPS))
+    for bar, sure in ((0, .9), (8, .8), (16, .9), (24, .02)):
+        cut[int(bar * 2 * structure.FPS)] = sure
+    level = {k: np.zeros(n) for k in ("drums", "bass", "other", "sung")}
+    again = np.zeros((n, n))
+    for i in range(16):
+        again[i, i + 16] = again[i + 16, i] = 1
+    labels = np.ones((2, n)) / 2
+    assert structure.boundaries(cut, labels, level, downs) == [0, 8, 16]
+    assert structure.boundaries(cut, labels, level, downs, again=again) == [0, 8, 16, 24]
+
+
+def test_each_song_has_its_own_line_between_verse_and_chorus():
+    def seg(v, c):
+        return {"sung": .9, "label": "Chorus" if c > v else "Verse", "odds": {"Verse": v, "Chorus": c}}
+    shy = [seg(.9, .02), seg(.5, .4), seg(.9, .03), seg(.52, .38), seg(.3, .6)]
+    structure._verse_or_chorus(shy)
+    assert [s["label"] for s in shy] == ["Verse", "Chorus", "Verse", "Chorus", "Chorus"]
+    alike = [seg(.55, .4), seg(.5, .42), seg(.6, .35)]        # one kind only: nothing to compare
+    structure._verse_or_chorus(alike)
+    assert {s["label"] for s in alike} == {"Verse"}
+
+
 # ── bars and phrases ──
 
 def test_boundaries_heard_off_the_beat_snap_to_the_nearest_downbeat():

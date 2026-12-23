@@ -2,7 +2,7 @@
 // and corrections that are written to the file.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AudioWaveform, ChevronRight, Loader2, Mic2, Pause, PencilLine, Play, RotateCcw, Save, Volume2, X } from "lucide-react";
-import { about, clock, Cue, Edit, ink, Section, SectionEditor, Track as Analysed } from "./autocue";
+import { about, clock, Corrected, Cue, Edit, ink, Section, SectionEditor, Track as Analysed } from "./autocue";
 import { SectionJumps, SectionMeter } from "./sections";
 import { engine } from "./engine";
 import { usePersisted } from "./pages";
@@ -409,8 +409,9 @@ export function Inspector({ track, onClose, onTags, onPlay }: { track: Track; on
             {busy ? <Loader2 size={15} className="spin" /> : <AudioWaveform size={15} />} Find sections and cues
           </button>
         )}
+        {analysed && <Corrected track={analysed} edit={edit ?? undefined} onEdit={change} />}
         <span className="small muted ellipsis" style={{ flex: 1 }}>
-          {busy && progress ? progress.message : !data ? got.error : !analysed ? failed ? `No sections found: ${failed}` : `Listens to the whole track once${hardware?.hardware ? ` (${hardware.hardware})` : ""}. Nothing is written.` : showing === "file" ? "These cues are stored in the file. Pick “Suggested” to change them." : edit ? "Changed. Save to write it to the file." : "Click a section to correct it, or an empty pad to set a cue."}
+          {busy && progress ? progress.message : !data ? got.error : !analysed ? failed ? `No sections found: ${failed}` : `Listens to the whole track once${hardware?.hardware ? ` (${hardware.hardware})` : ""}. Nothing is written.` : showing === "file" ? "These cues are stored in the file. Pick “Suggested” to change them." : edit ? "Changed. Save to write the cues to the file and keep your sections." : "Click a section to correct it, or an empty pad to set a cue."}
         </span>
         {edit && (
           <button className="btn ghost" onClick={() => change(null).then(() => setEdited(null))}>
@@ -418,8 +419,8 @@ export function Inspector({ track, onClose, onTags, onPlay }: { track: Track; on
           </button>
         )}
         {analysed && showing === "new" && (
-          <button className="btn primary" disabled={!!task || !analysed.can_cue} title={analysed.can_cue ? "Undo from History" : "This file type can't hold cues"} onClick={save} data-testid="ins-save">
-            <Save size={15} /> {own.length ? "Replace cues in the file" : "Save to the file"}
+          <button className="btn primary" disabled={!!task || !(analysed.can_cue || edit?.sections)} title={analysed.can_cue ? "Undo from History" : edit?.sections ? "Keeps your sections in CrateMate; this file type can't hold cues" : "This file type can't hold cues"} onClick={save} data-testid="ins-save">
+            <Save size={15} /> {!analysed.can_cue ? "Save sections" : own.length ? "Replace cues in the file" : "Save to the file"}
           </button>
         )}
       </div>

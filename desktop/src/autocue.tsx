@@ -14,6 +14,8 @@ export interface Section {
   start_bar: number;
   bar_count: number;
   energy_1_to_10: number;
+  /** The energy was set by hand. */
+  energy_set?: boolean;
   has_vocals: boolean;
   /** 0–1 per stem; null without the listening models. */
   stem_energy?: Record<"drums" | "bass" | "vocals" | "other", number> | null;
@@ -57,6 +59,8 @@ export interface Track {
   vocal_out?: Point | null;
   comment_preview: string;
   serato_crates: string[];
+  /** Its sections were corrected by hand. */
+  corrected?: boolean;
   has_cues: boolean;
   can_cue: boolean;
 }
@@ -435,10 +439,11 @@ function TrackCard({ track: t, edit, editable, skip, onSkip, onEdit }: { track: 
         <span className="badge">{t.vocal_tag === "Vocal" ? "Vocal" : "Instrumental"}</span>
         {label && <span className={`badge ${tone}`}>{label}</span>}
         {editable && edit && (
-          <button className="btn ghost sm" onClick={() => onEdit(null)} title="Go back to what was detected">
+          <button className="btn ghost sm" onClick={() => onEdit(null)} title="Drop the changes made here">
             <RotateCcw size={13} /> Reset
           </button>
         )}
+        {editable && <Corrected track={t} edit={edit} onEdit={onEdit} />}
         {editable && (
           <button className="btn ghost sm" onClick={onSkip}>
             {skip ? "Include" : "Skip"}
@@ -498,10 +503,23 @@ function TrackCard({ track: t, edit, editable, skip, onSkip, onEdit }: { track: 
   );
 }
 
+/** Shown on tracks whose sections were put right by hand; one click goes back to the detected ones. */
+export function Corrected({ track, edit, onEdit }: { track: Track; edit?: Edit; onEdit: (e: Edit | null) => void }) {
+  if (!track.corrected || edit?.sections) return null;
+  return (
+    <span className="badge accent" title="Your corrections are kept, also when the track is analysed again or moved" data-testid="corrected">
+      Sections corrected
+      <button className="link" onClick={() => onEdit({ ...edit, sections: [] })} data-testid="use-detected">
+        Use detected
+      </button>
+    </span>
+  );
+}
+
 export function SectionEditor({ track: t, section: s, edit, onEdit, move }: { track: Track; section: Section; edit?: Edit; onEdit: (e: Edit | null) => void; move: (bar: number | null) => void }) {
   const colors = useStore((st) => st.app?.section_defaults) ?? {};
   const [bar, setBar] = useState(0); // offset inside the section
-  const marks: Mark[] = edit?.sections ?? t.sections.filter((x) => x.bar_count > 0).map((x) => ({ label: x.label, bar: x.start_bar }));
+  const marks: Mark[] = edit?.sections?.length ? edit.sections : t.sections.filter((x) => x.bar_count > 0).map((x) => ({ label: x.label, bar: x.start_bar, ...(x.energy_set ? { energy: x.energy_1_to_10 } : {}) }));
   const i = marks.findIndex((m) => m.bar === s.start_bar);
   const cues = edit?.cues ?? t.cues.map(({ slot, bar: b, name }) => ({ slot, bar: b, name }));
   const here = s.start_bar + bar;

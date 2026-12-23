@@ -114,6 +114,15 @@ test("preview changes nothing until you say so; the track player checks the cues
   await expect(page.getByTestId("ins-pad-2")).not.toContainText("Set here");
   await expect(page.getByTestId("ins-pads")).toContainText("Bridge");
 
+  // The correction is still there when the track is opened again, and can be dropped
+  await page.getByTestId("ins-close").click();
+  await page.getByTestId("track-row").click();
+  await expect(page.getByTestId("ins-section").filter({ hasText: "Bridge" })).toHaveCount(1);
+  await expect(page.getByTestId("corrected")).toBeVisible();
+  await page.getByTestId("use-detected").click();
+  await expect(page.getByTestId("ins-section").filter({ hasText: "Breakdown" })).toHaveCount(1);
+  await expect(page.getByTestId("corrected")).toHaveCount(0);
+
   // Take back both steps and the option
   await page.getByTestId("nav-history").click();
   await expect(page.getByTestId("history-rows").locator("tr").first()).toContainText("cue");

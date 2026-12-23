@@ -275,6 +275,62 @@ def test_edits_relabel_split_and_place_cues(club_ts):
         cm.build_sections(club_ts, [{"label": "Nope", "bar": 0}])
 
 
+# ── corrections stay ──
+
+def labels(p):
+    return [s["label"] for s in p["sections"] if s["label"] != "Trim"]
+
+
+def test_corrected_sections_are_kept_everywhere(lib, monkeypatch):
+    mp3 = lib / "DJ - Song.mp3"
+    heard = cm.tracksense_payload(mp3, cm.analyze_tracksense(mp3))
+    marks = [{"label": s["label"], "bar": s["start_bar"]} for s in heard["sections"] if s["bar_count"]]
+    marks[1] = {"label": "Vocal Break", "bar": 16, "energy": 9}
+    edits = {str(mp3): {"sections": marks}}
+    cm.auto_cue(lib, dry_run=True, targets=[mp3], edits=edits)
+    assert "corrected" in heard and not heard["corrected"]
+    assert labels(cm.tracksense_payload(mp3, cm.analyze_tracksense(mp3)))[1] == "Verse"  # only a preview
+
+    cm.auto_cue(lib, targets=[mp3], edits=edits)
+    cm.catalog().close()
+    moved = lib / "Elsewhere.mp3"
+    mp3.rename(moved)
+    p = cm.tracksense_payload(moved, cm.analyze_tracksense(moved))
+    assert labels(p)[1] == "Vocal Break" and p["corrected"]
+    assert p["sections"][2]["energy_1_to_10"] == 9 and p["sections"][2]["energy_set"]
+
+    # A new version listens again, and counts its bars from one bar later.
+    raw = cm.catalog().get(cm._tracksense_cached(moved)[0])["ts"]
+    assert [m["label"] for m in raw["marks"]][1] == "Verse"              # what was heard is untouched
+    shifted = {**raw, "downbeats": raw["downbeats"][1:], "bar_energy": raw["bar_energy"][1:]}
+    monkeypatch.setattr(cm.tracksense, "_SIMPLE_VERSION", 99)
+    monkeypatch.setattr(cm.tracksense, "TRACKSENSE_VERSION", 99)
+    monkeypatch.setattr(cm.tracksense.neural, "neural_ready", lambda: False)
+    monkeypatch.setattr(cm.tracksense, "_simple_analysis", lambda f: json.loads(json.dumps(shifted)))
+    again = cm.build_sections(cm.analyze_tracksense(moved))
+    at = next(s for s in again["sections"] if s["label"] == "Vocal Break")
+    assert at["start_bar"] == 15 and at["start_sec"] == raw["downbeats"][16]
+
+
+def test_corrections_can_be_undone_or_dropped(lib):
+    mp3 = lib / "DJ - Song.mp3"
+    edit = {"sections": [{"label": "Intro", "bar": 0}, {"label": "Solo", "bar": 16}]}
+    now = lambda: labels(cm.tracksense_payload(mp3, cm._tracksense_cached(mp3)[1]))  # noqa: E731
+    first = now()
+    cm.auto_cue(lib, targets=[mp3], edits={str(mp3): edit})
+    assert now() == ["Intro", "Solo"]
+    # Seeing and then writing what was detected drops the correction ...
+    ts = cm._tracksense_cached(mp3)[1]
+    p = cm.tracksense_payload(mp3, ts, edit={"sections": []})
+    assert labels(p) == first and not p["corrected"] and now() == ["Intro", "Solo"]
+    cm.auto_cue(lib, targets=[mp3], edits={str(mp3): {"sections": []}})
+    assert now() == first
+    cm.undo_last_operation()                                # ... and undo brings it back
+    assert now() == ["Intro", "Solo"]
+    cm.undo_last_operation()
+    assert now() == first and cm.read_serato_cues(mp3) == []
+
+
 # ── Serato tags ──
 
 def test_markers2_layout():

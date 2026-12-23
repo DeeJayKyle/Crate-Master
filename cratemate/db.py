@@ -332,7 +332,7 @@ def _live_fields(path: Path, row, serato: dict | None) -> dict:
     out["decade"] = decade_of(row["year"])
     cache = catalog()
     known = cache.get(f"{TRACKSENSE_CACHE_PREFIX}file:{path}") or {}
-    ts = (cache.get(known.get("key")) or {}).get("ts")
+    ts = analysis_of(known.get("key"))
     m = re.search(r"\[E(\d+)\] \[(Vocal|Inst)\w*\] \[(\d+)B Intro\]", row["comment"] or "")
     if m:  # as written, with the user's corrections
         out.update(energy=int(m[1]), vocal=m[2], intro=int(m[3]))
@@ -764,7 +764,7 @@ def _link() -> None:
     from .moods import mood_hint, mood_named
     from .tracksense import track_mood
     global SERATO_CUE_EXTENSIONS, _RawTags, _change_links, _crate_paths, _drive_root, \
-        _field_text, build_sections, find_serato_dirs, list_serato_crates, parse_serato_markers2, \
+        _field_text, analysis_of, build_sections, find_serato_dirs, list_serato_crates, parse_serato_markers2, \
         read_serato_database, serato_cues_from
     from .dj_export import (
         SERATO_CUE_EXTENSIONS, _RawTags, _change_links, _drive_root, _field_text,
@@ -772,4 +772,4 @@ def _link() -> None:
         serato_cues_from,
     )
     from .crates import _crate_paths
-    from .tracksense import build_sections
+    from .tracksense import analysis_of, build_sections

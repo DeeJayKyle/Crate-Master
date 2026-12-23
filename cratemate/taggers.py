@@ -1690,7 +1690,7 @@ def _mood_clip(path: Path) -> bytes:
     start = None
     cache = catalog()
     known = cache.get(f"{TRACKSENSE_CACHE_PREFIX}file:{path}") or {}
-    ts = (cache.get(known.get("key")) or {}).get("ts")
+    ts = analysis_of(known.get("key"))
     if ts:
         try:
             s = build_sections(ts)["sections"]
@@ -1777,5 +1777,5 @@ def detect_moods(paths: list[str] | None = None, again: bool = False, limit: int
 def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
-    global build_sections
-    from .tracksense import build_sections
+    global analysis_of, build_sections
+    from .tracksense import analysis_of, build_sections

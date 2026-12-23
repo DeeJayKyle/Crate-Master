@@ -4,6 +4,8 @@
 
 - **14 section types for DJs:** Intro, Build-Up, Drop, Main Drop, Verse, Pre-Chorus, Chorus, Breakdown, Bridge, Solo, Instrumental, Vocal Break, Fade Out and Outro. "Groove", "Post-Chorus" and "Break" are gone; saved cue presets and corrections that use them still work.
 - **Sections in whole phrases.** Every section starts exactly on a downbeat, and lengths of 4, 8 or 16 bars are preferred unless the change is clearly heard elsewhere.
+- **More accurate sections in songs.** Verses and choruses that come back are recognised by their melody and chords, so a change heard in one round is found in the others, and each song decides for itself where verse ends and chorus begins.
+- **Your corrections stay.** Sections you rename, split or merge are kept when you save, also after renaming or moving the file or analysing it again. "Use detected" goes back, and Undo works.
 - **Each section shows its drums, bass, vocals and other energy,** and a microphone where someone sings.
 - **Better cues.** The automatic and mix-point presets now mark Mix-In, Mix-Out, and where vocals come in and go out. Your own cues are still kept unless you choose to overwrite them.
 - **Track view:** bar lengths on the waveform, a section meter that counts the bars to the next section while you play, and a button for every kind of section.
