@@ -10,11 +10,12 @@ from pathlib import Path
 import mediafile
 
 from .core import (
+    _hold,
     C_DIM, C_GREEN, C_RESET, C_YELLOW, FORMAT_RANK, _SUBPROCESS_FLAGS, _end_progress, _report,
     _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint, find_audio_files,
 )
 from .media import open_media
-from .undo import _save_undo, tag_snapshot
+from .undo import UndoLog, _save_undo, tag_snapshot
 from .db import catalog, save_catalog_cache
 from .audio_quality import (
     CUTOFF_TO_BITRATE, LOSSLESS_EXTENSIONS, _check_numpy, classify_quality, detect_spectral_cutoff,
@@ -163,10 +164,11 @@ def tag_loudness(targets: list[str | Path], dry_run: bool = False, quality: bool
         print("  No audio files found")
         return {"files": 0, "written": 0, "failed": 0, "fake": 0}
     print(f"\n  Measuring loudness of {len(files)} track(s)")
-    undo: list[dict] = []
+    undo: list[dict] = UndoLog("Loudness tags")
     failed = fake = 0
 
     def look(f: Path) -> tuple[dict | None, dict | None]:
+        _hold()
         return measure_loudness(f), true_quality(f) if quality else None
 
     progress = _start_progress(len(files), "Measuring loudness")
@@ -305,7 +307,8 @@ def sound_groups(files: list[Path], tick=None) -> tuple[list[list[Path]], dict]:
     prints: dict[Path, dict] = {}
     pool = concurrent.futures.ThreadPoolExecutor(max(1, min(8, os.cpu_count() or 2)))
     try:
-        for i, (f, fp) in enumerate(zip(files, pool.map(audio_fingerprint, files)), 1):
+        for i, (f, fp) in enumerate(zip(files, pool.map(
+                lambda f: _hold() or audio_fingerprint(f), files)), 1):
             if fp and len(fp["raw"]) >= 40:
                 prints[f] = fp
             if tick:

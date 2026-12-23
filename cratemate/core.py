@@ -157,6 +157,7 @@ class _Hooks:
     progress = None   # callable(dict)
     report = None     # callable(kind: str, data: dict)
     cancelled = None  # callable() -> bool
+    hold = None       # callable() -> seconds waited; returns once the task isn't paused
 
 
 HOOKS = _Hooks()
@@ -168,7 +169,13 @@ def _report(kind: str, **data) -> None:
         HOOKS.report(kind, data)
 
 
+def _hold() -> float:
+    """Wait here while the task is paused."""
+    return HOOKS.hold() if HOOKS.hold else 0.0
+
+
 def _hook_progress(p) -> None:
+    p._started_at += _hold()  # a pause isn't slowness
     if HOOKS.cancelled and HOOKS.cancelled():
         raise OperationCancelled()
     if HOOKS.progress:

@@ -16,7 +16,7 @@ from .core import (
     find_audio_files, get_library_dir, load_config, save_config,
 )
 from .media import REMUXED, VIDEO_EXTENSIONS, content_id, open_media, sound_hash
-from .undo import _save_undo
+from .undo import UndoLog, _save_undo
 from .loudness import measure_loudness
 from .db import TRACKSENSE_CACHE_PREFIX, camelot_key, catalog, fold_bpm, save_catalog_cache, user_mood
 from .crate_manager import axis_crates_for
@@ -1214,7 +1214,7 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
         print("  DRY RUN — no files will be changed\n")
 
     done = kept = failed = cued = commented = 0
-    undo_actions: list[dict] = []
+    undo_actions: list[dict] = UndoLog("Auto-cue & energy")
     members: dict[str, list[Path]] = {}
     flow: dict[str, dict] = {}
     plan: list[dict] = []
@@ -1228,6 +1228,7 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
 
     def listen(j: int) -> dict:
         def tick(share: float, stage: str) -> None:
+            core._hold()
             if stop.is_set():
                 raise RuntimeError("cancelled")
             stages[j] = f"{stage}... {share:.0%}"

@@ -1,10 +1,10 @@
 // Autopilot: drop music, get it named, tagged, checked, cued and in crates.
 // The window shows the seven stages as they happen and can take it all back.
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Check, Eye, FileMusic, FolderOpen, Loader2, Minus, Play, RefreshCw, RotateCcw, Square, Undo2, WandSparkles, X } from "lucide-react";
+import { AlertTriangle, Check, Eye, FileMusic, FolderOpen, Loader2, Minus, Pause, Play, RefreshCw, RotateCcw, Square, Undo2, WandSparkles, X } from "lucide-react";
 import { isTauri, pickFiles, pickFolder } from "./engine";
 import { Nav, PageHead } from "./pages";
-import { browse, cancelTask, formatSeconds, Report, Run, runTask, setAutopilot, showAutopilot, startAutopilot, useStore } from "./store";
+import { browse, cancelTask, formatSeconds, pauseTask, Report, Run, runTask, setAutopilot, showAutopilot, startAutopilot, useStore } from "./store";
 import { useEngine } from "./tracks";
 import { Callout, Option } from "./ui";
 
@@ -61,6 +61,14 @@ function useNow(on: boolean) {
   return on ? Math.max(now, Date.now()) : now;
 }
 
+export function PauseButton({ paused, big }: { paused: boolean; big?: boolean }) {
+  return (
+    <button className={`btn ${big ? "" : "sm"}`} onClick={() => pauseTask(!paused)} title={paused ? "Go on where it stopped" : "Finish the song in hand, then wait"} data-testid="pause">
+      {paused ? <Play size={12} /> : <Pause size={12} />} {paused ? "Resume" : "Pause"}
+    </button>
+  );
+}
+
 export function AutopilotWindow({ nav }: { nav: Nav }) {
   const open = useStore((s) => s.autopilot);
   const run = useStore((s) => lastRun(s.runs));
@@ -72,7 +80,8 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
   const app = useStore((s) => s.app);
   const task = useStore((s) => s.task);
   const progress = useStore((s) => s.progress);
-  const waiting = useStore((s) => s.waiting);
+  const paused = !!task?.paused;
+  const waiting = useStore((s) => s.app?.waiting_tasks)?.filter((t) => t.queued).flatMap((t) => (t.options.targets as string[]) ?? [t.title]);
   const undo = useStore((s) => s.runs["undo"]);
   const running = run.status === "running";
   const now = useNow(running);
@@ -112,7 +121,9 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
   const head = undone && !partly
     ? "Undone. Everything is as it was."
     : running
-      ? preview
+      ? paused
+        ? "Paused"
+        : preview
         ? "Looking at what would change"
         : "Autopilot is working"
       : run.status === "done"
@@ -160,7 +171,7 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
             {stages.map((s) => (
               <li key={s.n} className={`ap-stage ${s.status}`} data-testid={`stage-${s.n}`} data-status={s.status} aria-current={s.status === "running" ? "step" : undefined}>
                 <span className="ap-dot">
-                  {s.status === "running" ? running ? <Loader2 size={15} className="spin" /> : <Square size={11} /> : s.status === "done" ? <Check size={15} /> : s.status === "skipped" ? <AlertTriangle size={13} /> : s.n}
+                  {s.status === "running" ? running && !paused ? <Loader2 size={15} className="spin" /> : paused && running ? <Pause size={12} /> : <Square size={11} /> : s.status === "done" ? <Check size={15} /> : s.status === "skipped" ? <AlertTriangle size={13} /> : s.n}
                 </span>
                 <div className="ap-what">
                   <div className="ap-name">{s.title}</div>
@@ -205,7 +216,7 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
               <Sum v={summary.changes} t={preview ? "changes made" : "changes, all undoable"} />
             </div>
           )}
-          {waiting && <div className="small muted">Next: {waiting.map((w) => w.split(/[\\/]/).pop()).join(", ")}</div>}
+          {!!waiting?.length && <div className="small muted">Next: {waiting.map((w) => w.split(/[\\/]/).pop()).join(", ")}</div>}
         </div>
 
         <div className="modal-foot ap-foot">
@@ -217,6 +228,7 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
               <button className="btn" onClick={close}>
                 Hide
               </button>
+              {task && <PauseButton big paused={paused} />}
               <button className="btn danger" onClick={cancelTask} data-testid="autopilot-cancel">
                 <Square size={12} /> Cancel
               </button>

@@ -33,6 +33,18 @@ export interface AppState {
   watch: { folders: string[]; on: boolean; new: number };
   spotify: boolean;
   task: TaskInfo | null;
+  waiting_tasks: WaitingTask[];
+}
+
+/** A task that was stopped halfway, or that runs after the present one. */
+export interface WaitingTask {
+  id: string;
+  name: string;
+  title: string;
+  options: Record<string, unknown>;
+  paused: boolean;
+  stuck: boolean;
+  queued: boolean;
 }
 
 export type TrackSenseMode = "hybrid" | "models" | "offline";
@@ -60,6 +72,9 @@ export interface TaskInfo {
   title: string;
   options: Record<string, unknown>;
   cancellable: boolean;
+  /** Goes on when the app opens again. */
+  resumable: boolean;
+  paused: boolean;
 }
 
 export interface Report {
@@ -111,8 +126,6 @@ export interface Store {
   dragField: string | null;
   /** The Autopilot window is open. */
   autopilot: boolean;
-  /** Dropped while something else was running; starts after it. */
-  waiting: string[] | null;
   drop: { page: string; value: string; seq: number } | null;
   /** Goes up when files or crates may have changed; pages then read again. */
   rev: number;
@@ -151,7 +164,6 @@ let state: Store = {
   dragging: false,
   dragField: null,
   autopilot: false,
-  waiting: null,
   drop: null,
   rev: 0,
   browse: null,
@@ -230,6 +242,9 @@ function onMessage(msg: EngineMessage) {
       }));
       break;
     }
+    case "task_paused":
+      set((s) => ({ task: s.task && { ...s.task, paused: !!msg.paused } }));
+      break;
     case "report": {
       const tid = Number(msg.task);
       const key = runKeyByTid.get(tid);
@@ -263,11 +278,6 @@ function onMessage(msg: EngineMessage) {
         };
       });
       refresh();
-      if (state.waiting) {
-        const next = state.waiting;
-        set({ waiting: null });
-        startAutopilot(next);
-      }
       // The Autopilot window says how it went itself.
       if (state.autopilot && (msg.name === "autopilot" || msg.name === "undo") && status !== "error") break;
       const title = String(msg.title);
@@ -340,12 +350,13 @@ export async function runTask(name: string, options: Record<string, unknown> = {
 export async function startAutopilot(targets: string[], preview?: boolean) {
   if (!targets.length) return;
   set({ autopilot: true });
-  if (state.task) {
-    set((s) => ({ waiting: [...(s.waiting ?? []), ...targets] }));
-    toast({ tone: "info", title: "Autopilot is next", body: `It starts as soon as “${state.task.title}” is done.` });
-    return;
+  const now = state.task?.title;
+  try {
+    const r = await engine.call<{ queued?: boolean }>("run_task", { task: "autopilot", options: { targets, dry_run: preview ?? !!state.app?.autopilot.preview }, queue: true });
+    if (r.queued) toast({ tone: "info", title: "Autopilot is next", body: `It starts as soon as “${now}” is done.` });
+  } catch (e) {
+    toast({ tone: "error", title: "Couldn't start", body: (e as Error).message });
   }
-  await runTask("autopilot", { targets, dry_run: preview ?? !!state.app?.autopilot.preview });
 }
 
 export function showAutopilot(autopilot: boolean) {
@@ -359,6 +370,20 @@ export async function setAutopilot(change: Partial<AutopilotSettings>) {
   } catch (e) {
     toast({ tone: "error", title: "Couldn't save that", body: (e as Error).message });
   }
+}
+
+export async function pauseTask(on: boolean) {
+  await engine.call("pause", { on });
+}
+
+/** Go on with a task that was stopped halfway, or forget it. */
+export async function continueTask(id: string, go = true) {
+  try {
+    await engine.call(go ? "continue_task" : "drop_task", { id });
+  } catch (e) {
+    toast({ tone: "error", title: "Couldn't go on", body: (e as Error).message });
+  }
+  await refresh();
 }
 
 export async function cancelTask() {
@@ -444,11 +469,11 @@ export function setQuitAsk(v: boolean) {
   set({ quitAsk: v });
 }
 
-/** Stop the running operation at a safe point (its undo log is saved), then quit. */
+/** Stop the running operation at a safe point, then quit. It goes on next time. */
 export async function stopAndQuit() {
   set({ quitAsk: false });
   if (state.task) {
-    await engine.call("cancel").catch(() => undefined);
+    await engine.call("suspend").catch(() => undefined);
     if (state.confirm) await answerConfirm(false);
     const until = Date.now() + 30000;
     while (state.task && Date.now() < until) await new Promise((r) => setTimeout(r, 150));

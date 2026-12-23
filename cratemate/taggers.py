@@ -20,7 +20,7 @@ from .core import (
 )
 from .media import open_media
 from .names import safe_component
-from .undo import _save_undo, tag_snapshot
+from .undo import UndoLog, _save_undo, tag_snapshot
 from .db import (
     TRACKSENSE_CACHE_PREFIX, _catalog_cache, _catalog_cache_get, _catalog_cache_put,
     _music_files, catalog, library_query, set_track_info,
@@ -1532,7 +1532,7 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
     # Write genre tags. Undo is saved even if the run is cancelled midway;
     # tag changes come first so undo (newest-first) moves files back before
     # restoring their genres at the original paths.
-    tag_undo: list[dict] = []
+    tag_undo: list[dict] = UndoLog("AI genre tagging")
     try:
         if dry_run:
             print(f"\n  {C_DIM}DRY RUN — no files will be modified{C_RESET}")

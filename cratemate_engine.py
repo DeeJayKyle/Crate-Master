@@ -252,6 +252,11 @@ TASKS = {
 UNCANCELLABLE = {"undo", "empty_trash", "serato_restore", "crate_create", "crate_rename", "crate_delete",
                  "crate_update_tracks", "crate_place"}
 
+# Long work that goes on by itself after a crash, a power cut or a closed window.
+RESUMABLE = {"autopilot", "watch_import", "retry_failed", "loudness", "dj_exports", "tracksense_apply", "import",
+             "fix_covers", "fix_tags", "dedup", "convert_flac", "ai_genres", "batch_rename", "scan", "clean_source",
+             "crate_repair_missing", "folders_to_crates", "crates_to_folders", "moods", "sound", "link_countries"}
+
 # After these the library says something else, and the crates CrateMate made follow at once.
 CHANGES_LIBRARY = {"scan", "edit_tags", "fix_tags", "retry_failed", "ai_genres", "batch_rename", "moods",
                    "autopilot", "import", "dedup", "convert_flac", "tracksense_apply", "undo", "link_countries"}
@@ -263,6 +268,8 @@ class Engine:
         self._task_lock = threading.Lock()
         self.task: dict | None = None
         self._cancel = threading.Event()
+        self._paused = threading.Event()
+        self._closing = False
         self._confirms: dict[int, dict] = {}
         self._confirm_seq = 0
         self._confirm_lock = threading.Lock()
@@ -278,6 +285,7 @@ class Engine:
             {"event": "report", "kind": kind, "data": data,
              "task": self.task["tid"] if self.task else None})
         cm.HOOKS.cancelled = self._cancel_requested
+        cm.HOOKS.hold = self._wait_while_paused
 
     # hooks (called on the worker thread) ------------------------------------
 
@@ -285,7 +293,16 @@ class Engine:
         return self._cancel.is_set() and bool(self.task) and \
             self.task["name"] not in UNCANCELLABLE
 
+    def _wait_while_paused(self) -> float:
+        if not self._paused.is_set():
+            return 0.0
+        t0 = time.time()
+        while self._paused.is_set() and not self._cancel.is_set():
+            time.sleep(0.1)
+        return time.time() - t0
+
     def _progress(self, data: dict) -> None:
+        cm.task_moved(int(data.get("current") or 0))
         now = time.monotonic()
         final = data.get("done") or data.get("current") in (0, data.get("total"))
         if not final and now - self._last_progress < 1 / 60:
@@ -364,6 +381,7 @@ class Engine:
             "watch": {**cm.get_watch_settings(), "new": self.watch_new},
             "spotify": bool(cm._spotify_state().get("refresh")),
             "task": self._task_info(),
+            "waiting_tasks": self._waiting(),
         }
 
     def m_set_library_dir(self, p):
@@ -577,6 +595,8 @@ class Engine:
     def background(self, wait=time.sleep):
         """Every few seconds: new songs in the watch folder, and changes that
         wait for Serato to close. Never runs beside a task."""
+        wait(2)  # the window is there first
+        self.go_on()
         while True:
             wait(20)
             try:
@@ -585,7 +605,7 @@ class Engine:
                 traceback.print_exc(file=sys.stderr)
 
     def background_step(self) -> None:
-        if self.task:
+        if self.task or self.go_on():
             return
         config = cm.load_config()
         if (config.get("crates_waiting") or config.get("autopilot_crates") or cm.serato_queue_size()) \
@@ -624,6 +644,56 @@ class Engine:
                         "is_dir": path.is_dir(), "parent": str(path.parent)})
         return out
 
+    def m_pause(self, p):
+        """Hold the running task at the next safe point, or let it go on."""
+        on = bool(p.get("on", True))
+        if not self.task or self.task["name"] in UNCANCELLABLE:
+            return {"ok": False}
+        (self._paused.set if on else self._paused.clear)()
+        cm.pause_task(on)
+        self.ch.send({"event": "task_paused", "tid": self.task["tid"], "paused": on})
+        return {"ok": True}
+
+    def m_suspend(self, p):
+        """The app is closing: stop at the next safe point and go on next time."""
+        self.stop_for_now()
+        return {"ok": bool(self.task)}
+
+    def stop_for_now(self) -> None:
+        self._closing = True
+        self._cancel.set()
+
+    def _waiting(self) -> list[dict]:
+        return [{"id": j["id"], "name": j["name"], "title": j["title"], "options": j["options"],
+                 "paused": bool(j.get("paused")), "stuck": j["stuck"], "queued": bool(j.get("queued")),
+                 "stage": (j.get("progress") or {}).get("stage")} for j in cm.waiting_tasks()]
+
+    def m_continue_task(self, p):
+        """Go on with a task that was interrupted."""
+        job = next((j for j in cm.waiting_tasks() if j["id"] == p.get("id")), None)
+        if not job:
+            raise ValueError("This task isn't waiting any more.")
+        if p.get("start_over_count", True):
+            job["tries"] = 0
+        return self._begin(job["name"], job["options"], {k: v for k, v in job.items() if k != "stuck"})
+
+    def m_drop_task(self, p):
+        cm.drop_waiting_task(str(p.get("id") or ""))
+        self.ch.send({"event": "changed"})
+        return {"ok": True}
+
+    def go_on(self) -> bool:
+        """Continue what was running when the app stopped; a paused task waits for a click."""
+        job = next((j for j in cm.waiting_tasks() if not j.get("paused") and not j["stuck"]
+                    and j["name"] in TASKS), None)
+        if not job or self.task or self._closing:
+            return False
+        try:
+            self.m_continue_task({"id": job["id"], "start_over_count": False})
+        except (RuntimeError, ValueError):
+            return False  # the user was quicker
+        return True
+
     def m_cancel(self, p):
         if not self.task:
             return {"ok": False}
@@ -643,14 +713,28 @@ class Engine:
         if name not in TASKS:
             raise ValueError(f"Unknown task: {name}")
         opts = p.get("options") or {}
+        if p.get("queue") and self.task:
+            cm.queue_task(name, opts, TASKS[name][1])
+            self.ch.send({"event": "changed"})
+            return {"queued": True}
+        return self._begin(name, opts)
+
+    def _begin(self, name: str, opts: dict, job: dict | None = None):
         with self._task_lock:
+            if self._closing:
+                raise RuntimeError("CrateMate is closing.")
             if self.task:
                 raise RuntimeError(f"{self.task['title']} is still running.")
             self._task_seq += 1
             self.task = {"tid": self._task_seq, "name": name,
                          "title": TASKS[name][1], "options": opts,
-                         "started": time.time()}
+                         "started": time.time(), "resumed": bool(job)}
             self._cancel.clear()
+            self._paused.clear()
+            if name in RESUMABLE and not opts.get("dry_run"):
+                cm.begin_task(name, opts, TASKS[name][1], job)
+            elif job:
+                cm.drop_waiting_task(job["id"])
         threading.Thread(target=self._run, args=(name, opts), daemon=True).start()
         return self._task_info()
 
@@ -659,7 +743,9 @@ class Engine:
         if not t:
             return None
         return {"tid": t["tid"], "name": t["name"], "title": t["title"],
-                "options": t["options"], "cancellable": t["name"] not in UNCANCELLABLE}
+                "options": t["options"], "cancellable": t["name"] not in UNCANCELLABLE,
+                "resumed": t["resumed"], "paused": self._paused.is_set(),
+                "resumable": t["name"] in RESUMABLE and not t["options"].get("dry_run")}
 
     @staticmethod
     def _crates_follow(name: str) -> None:
@@ -680,7 +766,8 @@ class Engine:
                 self._crates_follow(name)
         except KeyboardInterrupt:  # includes cm.OperationCancelled
             status = "cancelled"
-            print("Cancelled — anything already done can be reverted from History.")
+            print("Stopped for now: this goes on when CrateMate opens again." if self._closing else
+                  "Cancelled — anything already done can be reverted from History.")
         except Exception as e:  # noqa: BLE001 — report every failure to the UI
             status, error = "error", str(e) or e.__class__.__name__
             if not isinstance(e, ValueError):
@@ -693,7 +780,8 @@ class Engine:
             elapsed = round(time.time() - self.task["started"], 1)
             self.ch.send({"event": "progress", "done": True})
             declined = bool(self.task and self.task.get("declined"))
-            if name == "watch_import":
+            cm.end_task(keep=self._closing and status == "cancelled")
+            if name == "watch_import" and not self._closing:
                 if status != "done":
                     cm.set_watch_settings(on=False)  # or it would start again at once
                     print("Watching is off now. Turn it on again under Watch folders.")
@@ -702,6 +790,8 @@ class Engine:
                 self.task = None
             self.ch.send({"event": "task_finished", **info, "status": status,
                           "declined": declined, "error": error, "seconds": elapsed})
+            if any(j.get("queued") for j in cm.waiting_tasks()):
+                self.go_on()
 
     # dispatch -----------------------------------------------------------------
 
@@ -774,6 +864,8 @@ def serve() -> None:
     cm._disable_colors()
     engine = Engine(channel)
     _best_choices()
+    if cm.recover_undo():
+        print("CrateMate was interrupted last time. What it had done is in History and can be undone.")
     threading.Thread(target=engine.background, daemon=True).start()
     channel.send({"event": "ready", "version": cm.VERSION, "protocol": PROTOCOL})
     for line in requests:
@@ -781,8 +873,8 @@ def serve() -> None:
         if line:
             engine.handle(line)
     # The app closed: stop at the next safe point and let the task save its
-    # undo log before the process exits.
-    engine._cancel.set()
+    # undo log before the process exits. It goes on when the app opens again.
+    engine.stop_for_now()
     deadline = time.time() + 30
     while (engine.task or engine.inflight) and time.time() < deadline:
         time.sleep(0.05)

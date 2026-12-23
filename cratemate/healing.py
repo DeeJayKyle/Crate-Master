@@ -8,11 +8,12 @@ from collections import Counter
 from pathlib import Path
 
 from .core import (
+    _hold,
     ART_GOOD_SIZE, C_DIM, C_GREEN, C_RESET, C_YELLOW, GEMINI_API_KEY, UNSORTED_GENRE,
     _end_progress, _path_key, _report, _start_progress, art_size,
 )
 from .media import open_media
-from .undo import _save_undo
+from .undo import UndoLog, _save_undo
 from .db import _catalog_cache_get, _db, catalog, edit_tags, library_query, save_catalog_cache
 from .genres import (
     artist_country, country_named, format_country_genre, normalize_country_genre, remember_country,
@@ -263,11 +264,12 @@ def _recover_all(todo: list) -> int:
     print(f"\n  {len(todo)} track(s) are still incomplete: searching harder")
     tries = [0]
     healed: set[str] = set()
-    undo: list[dict] = []
+    undo: list[dict] = UndoLog("Search harder")
     progress = _start_progress(len(todo), "Searching harder")
     pool = ThreadPoolExecutor(6, thread_name_prefix="cm-recover")
 
     def count() -> None:
+        _hold()
         tries[0] += 1
 
     def status(round_: int, left: int) -> None:

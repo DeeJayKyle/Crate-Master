@@ -16,7 +16,7 @@ from .core import (
 )
 from .media import MUSIC_EXTENSIONS, VIDEO_EXTENSIONS, open_media
 from .names import parse_filename, smart_title
-from .undo import _fmt_size, _new_trash_session, _save_undo, move_to_trash, tag_snapshot
+from .undo import _fmt_size, _new_trash_session, UndoLog, _save_undo, move_to_trash, tag_snapshot
 from .db import _music_files, save_catalog_cache
 from .audio_quality import _check_numpy
 from .loudness import (
@@ -335,7 +335,7 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
             return None
         return a, t
 
-    undo_actions: list[dict] = []
+    undo_actions: list[dict] = UndoLog("Import")
     ahead = LookupAhead(files, _upcoming)
     try:
         for i, f in enumerate(files, 1):
@@ -401,7 +401,7 @@ def fix_covers(library_dir: str | Path, dry_run: bool = False) -> None:
     if dry_run:
         print("DRY RUN — no files will be modified\n")
 
-    undo_actions: list[dict] = []
+    undo_actions: list[dict] = UndoLog("Fix covers")
     progress = _start_progress(len(missing), "Fetching covers")
     try:
         for i, filepath in enumerate(missing, 1):
@@ -606,7 +606,7 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False, files: list[Path] |
         return artist, title, mix
 
     counts = {"updated": 0, "good": 0, "none": 0, "failed": 0}
-    undo_actions: list[dict] = []
+    undo_actions: list[dict] = UndoLog("Fix tags")
     found: dict[str, dict | None] = {}
 
     progress = _start_progress(len(files), "Fixing tags")
@@ -880,7 +880,7 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False,
             print(f"  {C_DIM}Cancelled — nothing removed.{C_RESET}")
             return {}
 
-    undo_actions: list[dict] = []
+    undo_actions: list[dict] = UndoLog("Remove duplicates")
     if not dry_run:
         freed = 0
         session = _new_trash_session(library_dir)
@@ -1021,7 +1021,7 @@ def clean_source_folder(source_dir: str | Path, library_dir: str | Path,
 
     deleted = 0
     freed = 0
-    undo_actions: list[dict] = []
+    undo_actions: list[dict] = UndoLog("Clean up source folder")
     session = _new_trash_session(source_dir)
     progress = _start_progress(len(matches), "Removing source files")
     try:
@@ -1108,7 +1108,7 @@ def batch_convert_flac(library_dir: str | Path, dry_run: bool = False,
     converted = 0
     skipped = 0
     total_saved = 0
-    undo_actions: list[dict] = []
+    undo_actions: list[dict] = UndoLog("Convert FLACs to MP3")
     session = _new_trash_session(library_dir) if not (dry_run or keep_original) else None
 
     progress = _start_progress(total, "Converting FLACs")
@@ -1276,7 +1276,7 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
         return
 
     # Execute renames and build undo log
-    undo_actions: list[dict] = []
+    undo_actions: list[dict] = UndoLog("Batch rename (Gemini)")
     renamed = 0
     progress = _start_progress(len(renames), "Renaming")
     try:

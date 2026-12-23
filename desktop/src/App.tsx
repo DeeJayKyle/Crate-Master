@@ -16,6 +16,8 @@ import {
   Maximize2,
   Minimize2,
   Minus,
+  Pause,
+  Play,
   RefreshCw,
   Search,
   Settings,
@@ -26,8 +28,8 @@ import {
 } from "lucide-react";
 import { engine } from "./engine";
 import { CleanPlan, DedupPlan, RenamePlan } from "./results";
-import { answerConfirm, cancelTask, clearLogs, dismissToast, formatBytes, getState, openPath, runKey, runTask, setQuitAsk, showAutopilot, stopAndQuit, useStore } from "./store";
-import { AutopilotPage, AutopilotWindow, DropOverlay } from "./autopilot";
+import { answerConfirm, cancelTask, clearLogs, continueTask, dismissToast, formatBytes, getState, openPath, runKey, runTask, setQuitAsk, showAutopilot, stopAndQuit, useStore } from "./store";
+import { AutopilotPage, AutopilotWindow, DropOverlay, PauseButton } from "./autopilot";
 import { Dashboard, HistoryPage, SettingsPage, ToolPage, usePersisted } from "./pages";
 import { AutoCuePage } from "./autocue";
 import { toolById } from "./tools";
@@ -327,6 +329,8 @@ function Dock() {
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
   }, [logs, open]);
 
+  const left = useStore((s) => s.app?.waiting_tasks.find((t) => t.paused || t.stuck));
+
   const pct = progress ? Math.min(100, (progress.current / Math.max(1, progress.total)) * 100) : 0;
   const last = logs.length ? logs[logs.length - 1].text : "";
 
@@ -335,13 +339,13 @@ function Dock() {
       <div className="dock-bar">
         {task ? (
           <>
-            <Loader2 size={18} className="spin" color="var(--accent-hover)" />
+            {task.paused ? <Pause size={18} color="var(--amber)" /> : <Loader2 size={18} className="spin" color="var(--accent-hover)" />}
             <div style={{ minWidth: 0, width: 260 }}>
               <div className="dock-title">{task.title}</div>
-              <div className="dock-msg ellipsis">{progress?.message || last || "Starting…"}</div>
+              <div className="dock-msg ellipsis">{task.paused ? "Paused" : progress?.message || last || "Starting…"}</div>
             </div>
             <div style={{ flex: 1, minWidth: 120 }}>
-              <div className={`progress ${progress ? "" : "indeterminate"}`}>
+              <div className={`progress ${progress || task.paused ? "" : "indeterminate"}`}>
                 <div className="progress-fill" style={{ width: `${pct}%` }} />
               </div>
             </div>
@@ -353,8 +357,23 @@ function Dock() {
                 Show stages
               </button>
             )}
+            {task.cancellable && <PauseButton paused={task.paused} />}
             <button className="btn sm" onClick={cancelTask} disabled={!task.cancellable} title={task.cancellable ? "Stop after the current file" : "This step can't be stopped halfway"} data-testid="cancel">
               <Square size={12} /> Cancel
+            </button>
+          </>
+        ) : left ? (
+          <>
+            <Pause size={18} color="var(--amber)" />
+            <div style={{ minWidth: 0, flex: 1 }} data-testid="dock-left">
+              <div className="dock-title">{left.title} is {left.stuck ? "waiting" : "paused"}</div>
+              <div className="dock-msg ellipsis">{left.stuck ? "CrateMate stopped several times during this. Try once more, or leave it." : "It goes on where it stopped."}</div>
+            </div>
+            <button className="btn primary sm" onClick={() => continueTask(left.id)} data-testid="dock-continue">
+              <Play size={12} /> Continue
+            </button>
+            <button className="btn sm" onClick={() => continueTask(left.id, false)} title="What is done stays, and can be undone from History" data-testid="dock-drop">
+              Leave it
             </button>
           </>
         ) : (
@@ -495,15 +514,15 @@ function QuitDialog() {
           </div>
           <div>
             <div style={{ fontWeight: 700, fontSize: 17 }}>{task ? `“${task.title}” is still running` : "Quit CrateMate?"}</div>
-            <div className="small muted">Quitting stops it after the current file. Everything done so far stays recorded in History and can be undone.</div>
+            <div className="small muted">{!task || task.resumable ? "It stops after the current file and goes on by itself when you open CrateMate again. What is done can be undone from History." : "Quitting stops it after the current file. Everything done so far stays recorded in History and can be undone."}</div>
           </div>
         </div>
         <div className="modal-foot">
           <button className="btn" onClick={() => setQuitAsk(false)}>
             Keep working
           </button>
-          <button className="btn danger" onClick={stopAndQuit}>
-            Stop and quit
+          <button className={`btn ${task?.resumable ? "primary" : "danger"}`} onClick={stopAndQuit} data-testid="quit">
+            {task?.resumable ? "Quit, go on later" : "Stop and quit"}
           </button>
         </div>
       </div>

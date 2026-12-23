@@ -145,3 +145,31 @@ test("a folder field takes a drop right on it", async ({ page }) => {
   await expect(page.getByTestId("clean-source-folder")).toHaveValue(path.join(root, "Downloads"));
   await expect(page.getByTestId("autopilot")).toBeHidden();
 });
+
+test("pause, close, open again: it goes on where it stopped", async ({ page }) => {
+  test.setTimeout(+(process.env.T ?? 150_000));
+  const before = files();
+  const many = path.join(root, "Many");
+  fs.mkdirSync(many, { recursive: true });
+  const hz = [220, 277, 330, 392, 466, 554, 659, 784];
+  const words = ["amber", "bravo", "cobalt", "delta", "ember", "falcon", "garnet", "harbor"];
+  words.forEach((w, i) => execFileSync("ffmpeg", ["-y", "-v", "error", "-f", "lavfi", "-i", `sine=frequency=${hz[i]}:duration=4`, "-b:a", "64k", path.join(many, `${w} singer - ${words[7 - i]} tune.mp3`)]));
+  await open(page, "autopilot");
+  await drop(page, [many]);
+  await page.getByTestId("autopilot").getByTestId("pause").click();
+  await expect(page.getByTestId("autopilot-title")).toHaveText("Paused");
+  await page.getByTestId("autopilot-close").click();
+  await expect(page.getByTestId("dock")).toContainText("Paused");
+
+  // A paused task survives a crash of the engine and waits for a click.
+  await page.request.post("/bridge/restart");
+  await page.reload();
+  await expect(page.getByTestId("dock-left")).toContainText("Autopilot is paused");
+  await page.getByTestId("dock-continue").click();
+  await page.getByTestId("dock-autopilot").click();
+  await expect(page.getByTestId("autopilot-title")).toHaveText("Done. Ready to play.", { timeout: 120_000 });
+  expect(files().length).toBe(before.length + 8);
+  await page.getByTestId("autopilot-undo").click();
+  await expect(page.getByTestId("autopilot-title")).toHaveText("Undone. Everything is as it was.", { timeout: 60_000 });
+  expect(files()).toEqual(before);
+});

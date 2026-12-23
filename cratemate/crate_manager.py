@@ -17,7 +17,7 @@ from .core import (
 from .safety import _swap_in, after_serato
 from .media import MUSIC_EXTENSIONS, open_media
 from .names import parse_filename, safe_component
-from .undo import _save_undo
+from .undo import UndoLog, _save_undo
 from .db import _db, _music_files, catalog, decade_of, library_query
 from .genres import FAMILIES, UNKNOWN_COUNTRY, get_genre_world
 from .loudness import PRINT_KEY, SAME_SOUND, sound_similarity, version_words
@@ -510,7 +510,7 @@ def repair_missing_crate_tracks(crates: list[str] | None = None, search_dirs: li
             if back:
                 present[d] = back
     stale = sum(map(len, present.values()))
-    rows, undo, drop = [], [], {}
+    rows, undo, drop = [], UndoLog("Fix missing songs"), {}
     moves: dict[Path, list[tuple]] = {}      # {_Serato_: [("move", old, new)]}
     leave: dict[Path, set] = {}              # {crate: path keys that go to another drive}
     join: dict[Path, list[str]] = {}         # {crate on the other drive: paths}

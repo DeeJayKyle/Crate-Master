@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import shutil
 import time
 from pathlib import Path
 
@@ -15,7 +14,8 @@ from .core import (
 )
 from .media import open_media
 from .names import clean_search_query, parse_filename
-from .undo import _save_undo, undo_batch
+from .undo import UndoLog, _save_undo, undo_batch
+from .jobs import save_task_progress, task_progress
 from .db import _music_files, catalog, save_catalog_cache, scan_library
 from .taggers import gemini_fix_names
 from .loudness import tag_loudness
@@ -26,7 +26,7 @@ from .tracksense import _audio_fingerprint, auto_cue
 from .exports import export_dj_software
 from .dj_export import _path_key, _write_atomic, find_serato_dirs, serato_running
 from .crates import get_smart_crates, refresh_smart_crates
-from .crate_manager import refresh_axis_crates
+from .crate_manager import copy_file, refresh_axis_crates
 from .playlists import get_playlists, refresh_playlists
 
 # ── WATCH FOLDER & AUTOPILOT ────────────────────────────────────────────────
@@ -143,7 +143,8 @@ def mark_watched(files: list[Path]) -> None:
 def import_watched(dry_run: bool = False, wait: bool = False) -> int:
     """Autopilot, all of it, on the new songs of the hot folders. Then the library list,
     playlists and CrateMate's own crates are brought up to date."""
-    files = watch_new_files(wait=wait)
+    begun = None if dry_run else task_progress()
+    files = [Path(p) for p in begun["targets"]] if begun else watch_new_files(wait=wait)
     if not files:
         print("  No new songs in the hot folders")
         return 0
@@ -231,13 +232,14 @@ def _home_key(f: Path) -> str:
     return "home:" + _audio_fingerprint(f)
 
 
-def _stage_names(drop: dict, names: dict, library: Path, dry_run: bool) -> list[Path]:
+def _stage_names(drop: dict, names: dict, library: Path, dry_run: bool, made: dict | None = None) -> list[Path]:
     """Stage 1: copy new files into the library and rename the others where
-    they are. Returns the files to go on with; ``names`` gets their new paths."""
+    they are. Returns the files to go on with; ``names`` gets their new paths.
+    ``made``: {path key: copy} from before the run was interrupted."""
     files = [*drop["stay"], *drop["copy"]]
     names.update(known_names(files))
     copying = set(drop["copy"])
-    undo: list[dict] = []
+    undo: list[dict] = UndoLog("Clean names")
     out: list[Path] = []
     plan: list[dict] = []
     copied = renamed = already = 0
@@ -254,14 +256,15 @@ def _stage_names(drop: dict, names: dict, library: Path, dry_run: bool) -> list[
                     same = library / clean
                     if not (home and _is_within(home, library) and Path(home).is_file()):
                         home = same if same.is_file() and _home_key(same) == key else None
-                    if home:  # the same sound was imported before
+                    done = (made or {}).get(_path_key(str(f)))
+                    if done and done.is_file():
+                        to, how, copied = done, "copied", copied + 1
+                    elif home:  # the same sound was imported before
                         to, how, already = Path(home), "exists", already + 1
                     else:
                         to, how = _free_name(library, clean), "copied"
                         if not dry_run:
-                            library.mkdir(parents=True, exist_ok=True)
-                            shutil.copy2(f, to)
-                            undo.append({"type": "copy", "src": str(f), "dest": str(to)})
+                            undo.append(copy_file(f, to))
                             catalog()[key] = {"t": int(time.time()), "path": str(to)}
                         copied += 1
                 elif artist and title:
@@ -347,8 +350,12 @@ def run_autopilot(targets, dry_run: bool = False, rekordbox: bool | None = None,
     library = Path(library) if library else get_library_dir()
     started = time.time()
     options = get_autopilot_settings()
+    begun = None if dry_run else task_progress()  # it was interrupted: go on after the last finished stage
     print("\n  Autopilot" + (f"  {C_DIM}(preview: nothing is changed){C_RESET}" if dry_run else ""))
-    drop = resolve_drop(targets)
+    if begun:
+        drop = {k: [Path(p) for p in v] if k != "missing" else v for k, v in begun["drop"].items()}
+    else:
+        drop = resolve_drop(targets)
     total = len(drop["stay"]) + len(drop["copy"])
     if not total:
         raise ValueError("No music found in what you dropped.")
@@ -356,12 +363,21 @@ def run_autopilot(targets, dry_run: bool = False, rekordbox: bool | None = None,
     if len(targets) > 1:
         label += f" and {len(targets) - 1} more"
     _report("autopilot_start", label=label, dry_run=dry_run, tracks=total, stages=list(STAGES),
-            copy=len(drop["copy"]), stay=len(drop["stay"]), missing=drop["missing"][:200])
+            copy=len(drop["copy"]), stay=len(drop["stay"]), missing=drop["missing"][:200], resumed=bool(begun))
+    if begun:
+        print(f"  Going on after {begun['stage']} of {len(STAGES)} stages")
     print(f"  {total} track(s): {len(drop['copy'])} to copy into the library, "
           f"{len(drop['stay'])} already in place")
     names: dict[str, tuple[str, str, str]] = {}
     state: dict = {"files": [], "removed": 0, "healed": 0, "failed": 0}
     results = []
+    made: dict[str, Path] = {}
+    if begun:
+        names = {k: tuple(v) for k, v in begun["names"].items()}
+        state = {**begun["state"], "files": [Path(f) for f in begun["state"]["files"]]}
+        results = begun["results"]
+        for r in results:
+            _report("autopilot_stage", tracks=len(state["files"]), **r)
 
     def tags() -> str:
         files = state["files"]
@@ -403,16 +419,38 @@ def run_autopilot(targets, dry_run: bool = False, rekordbox: bool | None = None,
         return f"{sum(c['added'] for c in got['crates'])} added to {len(got['crates'])} crates"
 
     def first() -> str:
-        state["files"] = _stage_names(drop, names, library, dry_run)
+        state["files"] = _stage_names(drop, names, library, dry_run, made)
         return f"{len(state['files'])} ready"
 
     work = (first, tags, lambda: _stage_quality(audio(), dry_run), duplicates, cues, comments, crates)
     keep_yes = core._ASSUME_YES
     core._share("_ASSUME_YES", True)  # dropping was the go-ahead; undo takes it all back
     try:
-        with undo_batch(f"Autopilot: {label}") as batch:
+        with undo_batch(f"Autopilot: {label}", begun["batch"] if begun else "") as batch:
+            def remember(stage: int) -> None:
+                if not dry_run:
+                    save_task_progress({
+                        "targets": [str(t) for t in targets], "stage": stage, "batch": batch["id"],
+                        "changes": len(batch["actions"]), "names": names, "results": results,
+                        "drop": {k: [str(p) for p in v] for k, v in drop.items()},
+                        "state": {**state, "files": [str(f) for f in state["files"]]},
+                        "seconds": round(time.time() - started, 1)})
+            if begun:  # what the interrupted stage did already
+                if len(batch["actions"]) < begun["changes"]:
+                    raise ValueError("The first part of this run was undone, so it can't go on. Start it again.")
+                started -= begun["seconds"]
+                moved = _new_moves(begun["changes"], batch)
+                _follow(state, names, moved)
+                _update_playlists(drop["playlists"], moved)
+                drop["stay"] = [moved.get(_path_key(str(f)), f) for f in drop["stay"]]
+                made.update({_path_key(a["src"]): moved.get(_path_key(a["dest"]), Path(a["dest"]))
+                             for a in batch["actions"] if a.get("type") == "copy"})
+            else:
+                remember(0)
             try:
                 for n, (title, run) in enumerate(zip(STAGES, work), 1):
+                    if begun and n <= begun["stage"]:
+                        continue
                     print(f"\n── {n}/{len(STAGES)} {title} " + "─" * 30)
                     batch["stage"] = title
                     _report("autopilot_stage", n=n, title=title, status="running",
@@ -435,6 +473,7 @@ def run_autopilot(targets, dry_run: bool = False, rekordbox: bool | None = None,
                                     "seconds": round(seconds, 1),
                                     "rate": round(count / seconds, 2) if seconds > 0.05 else None})
                     _report("autopilot_stage", tracks=count, **results[-1])
+                    remember(n)
                 _finish(options, dry_run, rekordbox, traktor)
             finally:
                 changes = len(batch["actions"])

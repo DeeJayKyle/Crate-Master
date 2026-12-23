@@ -3,6 +3,7 @@
 import base64
 import contextlib
 import json
+import os
 import shutil
 import time
 from pathlib import Path
@@ -179,13 +180,105 @@ def _write_history(history: list[dict]) -> None:
                                          indent=1) + "\n").encode("utf-8"))
 
 
+PENDING_DIR = CONFIG_DIR / "undo_pending"
+
+
+class UndoLog(list):
+    """The actions of an operation that is running. Each is on disk as soon as it is
+    done, so that a crash or power cut in the middle leaves it undoable too (see
+    recover_undo). _save_undo() moves them into the history."""
+
+    def __init__(self, operation: str):
+        super().__init__()
+        self.operation, self._file, self._path = operation, None, None
+
+    def append(self, action: dict) -> None:
+        self.extend([action])
+
+    def extend(self, actions) -> None:
+        actions = list(actions)
+        super().extend(actions)
+        if not actions:
+            return
+        if self._file is None:
+            PENDING_DIR.mkdir(parents=True, exist_ok=True)
+            self._path = PENDING_DIR / f"{time.time_ns():x}.jsonl"
+            self._file = open(self._path, "a", encoding="utf-8")
+            _lock_file(self._file)
+            self._line({"operation": self.operation, "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        **({"batch": {k: _batch[k] for k in ("id", "operation", "stage", "at")}} if _batch else {})})
+        for a in actions:
+            self._line(a)
+        self._file.flush()
+        os.fsync(self._file.fileno())
+
+    def __iadd__(self, actions):
+        self.extend(actions)
+        return self
+
+    def _line(self, data: dict) -> None:
+        self._file.write(json.dumps(data) + "\n")
+
+    def saved(self) -> None:
+        """The history has them now."""
+        if self._file is not None:
+            self._file.close()
+            self._path.unlink(missing_ok=True)
+            self._file = None
+
+
+def _lock_file(f) -> bool:
+    """Windows doesn't let others delete an open file; elsewhere a lock says it's in use."""
+    try:
+        import fcntl
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except ImportError:
+        pass
+    except OSError:
+        return False
+    return True
+
+
+def recover_undo() -> int:
+    """Put what an operation did before a crash into the history. Returns how many actions."""
+    total = 0
+    for p in sorted(PENDING_DIR.glob("*.jsonl")) if PENDING_DIR.is_dir() else ():
+        mine = p.with_suffix(".recovered")
+        try:
+            with open(p, encoding="utf-8") as f:
+                if not _lock_file(f):
+                    continue  # another CrateMate is at work
+                lines = f.read().splitlines()
+            p.replace(mine)  # refused on Windows while it is in use
+        except OSError:
+            continue
+        rows = []
+        for line in lines:
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                break  # the power failed while it was written
+        if len(rows) > 1:
+            head, actions = rows[0], rows[1:]
+            history = _load_history()
+            if head.get("batch"):
+                _add_to_batch(history, head["operation"], actions, {**head["batch"], "actions": []})
+            else:
+                history.append({"operation": head["operation"], "timestamp": head["at"], "actions": actions})
+                _write_history(history)
+            total += len(actions)
+        mine.unlink(missing_ok=True)
+    return total
+
+
 def _save_undo(operation: str, actions: list[dict]) -> None:
     """Add an operation to the undo history (ignored if it changed nothing)."""
     if not actions:
         return
     history = _load_history()
     if _batch:
-        _add_to_batch(history, operation, actions)
+        _add_to_batch(history, operation, actions, _batch)
+        _in_history(actions)
         _remember_serato(_after_changes(actions))
         return
     history.append({
@@ -194,7 +287,13 @@ def _save_undo(operation: str, actions: list[dict]) -> None:
         "actions": actions,
     })
     _write_history(history)
+    _in_history(actions)
     _remember_serato(_after_changes(actions))
+
+
+def _in_history(actions) -> None:
+    if isinstance(actions, UndoLog):
+        actions.saved()
 
 
 def _remember_serato(patches: list[dict] | None) -> None:
@@ -210,36 +309,40 @@ _batch: dict = {}   # {"id", "operation", "stage", "seen"} while a batch is open
 
 
 @contextlib.contextmanager
-def undo_batch(operation: str):
+def undo_batch(operation: str, resume: str = ""):
     """Everything saved inside becomes one step of the undo history, with a
     checkpoint for each stage (set ``batch["stage"]``). It is on disk after every
     stage, so a crash or Cancel leaves what was done so far undoable. Yields
-    the batch; ``batch["actions"]`` lists what was saved."""
+    the batch; ``batch["actions"]`` lists what was saved. ``resume``: the id of a batch
+    that was interrupted; it goes on in the same history step."""
     if _batch:  # already part of a larger one
         yield _batch
         return
     _batch.update(id=f"{time.time_ns():x}", operation=operation, stage="", actions=[],
                   at=time.strftime("%Y-%m-%d %H:%M:%S"))
+    if resume:
+        before = next((e for e in _load_history() if e.get("id") == resume), None)
+        _batch.update(id=resume, actions=list(before["actions"]) if before else [])
     try:
         yield _batch
     finally:
         _batch.clear()
 
 
-def _add_to_batch(history: list[dict], operation: str, actions: list[dict]) -> None:
-    entry = next((e for e in reversed(history) if e.get("id") == _batch["id"]), None)
+def _add_to_batch(history: list[dict], operation: str, actions: list[dict], batch: dict) -> None:
+    entry = next((e for e in reversed(history) if e.get("id") == batch["id"]), None)
     if entry is None:
-        entry = {"operation": _batch["operation"], "timestamp": _batch["at"], "id": _batch["id"],
+        entry = {"operation": batch["operation"], "timestamp": batch["at"], "id": batch["id"],
                  "checkpoints": [], "actions": []}
         history.append(entry)
-    stage = _batch["stage"] or operation
+    stage = batch["stage"] or operation
     points = entry["checkpoints"]
     if points and points[-1]["stage"] == stage:
         points[-1]["count"] += len(actions)
     else:
         points.append({"stage": stage, "from": len(entry["actions"]), "count": len(actions)})
     entry["actions"] += actions
-    _batch["actions"] += actions
+    batch["actions"] += actions
     _write_history(history)
 
 
@@ -351,6 +454,7 @@ def _remove_if_empty(d: Path) -> None:
 def undo_last_operation(keep_stages: int = 0, yes: bool = False) -> None:
     """Reverse the most recent undoable operation. Of an Autopilot run, the
     first ``keep_stages`` stages can stay as they are. ``yes``: don't ask first."""
+    recover_undo()
     history = _load_history()
     if not history:
         print(f"  {C_DIM}Nothing to undo.{C_RESET}")
