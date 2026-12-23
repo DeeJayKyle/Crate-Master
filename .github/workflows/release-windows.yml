@@ -443,7 +443,7 @@ jobs:
           $out = '{"id":2,"method":"library_facets"}' | & (Join-Path $dir "cratemate-engine.exe") --serve
           $lib = ($out | Where-Object { $_ -match '"id": 2' } | ConvertFrom-Json).result
           if (-not $lib) { throw "installed engine can't open the track database: $out" }
-          if (-not $state.neural.ready) { throw "installed engine can't find the listening models" }
+          if (-not ($state.tracksense.models -and $state.tracksense.beats)) { throw "installed engine can't find the listening models" }
           Write-Host "Engine $($state.version) OK; ffmpeg=$($state.ffmpeg) numpy=$($state.numpy)"
           # Launch the app itself for a few seconds: it must start and stay up.
           $app = Start-Process (Join-Path $dir "CrateMate.exe") -PassThru
