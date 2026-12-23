@@ -137,6 +137,11 @@ export async function pickFolder(title: string, defaultPath?: string): Promise<s
   return typeof res === "string" ? res : null;
 }
 
+// The same list as MUSIC_EXTENSIONS in cratemate/media.py.
+const MUSIC = "mp3 m4a flac wav aiff aif aac wma ogg oga opus wv ape mp2 mpc dsf mka weba ac3 tta mp4 m4v mov 3gp 3g2 wmv asf mkv webm avi divx mpg mpeg m2v vob ts m2ts mts flv ogv".split(" ");
+/** Kinds that can't hold tags: CrateMate keeps them (KEPT_ASIDE there). */
+export const KEPT_ASIDE = /\.(mpe?g|m2v|vob|m?ts|m2ts|flv|ogv|aac|ac3|tta)$/i;
+
 export async function pickFiles(title: string): Promise<string[] | null> {
   if (!isTauri) return null;
   const { open } = await import("@tauri-apps/plugin-dialog");
@@ -144,7 +149,7 @@ export async function pickFiles(title: string): Promise<string[] | null> {
     directory: false,
     multiple: true,
     title,
-    filters: [{ name: "Audio", extensions: ["mp3", "m4a", "ogg", "opus", "flac", "wav", "aiff", "aif"] }],
+    filters: [{ name: "Music and music videos", extensions: MUSIC }, { name: "All files", extensions: ["*"] }],
   });
   if (!res) return null;
   return Array.isArray(res) ? res : [res];

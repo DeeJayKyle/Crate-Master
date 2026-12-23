@@ -9,6 +9,7 @@
 
 ### Better tags
 - **CrateMate keeps looking.** Tracks still missing something are searched again on Google and YouTube, with other spellings. What can't be found is listed and can be retried.
+- **Music videos and more formats:** tags for MP4, M4V, MOV, MKV, WebM, AVI, WMV, MPG, VOB, TS, FLV, and for WMA, AAC, WavPack, APE and other audio. Sound and picture are never re-encoded. Tags for files that can't hold any (MPG, VOB and similar) are kept in CrateMate.
 - The preview shows which source each tag came from.
 - **Loudness** (LUFS and ReplayGain) is written to the tags, and duplicates found by sound keep the copy with the best real quality.
 

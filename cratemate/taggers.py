@@ -10,20 +10,20 @@ import threading
 import time
 from pathlib import Path
 
-import mediafile
 import requests
 
 from .core import (
     CONFIG_DIR, C_BOLD, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, GEMINI_API_KEY,
     GEMINI_BATCH_SIZE, GEMINI_MODEL, _DEDUP_FEAT, _DEDUP_MIX, _DEDUP_NORM, _SUBPROCESS_FLAGS,
-    _end_progress, _report, _start_progress, _tool_path, ffmpeg_install_hint, find_audio_files,
+    _end_progress, _report, _start_progress, _tool_path, ffmpeg_install_hint,
     load_config, parse_library_filename, save_config,
 )
+from .media import open_media
 from .names import safe_component
 from .undo import _save_undo, tag_snapshot
 from .db import (
     TRACKSENSE_CACHE_PREFIX, _catalog_cache, _catalog_cache_get, _catalog_cache_put,
-    catalog, library_query, set_track_info,
+    _music_files, catalog, library_query, set_track_info,
 )
 
 # ── TAG SOURCES (YOUTUBE MUSIC, YOUTUBE, GOOGLE SEARCH) ───────────────────
@@ -1415,9 +1415,9 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
         print(f"  {C_RED}Gemini API key not set — configure in Settings (s){C_RESET}")
         return
 
-    files = find_audio_files(library_dir)
+    files = _music_files(library_dir)
     if not files:
-        print(f"  No audio files found in {library_dir}")
+        print(f"  No music files found in {library_dir}")
         return
 
     # Parse all library filenames into (artist, title, mix) tuples
@@ -1493,7 +1493,7 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
                     write_progress.update(i)
                     continue
                 try:
-                    mf = mediafile.MediaFile(str(filepath))
+                    mf = open_media(filepath)
                     if mf.genre != genre:
                         snapshot = tag_snapshot(mf, fields=("genre",))
                         mf.genre = genre
@@ -1620,7 +1620,7 @@ def _mood_clip(path: Path) -> bytes:
             pass
     if start is None:
         try:
-            length = mediafile.MediaFile(str(path)).length or 0
+            length = open_media(path).length or 0
         except Exception:  # noqa: BLE001
             length = 0
         start = max(0.0, min(length * 0.35, length - 25))

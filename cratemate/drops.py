@@ -10,10 +10,11 @@ from html import escape, unescape
 from pathlib import Path
 
 from .core import (
-    AUDIO_EXTENSIONS, C_YELLOW, C_RESET, TRASH_DIRNAME, _clean_path_input, _is_junk_file,
+    C_YELLOW, C_RESET, TRASH_DIRNAME, _clean_path_input, _is_junk_file,
     _is_within, get_library_dir,
 )
-from .db import VIDEO_EXTENSIONS, _music_files, music_folders
+from .media import MUSIC_EXTENSIONS
+from .db import _music_files, music_folders
 from .dj_export import (
     _path_key, _serato_path, _write_atomic, crate_files, find_serato_dirs, list_serato_crates,
     parse_serato_crate,
@@ -21,7 +22,6 @@ from .dj_export import (
 from .playlists import match_songs, parse_song_list
 
 PLAYLIST_EXTENSIONS = {".m3u", ".m3u8", ".pls", ".xspf", ".csv"}
-MUSIC = AUDIO_EXTENSIONS | VIDEO_EXTENSIONS
 
 
 # ── PLAYLIST FILES ──────────────────────────────────────────────────────────
@@ -51,7 +51,7 @@ def _entry_path(entry: str, playlist: Path) -> Path | None:
         return None
     if os.sep == "/" and "\\" in text and not os.path.exists(text):
         text = text.replace("\\", "/")
-    if Path(text).suffix.lower() not in MUSIC:
+    if Path(text).suffix.lower() not in MUSIC_EXTENSIONS:
         return None
     return Path(os.path.normpath(playlist.parent / text))
 
@@ -173,7 +173,7 @@ def resolve_drop(targets) -> dict:
 
     def add(to: dict, f: Path) -> None:
         f = Path(os.path.abspath(f))
-        if f.suffix.lower() in MUSIC and not _is_junk_file(f) and TRASH_DIRNAME not in f.parts:
+        if f.suffix.lower() in MUSIC_EXTENSIONS and not _is_junk_file(f) and TRASH_DIRNAME not in f.parts:
             to.setdefault(_path_key(str(f)), f)
 
     def add_playlist(p: Path) -> None:
@@ -205,7 +205,7 @@ def resolve_drop(targets) -> dict:
                 add(stay, f)
         elif p.is_file() and kind in PLAYLIST_EXTENSIONS:
             add_playlist(p)
-        elif p.is_file() and kind in MUSIC:
+        elif p.is_file() and kind in MUSIC_EXTENSIONS:
             add(loose, p)
         elif not p.exists():
             want = re.sub(r"\s*(?:%%|›)\s*", "%%", raw).strip().lower()

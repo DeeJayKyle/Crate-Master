@@ -17,11 +17,11 @@ from .core import (
     IS_WINDOWS, VERSION, _LOGO_CRATE, _LOGO_MATE, _OLD_CONFIG_FILE, _WAVE_BLOCKS,
     _WAVE_COLORS, _abort_active_progress, _clean_path_input, _colors_supported, _disable_colors,
     _get_term_height, _preview_progress, _prompt, _save_api_keys, _share, _setup_console, _static_waveform,
-    check_ffmpeg, ffmpeg_install_hint, find_audio_files, get_library_dir, get_term_width,
+    check_ffmpeg, ffmpeg_install_hint, get_library_dir, get_term_width,
     set_library_dir,
 )
 from .undo import empty_trash, undo_last_operation
-from .db import library_health, scan_library
+from .db import _music_files, library_health, scan_library
 from .taggers import ai_genre_tag, detect_moods
 from .audio_quality import _check_numpy, analyze_bitrate_quality, analyze_sound, similar_tracks
 from .importer import (
@@ -361,7 +361,7 @@ def _menu_separator() -> None:
 
 def _count_library(library_dir: Path) -> int:
     try:
-        return len(find_audio_files(library_dir)) if library_dir.exists() else 0
+        return len(_music_files(library_dir)) if library_dir.exists() else 0
     except OSError:
         return 0
 

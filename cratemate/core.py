@@ -237,7 +237,8 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
 GEMINI_BATCH_SIZE = 30  # filenames per API call
 
-AUDIO_EXTENSIONS = {".mp3", ".flac", ".aiff", ".aif", ".wav", ".m4a", ".ogg", ".opus"}
+AUDIO_EXTENSIONS = {".mp3", ".flac", ".aiff", ".aif", ".wav", ".m4a", ".ogg", ".opus", ".aac", ".wma",
+                    ".wv", ".ape", ".mp2", ".mpc", ".dsf", ".oga", ".mka", ".weba", ".ac3", ".tta"}
 
 ART_MAX_SIZE = 800        # Max pixel dimension for embedded art
 ART_GOOD_SIZE = 500       # Smaller covers are replaced when a better one is found
@@ -251,6 +252,7 @@ FORMAT_RANK = {
     ".m4a": 2,
     ".mp3": 3,
     ".ogg": 4, ".opus": 4,
+    ".wv": 1, ".ape": 1, ".tta": 1, ".dsf": 1,
 }
 
 # Duplicate-detection patterns — strip these before comparing
@@ -359,8 +361,22 @@ def _is_within(path: Path, parent: Path) -> bool:
 
 def _is_junk_file(f: Path) -> bool:
     """macOS AppleDouble files ("._Track.mp3", common on USB sticks and
-    network shares) and our own temp files are not music."""
-    return f.name.startswith("._") or f.name.startswith(".__cmtmp__")
+    network shares) and our own temp files are not music. Neither are the numbered
+    parts of a DVD, which only play under their own names, and program code
+    in .ts files."""
+    if f.name.startswith(("._", ".__cmtmp__")):
+        return True
+    ext = f.suffix.lower()
+    if ext == ".vob":
+        return bool(re.fullmatch(r"video_ts|vts_\d\d_\d", f.stem, re.I))
+    if ext == ".ts":  # a video has 0x47 every 188 bytes
+        try:
+            with open(f, "rb") as h:
+                head = h.read(377)
+        except OSError:
+            return True
+        return len(head) < 377 or not head[0] == head[188] == head[376] == 0x47
+    return False
 
 
 def _same_name(a: Path, b: Path) -> bool:

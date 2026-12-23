@@ -5,20 +5,19 @@ import subprocess
 import time
 from pathlib import Path
 
-import mediafile
-
 from .core import (
     C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress, _path_key, _print,
     _report, _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint, find_audio_files,
 )
+from .media import open_media
 from .db import _TRACK_SELECT, _db, _track_dict, library_query
 
 # ── FAKE BITRATE DETECTION ─────────────────────────────────────────────────
 
 # Lossy formats to scan by default
-LOSSY_EXTENSIONS = {".mp3", ".m4a", ".ogg", ".opus"}
+LOSSY_EXTENSIONS = {".mp3", ".m4a", ".ogg", ".opus", ".aac", ".wma", ".mp2"}
 # Lossless formats scanned only with --lossless flag
-LOSSLESS_EXTENSIONS = {".flac", ".wav", ".aiff", ".aif"}
+LOSSLESS_EXTENSIONS = {".flac", ".wav", ".aiff", ".aif", ".ape", ".tta"}
 
 # Expected frequency cutoffs (kHz) for each bitrate tier.
 # Based on LAME encoder defaults; ranges account for encoder variance.
@@ -368,7 +367,7 @@ def analyze_bitrate_quality(library_dir: str | Path,
 
         # Get claimed bitrate
         try:
-            mf = mediafile.MediaFile(str(filepath))
+            mf = open_media(filepath)
             claimed_bitrate = int(mf.bitrate / 1000) if mf.bitrate else 0
             # Detect VBR: mediafile doesn't expose this directly, so we
             # use a heuristic — non-standard bitrates are likely VBR

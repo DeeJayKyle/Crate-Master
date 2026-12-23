@@ -7,13 +7,12 @@ import shutil
 import time
 from pathlib import Path
 
-import mediafile
-
 from .core import (
     CONFIG_DIR, C_BOLD, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, TRASH_DIRNAME, _confirm,
     _end_progress, _is_within, _report, _safe_rename, _same_name, _start_progress, get_library_dir,
     load_config, save_config,
 )
+from .media import open_media
 
 
 def _new_trash_session(base: Path) -> Path:
@@ -277,7 +276,7 @@ def _undo_one(a: dict) -> str | None:
         path = Path(a["path"])
         if not path.exists():
             return f"Not found: {path.name}"
-        mf = mediafile.MediaFile(str(path))
+        mf = open_media(path)
         for field, value in a.get("tags", {}).items():
             if value is None:  # it wasn't there: remove it, don't leave it empty
                 delattr(mf, field)

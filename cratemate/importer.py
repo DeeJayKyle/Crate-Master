@@ -7,18 +7,17 @@ import subprocess
 import time
 from pathlib import Path
 
-import mediafile
-
 from .core import (
-    ART_GOOD_SIZE, ART_JUNK_THRESHOLD, AUDIO_EXTENSIONS, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, FORMAT_RANK,
+    ART_GOOD_SIZE, ART_JUNK_THRESHOLD, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, FORMAT_RANK,
     GEMINI_API_KEY, TRASH_DIRNAME, UNSORTED_GENRE, _DEDUP_FEAT, _DEDUP_MIX, _DEDUP_NORM,
     _DEDUP_SEP, _SUBPROCESS_FLAGS, _confirm, _end_progress, _is_within, _library_filename, _report,
     _safe_rename, _same_name, _start_progress, art_size, check_ffmpeg, fetch_best_art, ffmpeg_install_hint,
     find_audio_files, parse_library_filename, search_cover_art,
 )
+from .media import MUSIC_EXTENSIONS, VIDEO_EXTENSIONS, open_media
 from .names import parse_filename, smart_title
 from .undo import _fmt_size, _new_trash_session, _save_undo, move_to_trash, tag_snapshot
-from .db import VIDEO_EXTENSIONS, _music_files, save_catalog_cache
+from .db import _music_files, save_catalog_cache
 from .audio_quality import _check_numpy
 from .loudness import (
     OTHER_SOUND, quality_rank, quality_text, sound_groups, sound_similarity,
@@ -94,7 +93,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
     filepath = Path(filepath)
     ext = filepath.suffix.lower()
 
-    if ext not in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS:
+    if ext not in MUSIC_EXTENSIONS:
         return None
 
     print(f"\n  {filepath.name}")
@@ -102,7 +101,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
     # ── 1. Parse filename (Gemini or regex) ─────────────────────────────────
     existing_artist = ""
     try:
-        mf_read = mediafile.MediaFile(str(filepath))
+        mf_read = open_media(filepath)
         existing_artist = (mf_read.artist or "").strip()
     except Exception:
         pass
@@ -257,7 +256,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
     # Artist and title: from the filename, or a source's confident correction;
     # the mix always comes from the filename.
     try:
-        mf = mediafile.MediaFile(str(dest_path))
+        mf = open_media(dest_path)
         if artist:
             mf.artist = artist
         mf.title = title + (f" ({mix})" if mix else "")
@@ -378,7 +377,7 @@ def fix_covers(library_dir: str | Path, dry_run: bool = False) -> None:
     """Re-scan library files that have no album cover and try to fetch one."""
     reset_source_stats()
     library_dir = Path(library_dir)
-    files = find_audio_files(library_dir)
+    files = _music_files(library_dir)
 
     if not files:
         print(f"No music files found in {library_dir}")
@@ -388,7 +387,7 @@ def fix_covers(library_dir: str | Path, dry_run: bool = False) -> None:
     missing = []
     for f in files:
         try:
-            mf = mediafile.MediaFile(str(f))
+            mf = open_media(f)
             if not mf.art:
                 missing.append(f)
         except Exception as e:
@@ -402,6 +401,7 @@ def fix_covers(library_dir: str | Path, dry_run: bool = False) -> None:
     if dry_run:
         print("DRY RUN — no files will be modified\n")
 
+    undo_actions: list[dict] = []
     progress = _start_progress(len(missing), "Fetching covers")
     try:
         for i, filepath in enumerate(missing, 1):
@@ -426,9 +426,11 @@ def fix_covers(library_dir: str | Path, dry_run: bool = False) -> None:
 
             # Write art directly to the library file
             try:
-                mf = mediafile.MediaFile(str(filepath))
+                mf = open_media(filepath)
+                was = tag_snapshot(mf, fields=(), with_art=True)
                 mf.art = art_data
                 mf.save()
+                undo_actions.append({"type": "tags", "path": str(filepath), **was})
                 print(f"    Cover embedded!")
                 _report("cover", file=filepath.name, source=source, status="embedded")
             except Exception as e:
@@ -438,6 +440,7 @@ def fix_covers(library_dir: str | Path, dry_run: bool = False) -> None:
             progress.update(i)
     finally:
         _end_progress(progress)
+        _save_undo("Fix covers", undo_actions)
     report_source_stats()
     print(f"\nDone! Library: {library_dir}")
 
@@ -455,7 +458,7 @@ def _apply_tags(filepath: Path, names: tuple[str, str, str], match: dict | None,
     source corrects them. Returns "updated", "good", "none" or "failed"."""
     artist, title_clean, mix = names
     try:
-        mf = mediafile.MediaFile(str(filepath))
+        mf = open_media(filepath)
     except Exception as e:
         print(f"    Error reading file: {e}")
         return "failed"
@@ -583,7 +586,7 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False, files: list[Path] |
     """
     reset_source_stats()
     library_dir = Path(library_dir)
-    files = find_audio_files(library_dir) if files is None else list(files)
+    files = _music_files(library_dir) if files is None else list(files)
     names = names or {}
 
     if not files:
@@ -666,7 +669,7 @@ def _worth_hearing(files: list[Path], only: set[Path]) -> list[Path]:
     mine = []
     for f in only:
         try:
-            mine.append(mediafile.MediaFile(str(f)).length or 0)
+            mine.append(open_media(f).length or 0)
         except Exception:  # noqa: BLE001 — unreadable: compared by name only
             pass
     near = {round(x) + d for x in mine for d in range(-5, 6)}
@@ -698,7 +701,9 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False,
 
     library_dir = Path(library_dir)
     files = find_audio_files(library_dir)
-    mine = set(files if only is None else map(Path, only))
+    # A song's video is no copy of the song: videos are never compared.
+    mine = set(files if only is None else
+               (Path(f) for f in only if Path(f).suffix.lower() not in VIDEO_EXTENSIONS))
     files += sorted(mine - set(files))
 
     if not files:
@@ -1064,7 +1069,7 @@ def convert_flac_to_mp3(src: Path, dest: Path) -> bool:
             return False
         # Quick sanity check: mediafile can open the output
         try:
-            mediafile.MediaFile(str(dest))
+            open_media(dest)
         except Exception:
             dest.unlink(missing_ok=True)
             return False
@@ -1191,9 +1196,9 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
         print(f"  {C_RED}Gemini API key not set — configure in Settings (s){C_RESET}")
         return
 
-    files = find_audio_files(library_dir)
+    files = _music_files(library_dir)
     if not files:
-        print(f"  No audio files found in {library_dir}")
+        print(f"  No music files found in {library_dir}")
         return
 
     print(f"\n  Batch Rename via Gemini AI")
@@ -1290,7 +1295,7 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
                 # Update tags on the renamed file — title tag includes mix so it
                 # matches what's encoded in the filename: "Title (Mix)"
                 try:
-                    mf = mediafile.MediaFile(str(new_path))
+                    mf = open_media(new_path)
                     snapshot = tag_snapshot(mf, fields=("artist", "title"))
                     if artist:
                         mf.artist = artist

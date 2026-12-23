@@ -15,6 +15,7 @@ from .core import (
     C_DIM, C_GREEN, C_RESET, C_YELLOW, FORMAT_RANK, _SUBPROCESS_FLAGS, _end_progress, _report,
     _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint, find_audio_files,
 )
+from .media import open_media
 from .undo import _save_undo, tag_snapshot
 from .db import catalog, save_catalog_cache
 from .audio_quality import (
@@ -98,7 +99,7 @@ def true_quality(filepath: str | Path) -> dict:
         return known
     lossless = filepath.suffix.lower() in LOSSLESS_EXTENSIONS
     try:
-        claimed = int((mediafile.MediaFile(str(filepath)).bitrate or 0) / 1000)
+        claimed = int((open_media(filepath).bitrate or 0) / 1000)
     except Exception:  # noqa: BLE001 — a damaged file is simply the worst
         return {"kbps": 0, "claimed": 0, "verdict": "UNREADABLE", "lossless": lossless,
                 "cutoff_khz": 0}
@@ -137,7 +138,7 @@ def quality_text(filepath: str | Path) -> str:
 def write_loudness(filepath: str | Path, found: dict) -> dict | None:
     """Store ReplayGain and LUFS tags. Returns an undo action, or None when
     they were there already."""
-    mf = mediafile.MediaFile(str(filepath))
+    mf = open_media(filepath)
     gain = round(REPLAYGAIN_LUFS - found["lufs"], 2)
     peak = round(10 ** ((found.get("peak_db") or 0) / 20), 6)
     text = f"{found['lufs']:.1f}"

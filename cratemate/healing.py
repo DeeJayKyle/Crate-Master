@@ -7,12 +7,11 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
-import mediafile
-
 from .core import (
     ART_GOOD_SIZE, C_DIM, C_GREEN, C_RESET, C_YELLOW, GEMINI_API_KEY, UNSORTED_GENRE,
     _end_progress, _report, _start_progress, art_size,
 )
+from .media import open_media
 from .undo import _save_undo
 from .db import _catalog_cache_get, _db, catalog, save_catalog_cache
 from .importer import _apply_tags, fix_tags, library_names
@@ -33,7 +32,7 @@ _PLAIN_MIX = re.compile(r"^(?:original|extended|radio|club|short|long|clean|dirt
 
 def missing_tags(filepath: str | Path) -> list[str]:
     """Which of artist, title, genre, year (and a good cover) a file lacks."""
-    mf = mediafile.MediaFile(str(filepath))
+    mf = open_media(filepath)
     out = [f for f in ("artist", "title") if not (getattr(mf, f) or "").strip()]
     if (mf.artist or "").strip().lower() == "unknown artist":
         out.append("artist")
@@ -71,7 +70,7 @@ def spellings(artist: str, title: str, mix: str = "", filepath: Path | None = No
     out.append((plain(artist), plain(base)))
     if filepath:  # what the file says about itself
         try:
-            mf = mediafile.MediaFile(str(filepath))
+            mf = open_media(filepath)
             out.append(((mf.artist or "").strip(), strip_version_info(mf.title or "")))
         except Exception:  # noqa: BLE001 — then only the name counts
             pass

@@ -9,19 +9,19 @@ from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .core import _SUBPROCESS_FLAGS, AUDIO_EXTENSIONS, _tool_path
-from .db import VIDEO_EXTENSIONS
+from .core import _SUBPROCESS_FLAGS, _tool_path
+from .media import MUSIC_EXTENSIONS
 
 BARS = 1600
 # What the app's web view can play itself; the rest is turned into WAV first.
 _PLAYS = {".mp3": "audio/mpeg", ".flac": "audio/flac", ".wav": "audio/wav", ".m4a": "audio/mp4",
-          ".mp4": "video/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg", ".opus": "audio/ogg"}
+          ".mp4": "video/mp4", ".webm": "video/webm", ".aac": "audio/aac", ".ogg": "audio/ogg", ".opus": "audio/ogg"}
 _CHUNK = 256 * 1024
 
 
 def _music(path: str | Path) -> Path:
     path = Path(path)
-    if path.suffix.lower() not in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS:
+    if path.suffix.lower() not in MUSIC_EXTENSIONS:
         raise ValueError(f"Not a music file: {path.name}")
     if not path.is_file():
         raise ValueError(f"Not found: {path.name}")

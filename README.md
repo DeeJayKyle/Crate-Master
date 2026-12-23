@@ -115,6 +115,17 @@ Re-scans the library and fetches album art for any files missing cover images, f
 ### Fix tags
 Updates **genre and year** (and adds cover art where it's missing) for existing library files. Tracks that stay incomplete are searched again with other spellings and deeper Google searches; what still can't be found is kept in a list you can retry (`--retry-tags`). **Artist and title** change only on a sure match (see above), and the file is then renamed to match. Duration, BPM and key are never changed. In the desktop app, the preview has a tick box for every change, so you write only what you want. Changes are undoable.
 
+### Which files can be tagged
+Import, Autopilot, Fix tags, Fix covers, AI genres and the tag editor work on all of these:
+
+| Files | Where the tags go |
+|-------|-------------------|
+| MP3, M4A, FLAC, WAV, AIFF, OGG, Opus, WMA, WavPack, APE, MP2, Musepack, DSF, and the videos MP4, M4V, MOV, 3GP, WMV | Into the file |
+| MKV, MKA, WebM, AVI | Into the file, through FFmpeg, without re-encoding. The new file takes the old one's place only when its sound and picture are exactly the same. AVI has no room for covers, BPM and key; CrateMate keeps those |
+| MPG, MPEG, VOB, TS, M2TS, FLV, OGV, raw AAC and AC3 | These can't hold tags reliably, so the file isn't changed. CrateMate keeps the tags (`media_tags.db` in the settings folder) and passes them on to Serato. They stay with the file when it's renamed or moved. Other programs only see the clean file name |
+
+Words like (Official Video) and 1080p leave the name. A song and its video are never treated as duplicates. Cue points, comments and quality checks are for audio files. The numbered parts of a DVD (`VTS_01_1.VOB`) are skipped, because a DVD stops playing when they are renamed.
+
 ### Remove duplicates
 Autopilot also compares how songs sound, and keeps the copy with the best **real** quality, so a true 320 kbps MP3 beats a FLAC made from a 128 kbps file. The Remove duplicates tool works by name:
 
@@ -159,7 +170,7 @@ When CrateMate renames, moves, converts, retags or removes a file, your crates a
   <img src="docs/screenshot-library.png" alt="Browse library" width="860">
 </p>
 
-A list of every track, kept in `library.db` in the settings folder and updated with **Scan library**. Search, filter by genre, key (including keys that mix), BPM, energy, year, stars, mood or label, and edit tags for one or many tracks. BPM, key, colours and cue points come from Serato. **Library health** counts missing files, unreadable files, gaps in tags, missing covers, low bitrates and crates with missing tracks. More music folders can be added in Settings; tracks on a drive that isn't connected stay listed. Music videos (MP4, MOV, MKV and others) are listed too.
+A list of every track, kept in `library.db` in the settings folder and updated with **Scan library**. Search, filter by genre, key (including keys that mix), BPM, energy, year, stars, mood or label, and edit tags for one or many tracks. BPM, key, colours and cue points come from Serato. **Library health** counts missing files, unreadable files, gaps in tags, missing covers, low bitrates and crates with missing tracks. More music folders can be added in Settings; tracks on a drive that isn't connected stay listed. Music videos are listed too.
 
 ### Serato crates, smart crates and templates
 Create, rename, move, merge, sort, clean and delete crates. The **harmonic mix order** places tracks so that neighbours mix in key at a similar tempo. **Smart crates** fill themselves from rules (genre, BPM, energy, stars, label, mood…). A **template** makes a crate for each combination of up to three details, such as House › 1990s › 04-06 Groove. Your music files are never touched, and every change can be undone.

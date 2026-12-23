@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowRight, AudioLines, CheckCircle2, CheckSquare, Copy, Disc3, FolderOpen, HeartPulse, Library, ListFilter, ListStart, PencilLine, Play, Plus, RefreshCw, Search, Tag, WandSparkles, X } from "lucide-react";
+import { KEPT_ASIDE } from "./engine";
 import { Nav, PageHead } from "./pages";
 import { browse, fillField, openPath, refresh, runTask, startAutopilot, toast, useStore } from "./store";
 import { Inspector } from "./inspector";
@@ -375,7 +376,7 @@ function EditDialog({ tracks, onClose }: { tracks: Track[]; onClose: () => void 
       foot={
         <>
           <span className="small muted" style={{ marginRight: "auto", alignSelf: "center" }}>
-            Undo from History. Serato is updated too.
+            {tracks.some((t) => KEPT_ASIDE.test(t.name)) ? "MPG, VOB and similar files can't hold tags: CrateMate keeps them, and tells Serato." : "Undo from History. Serato is updated too."}
           </span>
           <button className="btn" onClick={onClose}>
             Cancel

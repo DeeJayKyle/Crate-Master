@@ -12,13 +12,12 @@ import threading
 import time
 from pathlib import Path
 
-import mediafile
-
 from .core import (
     AUDIO_EXTENSIONS, CONFIG_DIR, C_GREEN, C_RESET, C_YELLOW, IS_WINDOWS, TRASH_DIRNAME,
     _SUBPROCESS_FLAGS, _clean_path_input, _confirm, _path_key, _report, find_audio_files,
     get_library_dir, load_config,
 )
+from .media import open_media
 from .undo import tag_snapshot
 from .db import _library_follow
 
@@ -349,7 +348,7 @@ def write_energy_comment(filepath: str | Path, block: str) -> dict | None:
         tags.set_comment(new)
         tags.save()
         return action
-    mf = mediafile.MediaFile(str(filepath))
+    mf = open_media(filepath)
     new = merge_energy_comment(mf.comments or "", block)
     if new == mf.comments:
         return None
@@ -909,7 +908,7 @@ def flush_serato_queue(quiet: bool = False) -> dict:
         values: dict[str, dict[str, str]] = {}
         for path, fields in q["tags"].items():
             try:
-                mf = mediafile.MediaFile(path)
+                mf = open_media(path)
             except Exception:  # noqa: BLE001 — gone or unreadable: nothing to tell Serato
                 continue
             values[path] = {_SERATO_DB_FIELDS[f]: _field_text(getattr(mf, f, None))

@@ -9,14 +9,13 @@ import threading
 import time
 from pathlib import Path
 
-import mediafile
-
 from . import neural, structure
 from .core import (
     CONFIG_DIR, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress,
     _path_key, _report, _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint,
     find_audio_files, get_library_dir, load_config, save_config,
 )
+from .media import REMUXED, VIDEO_EXTENSIONS, content_id, open_media, sound_hash
 from .undo import _save_undo
 from .loudness import measure_loudness
 from .db import TRACKSENSE_CACHE_PREFIX, catalog, save_catalog_cache
@@ -102,6 +101,8 @@ def _audio_fingerprint(filepath: Path) -> str:
                 return f"flac-{info.md5_signature:032x}"
         except Exception:
             pass
+    if filepath.suffix.lower() in VIDEO_EXTENSIONS | REMUXED:
+        return sound_hash(filepath) or f"file-{content_id(filepath)}"
     data = filepath.read_bytes()
     if data[:3] == b"ID3" and len(data) > 10:
         size = 0
@@ -918,7 +919,7 @@ def tracksense_payload(filepath: Path, ts: dict, preset: str = "automatic",
 
 def _genre_of(filepath: Path) -> str:
     try:
-        return mediafile.MediaFile(str(filepath)).genre or ""
+        return open_media(filepath).genre or ""
     except Exception:  # noqa: BLE001 — no readable tags: no genre crate
         return ""
 

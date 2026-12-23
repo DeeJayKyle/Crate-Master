@@ -7,14 +7,13 @@ import shutil
 import time
 from pathlib import Path
 
-import mediafile
-
 from . import core
 from .core import (
     AUDIO_EXTENSIONS, CONFIG_DIR, C_DIM, C_GREEN, C_RESET, C_YELLOW, GEMINI_API_KEY,
     _clean_path_input, _end_progress, _is_within, _library_filename, _report, _safe_rename,
     _same_name, _start_progress, check_ffmpeg, get_library_dir, load_config, save_config,
 )
+from .media import open_media
 from .names import clean_search_query, parse_filename
 from .undo import _save_undo, undo_batch
 from .db import _music_files, catalog, save_catalog_cache, scan_library
@@ -172,7 +171,7 @@ def known_names(files: list[Path]) -> dict[str, tuple[str, str, str]]:
             names = parse_filename(f)
         if not names[0]:
             try:
-                mf = mediafile.MediaFile(str(f))
+                mf = open_media(f)
                 artist, title = (mf.artist or "").strip(), (mf.title or "").strip()
             except Exception:  # noqa: BLE001 — the sound may still tell
                 artist = title = ""
@@ -351,7 +350,10 @@ def run_autopilot(targets, dry_run: bool = False, rekordbox: bool | None = None,
         return f"{len(gone)} moved to the trash"
 
     def audio() -> list[Path]:
-        return [f for f in state["files"] if f.suffix.lower() in AUDIO_EXTENSIONS]
+        files = [f for f in state["files"] if f.suffix.lower() in AUDIO_EXTENSIONS]
+        if not files:  # never an empty list: that would mean the whole library
+            raise ValueError("Only music videos here: this step is for audio files")
+        return files
 
     def cues() -> str:
         got = auto_cue(library, dry_run, audio(), None, write_comments=False)

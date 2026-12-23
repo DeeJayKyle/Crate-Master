@@ -29,13 +29,22 @@ _NUMBER_ARTIST = re.compile(
     r"d12|s3rl|b15 project)\s+[-–]\s", re.IGNORECASE)
 
 
+# "(Official Video)", "[Official Music Video HD]", "(Lyric Video)", a final "1080p"
+_SCREEN = r"(?:hd|hq|uhd|4k|8k|\d{3,4}p|x26[45]|h\.?26[45])"
+_VIDEO_LABEL = re.compile(
+    r"[(\[]\s*(?=[^)\]]*(?:video|visuali[sz]er|\bmv\b|official audio|\d{3,4}p|\b(?:hd|hq|uhd|[48]k)\b))"
+    r"(?:(?:official|music|video|audio|lyrics?|visuali[sz]er|mv|full|" + _SCREEN + r")[\s\-|,]*)+[)\]]"
+    r"|(?<=\S)[\s.]+(?:\d{3,4}p|x26[45]|h\.?26[45])\s*$", re.I)
+
+
 def clean_search_query(name: str) -> str:
     """A file name without what record pools and blogs add: web addresses,
-    [Clean] or [Promo] labels, and BPM or key in front. Mix names such as
+    [Clean], [Promo] or (Official Video) labels, and BPM or key in front. Mix names such as
     (Extended Mix) stay."""
     s = re.sub(r"\s+", " ", name.replace("_", " ")).strip()
     s = _POOL_LINK.sub(" ", s)
     s = _POOL_LABEL.sub(" ", s)
+    s = _VIDEO_LABEL.sub(" ", s)
     rest = re.sub(r"^\s*\d{1,2}\s*[.\-–)]\s*(?=(?:\d{2,3}|" + _KEY + r")\s*[-–|])", "", s)
     s = _BPM_KEY_START.sub("", rest) if _BPM_KEY_START.match(rest) else s
     return re.sub(r"\s+", " ", s).strip(" -–_|") or name

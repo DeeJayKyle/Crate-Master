@@ -7,13 +7,12 @@ import threading
 import time
 from pathlib import Path
 
-import mediafile
-
 from .core import (
-    AUDIO_EXTENSIONS, CONFIG_DIR, C_RED, C_RESET, C_YELLOW, TRASH_DIRNAME, _clean_path_input,
+    CONFIG_DIR, C_RED, C_RESET, C_YELLOW, TRASH_DIRNAME, _clean_path_input,
     _end_progress, _is_junk_file, _is_within, _library_filename, _path_key, _report, _safe_rename,
     _start_progress, fetch_art, get_library_dir, load_config, parse_library_filename, save_config,
 )
+from .media import MUSIC_EXTENSIONS, VIDEO_EXTENSIONS, open_media
 from .undo import _save_undo, tag_snapshot
 
 
@@ -185,7 +184,6 @@ def save_catalog_cache() -> None:
 # stay the source of truth. Ratings, labels and moods live only here.
 
 LIBRARY_DB = CONFIG_DIR / "library.db"
-VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov"}
 _DB_SCHEMA = """
 CREATE TABLE IF NOT EXISTS tracks(
   path TEXT PRIMARY KEY, pkey TEXT, folder TEXT, name TEXT, kind TEXT, size INT, mtime INT,
@@ -281,7 +279,7 @@ def _read_track(path: Path, folder: Path, serato: dict | None = None) -> dict:
            "bitrate": None, "has_art": 0, "cues": "[]", "color": "", "error": "",
            "missing": 0}
     try:
-        mf = mediafile.MediaFile(str(path))
+        mf = open_media(path)
         row.update(artist=(mf.artist or f_artist).strip(), title=(mf.title or row["title"]).strip(),
                    album=mf.album or "", genre=mf.genre or "", year=mf.year or None,
                    bpm=float(mf.bpm) if mf.bpm else None, key=mf.initial_key or "",
@@ -357,9 +355,9 @@ def _serato_values() -> dict:
 
 
 def _music_files(folder: Path) -> list[Path]:
-    wanted = AUDIO_EXTENSIONS | VIDEO_EXTENSIONS
+    """Every music file in a folder, music videos included."""
     return sorted(f for f in folder.rglob("*")
-                  if f.suffix.lower() in wanted and not _is_junk_file(f)
+                  if f.suffix.lower() in MUSIC_EXTENSIONS and not _is_junk_file(f)
                   and TRASH_DIRNAME not in f.parts and f.is_file())
 
 
@@ -639,9 +637,9 @@ def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = Fa
                 bad = set(values) - set(_EDIT_FIELDS) - {"art"}
                 if bad:
                     raise ValueError(f"can't edit {', '.join(sorted(bad))}")
-                if path.suffix.lower() not in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS:
+                if path.suffix.lower() not in MUSIC_EXTENSIONS:
                     raise ValueError("not a music file")
-                mf = mediafile.MediaFile(str(path))
+                mf = open_media(path)
                 artist, base, mix = parse_library_filename(path)
                 new = {}
                 for f, v in values.items():
