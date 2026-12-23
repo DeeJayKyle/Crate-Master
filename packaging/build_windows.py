@@ -7,7 +7,7 @@ Produces:
                                                            (only with --ffmpeg-dir)
 
 Usage (on Windows, from the repo root):
-    pip install -r requirements.txt numpy pyinstaller
+    pip install -r requirements.txt pyinstaller
     python packaging/build_windows.py                 # build + package
     python packaging/build_windows.py build           # just the .exe (e.g. to sign it next)
     python packaging/build_windows.py package [--ffmpeg-dir DIR]
@@ -106,7 +106,9 @@ def build() -> None:
         # mediafile loads format handlers from mutagen dynamically
         "--collect-submodules", "mutagen",
         "--collect-all", "ytmusicapi",   # YouTube Music lookups (incl. locale data)
-        "--hidden-import", "numpy",          # optional dep: fake-bitrate detection
+        # Song sections and fake-bitrate detection (librosa loads parts lazily)
+        "--hidden-import", "numpy", "--hidden-import", "scipy.signal",
+        "--hidden-import", "scipy.ndimage", "--collect-all", "librosa",
         "--hidden-import", "tkinter.filedialog",
         "--exclude-module", "matplotlib",
         "--exclude-module", "pytest",
@@ -144,7 +146,9 @@ def build_engine() -> Path:
         "--specpath", str(BUILD),
         "--collect-submodules", "mutagen",
         "--collect-all", "ytmusicapi",   # YouTube Music lookups (incl. locale data)
-        "--hidden-import", "numpy",
+        # Song sections and fake-bitrate detection (librosa loads parts lazily)
+        "--hidden-import", "numpy", "--hidden-import", "scipy.signal",
+        "--hidden-import", "scipy.ndimage", "--collect-all", "librosa",
         "--exclude-module", "tkinter",
         "--exclude-module", "matplotlib",
         "--exclude-module", "pytest",
@@ -163,6 +167,10 @@ def build_engine() -> Path:
                            capture_output=True, text=True, timeout=120)
     if '"pong": true' not in reply.stdout:
         sys.exit(f"engine ping failed:\n{reply.stdout}\n{reply.stderr}")
+    # librosa and scipy load parts on first use: run them for real.
+    audio = subprocess.run([str(exe), "--check-audio"], capture_output=True, text=True, timeout=300)
+    if "audio OK" not in audio.stdout:
+        sys.exit(f"engine audio check failed:\n{audio.stdout}\n{audio.stderr}")
     shutil.rmtree(BUILD / "pyinstaller-engine", ignore_errors=True)
     return exe
 

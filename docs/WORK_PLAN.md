@@ -1,6 +1,6 @@
 # Work plan: CrateMate 3.0
 
-Status: **planned, nothing built yet.** Written 23 December 2026.
+Status: **stage 1 built, waiting for a check in Serato.** Written 23 December 2026.
 
 Everything below ships together as one release, **v3.0.0**. Work happens in stages on the development branch. A stage is finished when its tests pass and its boxes are ticked here. No version is published before stage 7.
 
@@ -10,32 +10,22 @@ Everything below ships together as one release, **v3.0.0**. Work happens in stag
 - Serato's files change only while Serato DJ is closed, after a ZIP backup. If Serato is open, the change waits in a queue.
 - Core logic stays in `cratemate.py`, the app talks to it through `cratemate_engine.py`, and the screens live in `desktop/`.
 - Each stage adds Python tests, engine protocol tests and UI tests. All existing tests keep passing.
-- The Windows installer stays at about 120 MB (v2.1.1 is 114 MB).
-
-## Open decision: audio libraries and installer size
-
-The spec asks for `librosa` and `scipy` **and** for an installer of about 120 MB. They don't fit together. Measured by building the engine with PyInstaller on Linux (Windows will differ somewhat):
-
-| Engine built with | Engine size | Added | Installer, estimated |
-|---|---|---|---|
-| Today (`numpy`) | 35 MB | – | 114 MB |
-| `numpy` + `scipy` | 63 MB | +28 MB | about 142 MB |
-| `numpy` + `scipy` + `librosa` | 140 MB | +104 MB | about 218 MB |
-
-**Recommended: `numpy` only.** The methods in the spec (beat tracking, chroma, MFCC, self-similarity, checkerboard novelty, peak picking) are written directly in `cratemate.py`. `librosa` is used on the development machine only, to check the results against.
+- Installer size is not a limit (owner's decision), so `librosa` and `scipy` are used.
 
 ## Stage 1: Auto-Cue & Energy Crates
 
-- [ ] Analyzer: BPM, beats, downbeats, sections snapped to 8 or 16 bars, 12 section labels, energy 1–10 per section, peak and average energy, intro length, vocal or instrumental
-- [ ] Results kept in `catalog_cache.json`, keyed by the audio itself, so writing tags doesn't cause a new analysis
-- [ ] Comment tags such as `[E8] [Vocal] [16B Intro] Intro→Drop→Outro`; the DJ's own notes stay
-- [ ] Optional file name badge `[E8 - 16B]`, ignored by duplicate matching and by every file name reader
-- [ ] Serato hot cues 1–8 and beatgrid for MP3 and FLAC; existing cues are kept unless overwriting is on
-- [ ] Serato crates by energy and mix use, merged into existing crates without duplicates
-- [ ] Serato base used by all later stages: find `_Serato_`, check that Serato is closed, back up, read and write crates
-- [ ] Undo for cues, beatgrid, comments, file names and crates
-- [ ] Command-line flags, menu item 10, engine task, and the app page with the section bar and editing
-- [ ] `tests/test_structure_cues.py` with generated WAV, MP3 and FLAC audio
+- [x] Analyzer: tempo, beats, bars, 14 section types, vocal activity, energy 1–10 per section, intro length
+- [x] Results kept in `catalog_cache.json`, keyed by the audio itself, so writing tags doesn't cause a new analysis
+- [x] Cue presets (automatic, mix points, vocal sections, custom) and learning a preset from cued tracks
+- [x] Comment tags such as `[E8] [Vocal] [16B Intro] Intro→Drop→Outro`; the DJ's own notes stay
+- [x] Serato hot cues 1–8 and beatgrid for MP3 and FLAC; existing cues are kept unless overwriting is on
+- [x] Works on the library, all Serato crates, one crate, or a folder or track
+- [x] Serato crates by energy and mix use, merged into existing crates without duplicates
+- [x] Serato base used by all later stages: find `_Serato_`, check that Serato is closed, back up, read and write crates
+- [x] Undo for cues, beatgrid, comments and crates
+- [x] Command-line flags, menu item 10, engine tasks, the app page with an editable timeline, and section colours in Settings
+- [x] `tests/test_tracksense.py` with generated WAV, MP3 and FLAC audio
+- [ ] Hand check by the owner: cue a **copy** of one MP3 and one FLAC, and look at them in Serato
 
 ## Stage 2: Serato safety
 
@@ -77,7 +67,7 @@ The spec asks for `librosa` and `scipy` **and** for an installer of about 120 MB
 
 ## Stage 7: Final release, v3.0.0
 
-- [ ] Full test run on Windows and Linux, and an installer size check
+- [ ] Full test run on Windows and Linux
 - [ ] Hand test on a real Windows PC with real music and Serato, on a **copy** of the library
 - [ ] README, changelog, screenshots, and version 3.0.0 in every version file
 - [ ] Merge to `main`, after the owner's OK
@@ -85,7 +75,8 @@ The spec asks for `librosa` and `scipy` **and** for an installer of about 120 MB
 
 ## Choices made in this plan
 
-- **Section labels:** the first version of the spec said 14 labels but listed 12. The 12 listed are used.
+- **Section labels:** the 14 types from the latest spec, including Trim for silence. The app calls the feature Auto-Cue; TrackSense and Magic Cue Points are Algoriddim's names.
+- **File name badges** (`[E8 - 16B]`) were in an earlier spec and are left out of the latest one, so they are not built.
 - **Energy** is measured from the sound in stage 1, so Gemini adds mood only.
 - **Cue point ideas** from Gemini are replaced by stage 1, which hears the whole track and writes real cues.
 - **Beatgrids** already in a file are never replaced, even when overwriting cues is on, because they may have been corrected by hand.

@@ -31,6 +31,7 @@ import { AppState, formatBytes, formatSeconds, KeyName, openPath, refresh, Run, 
 import { Need, ToolDef, TOOLS } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
+import { SectionColorsCard } from "./autocue";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
 
 export type Nav = (page: string) => void;
@@ -57,7 +58,7 @@ function listJoin(items: string[]) {
   return items.length <= 1 ? items.join("") : items.slice(0, -1).join(", ") + " and " + items[items.length - 1];
 }
 
-function usePersisted<T>(key: string, initial: T): [T, (v: T) => void] {
+export function usePersisted<T>(key: string, initial: T): [T, (v: T) => void] {
   const [v, setV] = useState<T>(() => {
     try {
       const raw = localStorage.getItem(key);
@@ -79,7 +80,7 @@ function usePersisted<T>(key: string, initial: T): [T, (v: T) => void] {
   ];
 }
 
-function PageHead({ icon, title, sub }: { icon: React.ReactNode; title: string; sub: string }) {
+export function PageHead({ icon, title, sub }: { icon: React.ReactNode; title: string; sub: string }) {
   return (
     <div className="page-head">
       <div className="page-icon">{icon}</div>
@@ -282,7 +283,7 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
   );
 }
 
-function RunStatus({ run }: { run: Run }) {
+export function RunStatus({ run }: { run: Run }) {
   if (run.status === "running")
     return (
       <span className="badge accent">
@@ -622,6 +623,7 @@ export function SettingsPage() {
 
       <TagSourcesCard />
       <GenresCard />
+      <SectionColorsCard />
 
       <div className="grid grid-2" style={{ marginTop: 16 }}>
         <div className="card" style={{ marginTop: 0 }}>

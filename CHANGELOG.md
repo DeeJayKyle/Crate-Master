@@ -1,5 +1,14 @@
 # Changelog
 
+## v3.0.0 — in development
+
+- **Auto-Cue & Energy Crates.** CrateMate listens to each track, finds its tempo, bars and sections (Intro, Verse, Buildup, Drop, Breakdown, Outro and more) and sets up to 8 colour-coded Serato hot cues exactly on the beat, in MP3 and FLAC files. Run it on the whole library, on all your Serato crates at once, on one crate, or on a folder or track.
+- **See it and change it first.** The preview shows every track as a coloured timeline with its vocals and cues. Click a section to rename, split or merge it, change its energy, or move a cue.
+- **Cue presets:** Automatic, Mix points, Vocal sections, or your own: CrateMate can **learn from tracks you cued yourself** and repeat your pattern.
+- **Energy comments** such as `[E8] [Vocal] [16B Intro] Intro→Drop→Outro` for Serato smart crates. Your own notes stay.
+- **Energy crates in Serato** by energy, intro length and vocals. Your crates are backed up first and never removed.
+- Cues you set yourself are kept unless you choose to overwrite them, and everything can be undone.
+
 ## v2.1.1 — Missing tags are fetched from Google
 
 - **Choose when Google is used** (Settings → Tag sources): **Every track — fastest** (Google races YouTube on every track and searches ahead), or **Only when YouTube falls short**. In the second mode, YouTube goes first and Google is asked only for the genres and years YouTube can't find, using far fewer Google searches.

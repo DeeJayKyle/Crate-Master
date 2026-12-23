@@ -22,6 +22,7 @@ import { engine } from "./engine";
 import { CleanPlan, DedupPlan, RenamePlan } from "./results";
 import { answerConfirm, cancelTask, clearLogs, configureDrop, dismissToast, formatBytes, getState, openPath, runKey, setQuitAsk, stopAndQuit, useStore } from "./store";
 import { Dashboard, HistoryPage, SettingsPage, ToolPage } from "./pages";
+import { AutoCuePage } from "./autocue";
 import { TOOLS, toolById } from "./tools";
 import { dismissUpdate, installUpdate, useUpdate } from "./updater";
 
@@ -80,7 +81,7 @@ function Sidebar({ page, nav }: { page: string; nav: (p: string) => void }) {
       {groups.map((g) => (
         <div key={g}>
           <div className="nav-group">{g}</div>
-          {TOOLS.filter((t) => t.group === g).map((t) => item(t.id, t.title, t.icon, task?.name === t.task))}
+          {TOOLS.filter((t) => t.group === g).map((t) => item(t.id, t.title, t.icon, task?.name === t.task || (t.id === "auto-cue" && !!task?.name.startsWith("tracksense"))))}
         </div>
       ))}
       <div className="nav-group">Manage</div>
@@ -447,7 +448,9 @@ export default function App() {
         <EngineDown />
         <UpdateBanner />
         <main className="content">
-          {tool ? (
+          {tool?.id === "auto-cue" ? (
+            <AutoCuePage nav={nav} />
+          ) : tool ? (
             <ToolPage key={tool.id} tool={tool} nav={nav} />
           ) : page === "history" ? (
             <HistoryPage />

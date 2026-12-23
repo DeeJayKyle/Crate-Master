@@ -4,6 +4,13 @@ import { engine, EngineMessage, isTauri } from "./engine";
 export type KeyName = "GEMINI_API_KEY";
 export type GoogleMode = "race" | "save";
 
+export interface CueRule {
+  slot: number;
+  section: string;
+  nth: number;
+  offset: number;
+}
+
 export interface AppState {
   version: string;
   library_dir: string;
@@ -16,6 +23,10 @@ export interface AppState {
   ffmpeg: boolean;
   ffmpeg_hint: string;
   numpy: boolean;
+  librosa: boolean;
+  cue_presets: { builtin: Record<string, string>; custom: Record<string, { slots: CueRule[] }> };
+  section_colors: Record<string, string>;
+  section_defaults: Record<string, string>;
   history: { operation: string; timestamp: string; count: number }[];
   trash: { files: number; bytes: number };
   task: TaskInfo | null;
@@ -305,6 +316,15 @@ export async function setGenres(genres: string[] | null) {
     await refresh();
   } catch (e) {
     toast({ tone: "error", title: "Couldn't save the genres", body: (e as Error).message });
+  }
+}
+
+export async function setSectionColors(colors: Record<string, string> | null) {
+  try {
+    await engine.call("set_section_colors", colors ? { colors } : { reset: true });
+    await refresh();
+  } catch (e) {
+    toast({ tone: "error", title: "Couldn't save the colours", body: (e as Error).message });
   }
 }
 

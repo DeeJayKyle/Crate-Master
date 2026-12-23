@@ -1,4 +1,5 @@
 import { expect, Page, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -179,4 +180,69 @@ test("Google can be limited to tracks YouTube can't finish", async ({ page }) =>
   await expect(page.getByTestId("google-mode-race")).toHaveAttribute("aria-checked", "true");
   await page.getByTestId("key-GEMINI_API_KEY").getByRole("button", { name: "Remove" }).click();
   await expect(page.getByTestId("google-mode")).toHaveCount(0);
+});
+
+test("auto-cue: preview a Serato crate, adjust, write, learn, undo", async ({ page }) => {
+  test.setTimeout(180_000);
+  // A real (synthetic) song outside the library, listed in a Serato crate.
+  const songs = path.join(root, "Songs");
+  fs.mkdirSync(songs, { recursive: true });
+  const repo = path.resolve("..");
+  const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
+  const run = (code: string) =>
+    execFileSync(python, ["-c", `import sys; sys.path[:0] = [sys.argv[1], sys.argv[1] + "/tests"]\nfrom pathlib import Path\nimport cratemate as cm\nsongs, serato = Path(sys.argv[2]), Path(sys.argv[3])\n${code}`, repo, songs, path.join(root, "_Serato_")], {
+      encoding: "utf-8",
+      env: { ...process.env, CRATEMATE_CONFIG_DIR: path.join(root, "config"), PYTHONIOENCODING: "utf-8" },
+    });
+  run(`from song_fixture import *
+for n, bpm in (("Night Bus - Signal (Extended Mix)", 124), ("Aya Sol - Warm Water", 126)):
+    write_audio(songs / f"{n}.mp3", song(CLUB, bpm=bpm, lead_silence=1.5, tail_silence=3)[0])
+files = sorted(songs.glob("*.mp3"))
+(serato / "Subcrates" / "Friday%%Warm up.crate").write_bytes(cm.new_serato_crate([f.relative_to(f.anchor).as_posix() for f in files]))`);
+
+  await open(page, "auto-cue");
+  await page.getByTestId("source-crate").click();
+  await page.getByTestId("crate-select").selectOption({ label: "Friday › Warm up (2)" });
+  await page.getByTestId("preview").click();
+  const results = page.getByTestId("results");
+  await expect(page.getByTestId("stat-tracks-analysed")).toContainText("2", { timeout: 150_000 });
+  const card = page.getByTestId("ts-track").filter({ hasText: "Signal" });
+  await expect(card.getByTestId("ts-section")).toHaveText([/^$/, /^Intro · 16B/, /^Verse · 16B/, /^Buildup · 8B/, /^Drop · 16B/, /^Breakdown · 16B/, /^Buildup · 8B/, /^Drop · 16B/, /^Outro · 16B/, /^$/]);
+  await expect(card).toContainText("124 BPM");
+
+  // Rename the verse, split it, and move a cue inside it.
+  await card.getByTestId("ts-section").nth(2).click();
+  const editor = page.getByTestId("ts-editor");
+  await editor.getByTestId("ts-relabel").selectOption("Groove");
+  await expect(card).toContainText("Intro→Groove→Buildup");
+  await editor.getByTestId("ts-bar").selectOption("8");
+  await editor.getByTestId("ts-pad").selectOption("2");
+  await expect(card.locator(".ts-cue").nth(1)).toContainText("Groove + 8");
+  await editor.getByTestId("ts-split").click();
+  await expect(card.getByTestId("ts-section")).toHaveCount(11);
+  await card.getByTestId("ts-section").nth(3).click();
+  await editor.getByTestId("ts-merge").click();
+  await expect(card.getByTestId("ts-section")).toHaveCount(10);
+  if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, "autocue-preview.png") });
+
+  await page.getByTestId("run").click();
+  await expect(page.getByTestId("stat-cued")).toContainText("2", { timeout: 60_000 });
+  await expect(results).toContainText("Written");
+  const cues = () => run('print([c["name"] for c in cm.read_serato_cues(songs / "Night Bus - Signal (Extended Mix).mp3")])');
+  expect(cues()).toContain("'Groove + 8'");
+
+  await page.getByTestId("learn").click();
+  await page.getByTestId("learn-folder").fill(songs);
+  await page.getByTestId("learn-start").click();
+  await expect(page.getByTestId("learn-dialog")).toContainText("is saved and selected", { timeout: 60_000 });
+  if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, "autocue-learn.png") });
+  await page.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByTestId("cue-preset")).toHaveValue("My cues");
+
+  await page.getByTestId("nav-history").click();
+  await expect(page.getByTestId("history-rows")).toContainText("Auto-cue & energy");
+  await page.getByTestId("undo").click();
+  await page.getByTestId("confirm-yes").click();
+  await expect(page.getByTestId("toast").filter({ hasText: "Undo finished" })).toBeVisible();
+  expect(cues().trim()).toBe("[]");
 });

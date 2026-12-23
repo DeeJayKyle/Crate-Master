@@ -20,6 +20,7 @@ version and exits.
 """
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import os
@@ -123,7 +124,20 @@ def _task_detect_fakes(o):
                                target_paths=paths or None)
 
 
+def _task_tracksense(o, dry_run: bool):
+    cm.tracksense(
+        _library(o), dry_run, [t for t in (o.get("targets") or []) if t] or None,
+        o.get("preset"), bool(o.get("pin", True)),
+        write_cues=bool(o.get("cues", True)), overwrite_cues=bool(o.get("overwrite")),
+        write_comments=bool(o.get("comments", True)), serato_crates=bool(o.get("crates")),
+        edits=o.get("edits"), exclude=o.get("exclude"))
+
+
 TASKS = {
+    "tracksense_analyze": (lambda o: _task_tracksense(o, True), "Auto-cue"),
+    "tracksense_apply": (lambda o: _task_tracksense(o, bool(o.get("dry_run"))), "Auto-cue"),
+    "tracksense_learn_preset": (lambda o: cm.learn_magic_cue_preset(
+        o.get("source") or "", str(o.get("name") or ""), _library(o)), "Learn cue preset"),
     "import": (_task_import, "Import"),
     "fix_covers": (lambda o: cm.fix_covers(_library(o), bool(o.get("dry_run"))), "Fix covers"),
     "fix_tags": (lambda o: cm.fix_tags(_library(o), bool(o.get("dry_run"))), "Fix tags"),
@@ -237,6 +251,10 @@ class Engine:
             "ffmpeg": cm.check_ffmpeg(),
             "ffmpeg_hint": cm.ffmpeg_install_hint(),
             "numpy": cm._check_numpy() is not None,
+            "librosa": importlib.util.find_spec("librosa") is not None,
+            "cue_presets": {"builtin": cm.CUE_PRESETS, "custom": cm.custom_cue_presets()},
+            "section_colors": cm.section_colors(),
+            "section_defaults": cm.SECTION_COLORS,
             "history": [{"operation": e.get("operation", "?"),
                          "timestamp": e.get("timestamp", ""),
                          "count": len(e.get("actions", []))}
@@ -277,6 +295,29 @@ class Engine:
                 isinstance(genres, list) and all(isinstance(x, str) for x in genres)):
             raise ValueError("genres must be a list of genre names")
         return cm.set_genre_list(genres)
+
+    def m_serato_crates(self, p):
+        """Serato's crates, for choosing which tracks to work on."""
+        lib = cm.get_library_dir()
+        return {"found": bool(cm.find_serato_dirs(lib)), "crates": cm.list_serato_crates(lib)}
+
+    def m_tracksense_update(self, p):
+        """One analysed track with edits applied: {"path", "preset", "pin", "edit"}."""
+        path = Path(str(p.get("path") or ""))
+        if not path.is_file():
+            raise ValueError(f"Not found: {path.name}")
+        ts = cm._tracksense_cached(path)[1]
+        if ts is None:
+            raise ValueError("Preview this track first.")
+        return cm.tracksense_payload(path, ts, p.get("preset"), bool(p.get("pin", True)),
+                                     p.get("edit"))
+
+    def m_set_section_colors(self, p):
+        """Save section colours: {"colors": {label: "#RRGGBB"}} or {"reset": true}."""
+        return cm.set_section_colors(None if p.get("reset") else p.get("colors") or {})
+
+    def m_delete_cue_preset(self, p):
+        return cm.save_cue_preset(p.get("name"), None)
 
     def m_open_path(self, p):
         target = Path(p.get("path") or cm.get_library_dir())
@@ -415,6 +456,16 @@ def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     if "--version" in argv:
         print(f"CrateMate engine {cm.VERSION}")
+        return
+    if "--check-audio" in argv:  # packaging test: the audio libraries really run
+        import numpy as np
+        librosa = cm._tracksense_libs()
+        y = np.zeros(22050 * 20, dtype=np.float32)
+        y[::11025] = 1.0  # 120 BPM clicks
+        onset = librosa.onset.onset_strength(y=y, sr=22050)
+        _, beats = librosa.beat.beat_track(onset_envelope=onset, sr=22050)
+        cm._vocal_activity(librosa, np.abs(librosa.stft(y)), librosa.fft_frequencies(sr=22050))
+        print(f"audio OK, {len(beats)} beats")
         return
     if "--serve" in argv:
         serve()

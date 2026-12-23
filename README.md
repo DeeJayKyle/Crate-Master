@@ -123,6 +123,15 @@ Re-parses existing library filenames using Gemini AI and renames files with clea
 ### AI genre tagging (Gemini AI)
 Classifies tracks into ~30 curated electronic music genres using Gemini. Optionally reorganizes the library into genre subfolders. Processes in batches of 30; tracks in a batch that fails are left untouched. Undoable. Set `GEMINI_MODEL` in `.env` to use a different Gemini model.
 
+### Auto-Cue & Energy Crates
+Finds each track's tempo, bars and sections, scores its energy 1–10, and writes Serato hot cues (MP3 and FLAC), an energy comment like `[E8] [Vocal] [16B Intro] Intro→Drop→Outro`, and Serato crates sorted by energy, intro length and vocals.
+
+- **Cues you already have are kept** unless you turn on overwriting. Loops, track colour and existing beatgrids are always kept.
+- **Presets:** `automatic`, `mix_points` (with warnings 16 and 8 bars before the outro), `vocal_sections`, or one learned from tracks you cued yourself.
+- Section names are an estimate made by listening. The desktop app shows them on a timeline where you can correct them before anything is written.
+- Slow songs can be read at double tempo (75 BPM as 150). Files under 30 seconds or over 20 minutes are skipped.
+- Crates are only written while Serato DJ is closed, after a ZIP backup in the settings folder.
+
 ### Fake bitrate detection (experimental)
 Spectral analysis to identify files that claim to be high-quality but were transcoded from lower bitrate sources. Uses FFT-based frequency cutoff detection with confidence scoring. Requires FFmpeg and numpy.
 
@@ -182,6 +191,13 @@ cratemate --ai-genres --organize               # tag + move to genre folders
 # Quality analysis
 cratemate --detect-fakes                       # scan lossy files for fake bitrates
 cratemate --detect-fakes --lossless            # also scan FLAC/WAV/AIFF
+
+# Cue points, energy and Serato crates
+cratemate --tracksense                         # whole library: cues + energy comments
+cratemate --tracksense all-crates              # every track in your Serato crates
+cratemate --tracksense "House/Deep" --cue-preset mix_points --serato-crates
+cratemate --tracksense /path/to/folder --overwrite-cues
+cratemate --learn-cues "My cued crate"         # learn a preset, then --cue-preset custom
 
 # Undo & trash
 cratemate --undo                               # reverse the most recent operation (repeat to go back further)
@@ -252,7 +268,7 @@ So that the app works right after installing, a release can come with keys alrea
 | Dependency | Purpose | Install |
 |------------|---------|---------|
 | FFmpeg | FLAC-to-MP3 conversion, bitrate detection | `brew install ffmpeg` / `apt install ffmpeg` / `winget install Gyan.FFmpeg` |
-| numpy | Spectral analysis for fake bitrate detection | `pip install numpy` (bundled in the Windows .exe) |
+| numpy, scipy, librosa | Song sections, energy and fake bitrate detection | Installed automatically |
 
 ## Project structure
 
@@ -275,7 +291,7 @@ LICENSE                      # MIT license
 
 The desktop app is a thin, fast native shell around the same tested core the command line uses:
 
-- **Tauri 2 (Rust)** for the window and installer. It uses the WebView2 runtime built into Windows instead of shipping its own browser like Electron, so the app shell itself is only a few MB. Most of the ~120 MB installer is the bundled FFmpeg and the audio engine.
+- **Tauri 2 (Rust)** for the window and installer. It uses the WebView2 runtime built into Windows instead of shipping its own browser like Electron, so the app shell itself is only a few MB. Most of the installer is the bundled FFmpeg and the audio engine.
 - **React + TypeScript** (Vite) for the interface.
 - **The Python core** (`cratemate.py`) runs as a hidden background engine (`cratemate-engine.exe`, built with PyInstaller). It talks to the UI with one JSON message per line: progress, results, confirmation requests and cancel. So every feature works exactly as tested, with no rewrite risk.
 
@@ -284,7 +300,7 @@ See [desktop/README.md](desktop/README.md) to run it in development.
 ### Building the Windows app yourself
 
 ```powershell
-pip install -r requirements.txt numpy pyinstaller
+pip install -r requirements.txt pyinstaller
 python packaging/build_windows.py      # → dist\CrateMate.exe and a release zip
 ```
 

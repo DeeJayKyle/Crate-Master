@@ -25,7 +25,8 @@ if (fresh) {
   fs.mkdirSync(path.join(root, "Downloads"), { recursive: true });
   fs.writeFileSync(path.join(root, "Downloads", "New Artist - Fresh Track (Extended Mix).mp3"), mp3);
   fs.mkdirSync(path.join(root, "config"), { recursive: true });
-  fs.writeFileSync(path.join(root, "config", "config.json"), JSON.stringify({ library_dir: lib }));
+  fs.mkdirSync(path.join(root, "_Serato_", "Subcrates"), { recursive: true });
+  fs.writeFileSync(path.join(root, "config", "config.json"), JSON.stringify({ library_dir: lib, serato_dir: path.join(root, "_Serato_") }));
 }
 
 const chromium = "/opt/pw-browsers/chromium";
