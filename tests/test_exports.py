@@ -34,7 +34,7 @@ def test_playing_order_with_little_known():
 
 def test_crates_are_sorted_and_tiers_are_left(lib):  # noqa: F811
     files = [lib / f"T{i}.mp3" for i in range(4)]
-    rel = [str(f).lstrip("/") for f in files]
+    rel = [f.relative_to(f.anchor).as_posix() for f in files]
     warm, peak = "CrateMate%%Energy%%01-03 Warmup", "CrateMate%%Energy%%07-08 Peak"
     user = crate_dir() / "Mine.crate"
     user.write_bytes(cm.new_serato_crate(rel[::-1]))
@@ -58,7 +58,7 @@ def test_crates_are_sorted_and_tiers_are_left(lib):  # noqa: F811
 def test_a_tier_is_left_even_when_nothing_joins_it(lib):  # noqa: F811
     f = lib / "T.mp3"
     warm, peak = "CrateMate%%Energy%%01-03 Warmup", "CrateMate%%Energy%%07-08 Peak"
-    (crate_dir() / f"{warm}.crate").write_bytes(cm.new_serato_crate([str(f).lstrip("/")]))
+    (crate_dir() / f"{warm}.crate").write_bytes(cm.new_serato_crate([f.relative_to(f.anchor).as_posix()]))
     cm.export_serato_crates({peak: [f]}, lib, flow={})
     assert cm.parse_serato_crate((crate_dir() / f"{warm}.crate").read_bytes()) == []
 

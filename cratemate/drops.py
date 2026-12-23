@@ -43,8 +43,8 @@ def _entry_path(entry: str, playlist: Path) -> Path | None:
     """The file a playlist entry means; None for web addresses and plain text."""
     text = entry.strip()
     if text.lower().startswith("file:"):
-        url = urllib.parse.urlparse(text)
-        text = urllib.parse.unquote(url.path)
+        # file:///C:/x, file://localhost/C:/x and the common but wrong file://C:\x
+        text = urllib.parse.unquote(re.sub(r"(?i)^file:(//(?![a-z]:)[^/\\\\]*|//)?", "", text))
         if re.match(r"^/[A-Za-z]:", text):
             text = text[1:]
     elif re.match(r"^[a-z][a-z0-9+.-]+://", text, re.I) or not text:
@@ -85,7 +85,7 @@ def read_playlist_file(path: str | Path) -> list[Path]:
 def _written_like(old: str, new: Path, playlist: Path, kind: str) -> str:
     """``new`` in the style of the entry it replaces."""
     if old.strip().lower().startswith("file:"):
-        host = re.match(r"file:(//[^/]*)?", old.strip(), re.I).group(1) or "//"
+        host = re.match(r"file:(//(?![a-z]:)[^/\\]*)?", old.strip(), re.I).group(1) or "//"
         path = new.as_posix()
         out = f"file:{host}{'' if path.startswith('/') else '/'}" + \
             urllib.parse.quote(path, safe="/:()!$&'*+,;=@~")

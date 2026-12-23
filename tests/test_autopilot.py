@@ -49,7 +49,8 @@ def tree(*folders):
 
 
 def rel(f):
-    return str(f).lstrip("/")
+    """As Serato writes it: from the top of the drive, with /."""
+    return f.relative_to(f.anchor).as_posix()
 
 
 @pytest.fixture
@@ -165,7 +166,7 @@ def test_playlists_are_read_and_follow(tmp_path, kind, text):
     f.parent.mkdir()
     f.write_bytes(b"x")
     p = tmp_path / f"list{kind}"
-    url = "file://" + str(f).replace(" ", "%20")
+    url = "file:///" + f.as_posix().lstrip("/").replace(" ", "%20")
     p.write_bytes(text.format(abs=f, url=url).encode())
     assert cm.read_playlist_file(p) == [f]
     new = f.with_name("Mötley, X & Y - Zed.mp3")
@@ -178,6 +179,14 @@ def test_playlists_are_read_and_follow(tmp_path, kind, text):
     assert cm._undo_one(action) is None
     assert p.read_bytes() == base64.b64decode(action["before"])
     assert cm.update_playlist_file(p, {}) is None
+
+
+def test_file_links_in_playlists():
+    here = Path("list.m3u")
+    for link in ("file:///C:/Music/a%20b.mp3", "file://localhost/C:/Music/a b.mp3",
+                 "file://C:\\Music\\a b.mp3", "file://C:/Music/a b.mp3"):
+        assert str(cm._entry_path(link, here)).replace("\\", "/").endswith("C:/Music/a b.mp3")
+    assert cm._entry_path("https://example.com/a.mp3", here) is None
 
 
 def test_a_dropped_playlist_follows_and_is_undone(lib, tmp_path, songs):  # noqa: F811
