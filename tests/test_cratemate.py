@@ -365,7 +365,7 @@ def test_fix_tags_writes_genre_year_artist_title_renames_and_undoes(cm, tmp_path
     assert [p.name for p in cm.find_audio_files(lib)] == [new.name]   # mix kept
     mf = mediafile.MediaFile(str(new))
     assert (mf.artist, mf.title, mf.genre, mf.year) == (
-        "Mall Grab", "You Thought (Extended Mix)", "House", 2019)
+        "Mall Grab", "You Thought (Extended Mix)", "Australian House", 2019)
     assert (mf.album, mf.bpm) == ("Mine", 124)              # album and BPM untouched
     _undo(cm)
     mf = mediafile.MediaFile(str(f))
@@ -794,7 +794,7 @@ def test_the_first_source_with_genre_and_year_tags_the_file(cm, monkeypatch):
     }, order=["YouTube Music", "YouTube", "Google Search"])
     m = cm.lookup_tags("Fisher", "Losing It")
     assert (m["genre"], m["from"]["names"], m["from"]["genre"]) == (
-        "Tech House", "YouTube", "YouTube")
+        "Australian Tech House", "YouTube", "YouTube")
     assert (m["art_url"], m["from"]["art_url"]) == ("ytm", "YouTube Music")
     assert "Google Search" not in finished               # not waited for: moved on
 
@@ -805,7 +805,7 @@ def test_google_answer_does_not_wait_for_youtube(cm, monkeypatch):
         "YouTube": _src("YouTube", genre="House", year="2020"),
     }, order=["Google Search"])
     m = cm.lookup_tags("Joshua Baraka", "YoYo")
-    assert (m["genre"], m["year"], m["from"]["names"]) == ("Afrobeats", "2026", "Google Search")
+    assert (m["genre"], m["year"], m["from"]["names"]) == ("Ugandan Afrobeat", "2026", "Google Search")
     assert finished == ["Google Search"]                 # YouTube moved on
 
 
@@ -816,7 +816,7 @@ def test_youtube_tags_the_file_when_google_has_nothing(cm, monkeypatch):
         "YouTube": _src("YouTube", genre="Techno", year="2017"),
     }, order=["Google Search", "YouTube Music", "YouTube"])
     m = cm.lookup_tags("Ben Klock", "Subzero")
-    assert (m["from"]["names"], m["genre"], m["year"]) == ("YouTube", "Techno", "2017")
+    assert (m["from"]["names"], m["genre"], m["year"]) == ("YouTube", "German Techno", "2017")
 
 
 def test_when_nobody_has_both_the_answers_are_combined(cm, monkeypatch):
@@ -880,7 +880,7 @@ def test_import_writes_genre_year_artist_and_title(cm, tmp_path, monkeypatch):
     assert [f.name for f in files] == ["FISHER - Losing It (Extended Mix).mp3"]   # mix kept
     mf = mediafile.MediaFile(str(files[0]))
     assert (mf.artist, mf.title, mf.genre, mf.year, mf.album) == (
-        "FISHER", "Losing It (Extended Mix)", "Tech House", 2018, None)
+        "FISHER", "Losing It (Extended Mix)", "Australian Tech House", 2018, None)
     imp = [d for k, d in reports if k == "import_file"][-1]
     assert imp["sources"]["genre"] == "Google Search" and imp["sources"]["artist"] == "Google Search"
 
@@ -907,7 +907,7 @@ def test_missing_tags_are_fetched_again_from_google(cm, monkeypatch):
     cm.reset_source_stats()
     m = cm.lookup_tags("Ben Klock", "Subzero")
     assert asked == [("Ben Klock", "Subzero")]
-    assert (m["genre"], m["from"]["genre"]) == ("Techno", "YouTube")     # kept
+    assert (m["genre"], m["from"]["genre"]) == ("German Techno", "YouTube")     # kept
     assert (m["year"], m["from"]["year"]) == ("2017", "Google Search")    # gap filled
     assert {r["source"]: r for r in cm.source_stats()}["Google Search"]["rescued"] == 1
 
@@ -920,7 +920,7 @@ def test_google_follow_up_tags_a_track_nobody_found(cm, monkeypatch):
         canonical_title="YoYo"))
     m = cm.lookup_tags("joshua baraka", "yoyo")
     assert (m["genre"], m["year"], m["title"], m["from"]["names"]) == (
-        "Afrobeats", "2026", "YoYo", "Google Search")
+        "Ugandan Afrobeat", "2026", "YoYo", "Google Search")
 
 
 def test_no_follow_up_when_tags_are_complete_or_google_is_off(cm, monkeypatch):
@@ -1004,7 +1004,7 @@ def test_save_mode_asks_google_only_when_youtube_falls_short(cm, monkeypatch):
     assert cm.set_tag_source_settings(google_mode="save")["google_mode"] == "save"
     finished = _racers(cm, monkeypatch, {
         "Google Search": _src("Google Search", genre="House", year="2020"),
-        "YouTube": _src("YouTube", genre="Techno", year="2017"),
+        "YouTube": {**_src("YouTube", genre="Techno", year="2017"), "country": "Germany"},
     }, order=["Google Search", "YouTube Music", "YouTube"])
     m = cm.lookup_tags("A", "B")
     import time
@@ -1017,7 +1017,7 @@ def test_save_mode_asks_google_only_when_youtube_falls_short(cm, monkeypatch):
         "Google Search", year="2017"))
     monkeypatch.setattr(cm, "google_search_deep", lambda a, t: asked.append("deep") or _src(
         "Google Search", genre="Gqom"))
-    m = cm.lookup_tags("A", "B")
+    m = cm.lookup_tags("C", "D")
     assert asked == ["normal", "deep"]                           # deep only for what's left
     assert (m["genre"], m["year"]) == ("Gqom", "2017")
 
@@ -1025,7 +1025,7 @@ def test_save_mode_asks_google_only_when_youtube_falls_short(cm, monkeypatch):
     _racers(cm, monkeypatch, {"YouTube": _src("YouTube", genre="House")}, order=["YouTube"])
     monkeypatch.setattr(cm, "google_search", lambda a, t: asked.append("normal") or _src(
         "Google Search", genre="House", year="2017"))
-    assert cm.lookup_tags("A", "B")["year"] == "2017" and asked == ["normal"]
+    assert cm.lookup_tags("E", "F")["year"] == "2017" and asked == ["normal"]
 
 
 def test_save_mode_does_not_search_ahead(cm, monkeypatch):

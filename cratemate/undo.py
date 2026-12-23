@@ -13,6 +13,7 @@ from .core import (
     load_config, save_config,
 )
 from .media import open_media
+from .safety import _write_atomic
 
 
 def _new_trash_session(base: Path) -> Path:
@@ -174,8 +175,8 @@ def _write_history(history: list[dict]) -> None:
     if not history:
         UNDO_FILE.unlink(missing_ok=True)
         return
-    UNDO_FILE.write_text(json.dumps({"history": history[-UNDO_HISTORY_MAX:]},
-                                    indent=1) + "\n", encoding="utf-8")
+    _write_atomic(UNDO_FILE, (json.dumps({"history": history[-UNDO_HISTORY_MAX:]},
+                                         indent=1) + "\n").encode("utf-8"))
 
 
 def _save_undo(operation: str, actions: list[dict]) -> None:
@@ -185,7 +186,7 @@ def _save_undo(operation: str, actions: list[dict]) -> None:
     history = _load_history()
     if _batch:
         _add_to_batch(history, operation, actions)
-        _after_changes(actions)
+        _remember_serato(_after_changes(actions))
         return
     history.append({
         "operation": operation,
@@ -193,7 +194,16 @@ def _save_undo(operation: str, actions: list[dict]) -> None:
         "actions": actions,
     })
     _write_history(history)
-    _after_changes(actions)
+    _remember_serato(_after_changes(actions))
+
+
+def _remember_serato(patches: list[dict] | None) -> None:
+    """Keep what following the last operation did to Serato's files with it."""
+    if patches:
+        history = _load_history()
+        if history:
+            history[-1].setdefault("serato", []).extend(patches)
+            _write_history(history)
 
 
 _batch: dict = {}   # {"id", "operation", "stage", "seen"} while a batch is open
@@ -264,6 +274,8 @@ def _describe_action(a: dict) -> str:
         return f"restore {what} on {Path(a['path']).name}"
     if t == "playlist":
         return f"restore playlist {Path(a['path']).name}"
+    if t == "serato_db":
+        return "restore Serato's library"
     if t == "crate":
         return f"restore crate {Path(a['path']).stem.replace('%%', ' › ')}"
     return str(t)
@@ -291,6 +303,8 @@ def _undo_one(a: dict) -> str | None:
         return _undo_auto_cues(a)
     if t in ("crate", "playlist"):
         return _undo_crate(a)
+    if t == "serato_db":
+        return _undo_serato_db(a)
 
     src = Path(a["src"])
     dest = Path(a["dest"])
@@ -310,6 +324,8 @@ def _undo_one(a: dict) -> str | None:
     if t == "copy":
         dest.unlink()  # the original source file is untouched
         _remove_if_empty(dest.parent)
+        for d in a.get("made") or []:  # folders made for it, deepest first
+            _remove_if_empty(Path(d))
         return None
     return f"Unknown action type: {t}"
 
@@ -357,7 +373,7 @@ def undo_last_operation(keep_stages: int = 0, yes: bool = False) -> None:
     _report("undo_plan", operation=op, timestamp=ts, count=len(actions),
             actions=[_describe_action(a) for a in list(reversed(actions))[:200]])
 
-    if any(a.get("type") == "crate" for a in actions) and serato_running():
+    if any(a.get("type") in ("crate", "serato_db") for a in actions) and serato_running():
         raise ValueError("Close Serato DJ first: this undo changes Serato's crates.")
 
     if not yes and not _confirm(f"  {C_YELLOW}Type YES to undo: {C_RESET}"):
@@ -388,8 +404,9 @@ def undo_last_operation(keep_stages: int = 0, yes: bool = False) -> None:
     _clear_undo()
     if keep:
         _write_history([*_load_history(), {**entry, "actions": entry["actions"][:keep],
-                                           "checkpoints": points[:keep_stages]}])
-    _after_changes(done, undo=True)
+                                           "checkpoints": points[:keep_stages], "serato": []}])
+    exact = not keep and not errors and undo_serato_patches(entry.get("serato") or [])
+    _after_changes(done, undo=True, serato=not exact)
     print(f"\n  {C_GREEN}Undone {undone} action(s){C_RESET}" +
           (f", {C_RED}{errors} error(s){C_RESET}" if errors else ""))
     remaining = len(history) - (not keep)
@@ -400,5 +417,7 @@ def undo_last_operation(keep_stages: int = 0, yes: bool = False) -> None:
 def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
-    global _after_changes, _undo_auto_cues, _undo_crate, serato_running
+    global _after_changes, _undo_auto_cues, _undo_crate, _undo_serato_db, serato_running, \
+        undo_serato_patches
     from .dj_export import _after_changes, _undo_auto_cues, _undo_crate, serato_running
+    from .serato_db import _undo_serato_db, undo_serato_patches

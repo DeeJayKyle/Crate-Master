@@ -377,7 +377,6 @@ So that the app works right after installing, a release can come with keys alrea
 | Dependency | Purpose | Install |
 |------------|---------|---------|
 | FFmpeg | FLAC-to-MP3 conversion, bitrate detection | `brew install ffmpeg` / `apt install ffmpeg` / `winget install Gyan.FFmpeg` |
-| fpcalc ([Chromaprint](https://acoustid.org/chromaprint)) | Find duplicates by sound, on your PC | In the Windows app; elsewhere `brew install chromaprint` / `apt install libchromaprint-tools` |
 | numpy, scipy, librosa, onnxruntime | Song sections, energy and fake bitrate detection | Installed automatically |
 
 ## Project structure

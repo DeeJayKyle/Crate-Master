@@ -27,7 +27,7 @@ jobs:
           python-version: "3.12"
       - name: FFmpeg (for the song section tests)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg libchromaprint-tools
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: FFmpeg (Windows)
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
@@ -131,17 +131,6 @@ jobs:
         with:
           name: listening-models
           path: models
-      - name: Fetch fpcalc (Chromaprint, finds duplicates by sound)
-        shell: pwsh
-        run: |
-          $zip = Join-Path $env:RUNNER_TEMP "fpcalc.zip"
-          Invoke-WebRequest https://github.com/acoustid/chromaprint/releases/download/v1.6.0/chromaprint-fpcalc-1.6.0-windows-x86_64.zip -OutFile $zip
-          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne "30179d3d0dc4cc92f1a0995c1a2e523fb4867724c2ee6a6ceae474f8e4d6937a") { throw "fpcalc download is not the expected file" }
-          Expand-Archive $zip -DestinationPath fpcalc-dl
-          New-Item -ItemType Directory -Force tools | Out-Null
-          Copy-Item (Get-ChildItem fpcalc-dl -Recurse -Filter fpcalc.exe)[0].FullName tools\fpcalc.exe
-          & tools\fpcalc.exe -version
-          if ($LASTEXITCODE -ne 0) { throw "fpcalc doesn't run" }
       - name: Build
         run: python packaging/build_windows.py build
 
@@ -189,8 +178,8 @@ jobs:
         shell: pwsh
         run: |
           $ff = "${{ steps.ffmpeg.outputs.dir }}"
-          if ($ff) { python packaging/build_windows.py package --ffmpeg-dir $ff --models-dir models --fpcalc-path tools\fpcalc.exe }
-          else     { python packaging/build_windows.py package --models-dir models --fpcalc-path tools\fpcalc.exe }
+          if ($ff) { python packaging/build_windows.py package --ffmpeg-dir $ff --models-dir models }
+          else     { python packaging/build_windows.py package --models-dir models }
           if ($LASTEXITCODE -ne 0) { throw "packaging failed" }
 
       - name: Smoke test the .exe
@@ -331,17 +320,6 @@ jobs:
         with:
           name: listening-models
           path: models
-      - name: Fetch fpcalc (Chromaprint, finds duplicates by sound)
-        shell: pwsh
-        run: |
-          $zip = Join-Path $env:RUNNER_TEMP "fpcalc.zip"
-          Invoke-WebRequest https://github.com/acoustid/chromaprint/releases/download/v1.6.0/chromaprint-fpcalc-1.6.0-windows-x86_64.zip -OutFile $zip
-          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne "30179d3d0dc4cc92f1a0995c1a2e523fb4867724c2ee6a6ceae474f8e4d6937a") { throw "fpcalc download is not the expected file" }
-          Expand-Archive $zip -DestinationPath fpcalc-dl
-          New-Item -ItemType Directory -Force tools | Out-Null
-          Copy-Item (Get-ChildItem fpcalc-dl -Recurse -Filter fpcalc.exe)[0].FullName tools\fpcalc.exe
-          & tools\fpcalc.exe -version
-          if ($LASTEXITCODE -ne 0) { throw "fpcalc doesn't run" }
       - name: Build the engine
         run: python packaging/build_windows.py engine --models-dir models
       - name: Fetch LGPL FFmpeg for the bundled download
@@ -375,7 +353,6 @@ jobs:
           $ff = "${{ steps.ffmpeg.outputs.dir }}"
           Copy-Item "$ff\bin\ffmpeg.exe"  "$bin\ffmpeg-$t.exe"
           Copy-Item "$ff\bin\ffprobe.exe" "$bin\ffprobe-$t.exe"
-          Copy-Item tools\fpcalc.exe "$bin\fpcalc-$t.exe"
           Copy-Item models\* desktop\src-tauri\models\
           Get-ChildItem $bin, desktop\src-tauri\models
       - uses: actions/setup-node@v4
@@ -454,7 +431,7 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "installer exited with $($p.ExitCode)" }
           $dir = Join-Path $env:LOCALAPPDATA "CrateMate"
           Get-ChildItem $dir
-          foreach ($f in "CrateMate.exe","cratemate-engine.exe","ffmpeg.exe","ffprobe.exe","fpcalc.exe",
+          foreach ($f in "CrateMate.exe","cratemate-engine.exe","ffmpeg.exe","ffprobe.exe",
                          "models\htdemucs.onnx","models\beat_this.onnx","models\sections-0.onnx","models\filters.npz") {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "installed app is missing $f" }
           }
@@ -466,7 +443,6 @@ jobs:
           $out = '{"id":2,"method":"library_facets"}' | & (Join-Path $dir "cratemate-engine.exe") --serve
           $lib = ($out | Where-Object { $_ -match '"id": 2' } | ConvertFrom-Json).result
           if (-not $lib) { throw "installed engine can't open the track database: $out" }
-          if (-not $state.fpcalc) { throw "installed engine can't find fpcalc" }
           if (-not $state.neural.ready) { throw "installed engine can't find the listening models" }
           Write-Host "Engine $($state.version) OK; ffmpeg=$($state.ffmpeg) numpy=$($state.numpy)"
           # Launch the app itself for a few seconds: it must start and stay up.

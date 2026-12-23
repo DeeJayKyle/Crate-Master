@@ -477,6 +477,23 @@ def camelot_of(stems) -> str:
     return code
 
 
+def sound_of(mix, stems=None, sr: int = SR) -> dict:
+    """How bright, bass-heavy and percussive a track is, each 0-1."""
+    import numpy as np
+    n = 4096
+    at = np.linspace(len(mix) * 0.1, max(0, len(mix) * 0.9 - n), 160).astype(int)
+    frames = np.stack([mix[a:a + n] for a in at if a + n <= len(mix)]) * np.hanning(n)
+    power = (np.abs(np.fft.rfft(frames, axis=1)) ** 2).mean(0)
+    hz, total = np.fft.rfftfreq(n, 1 / sr), power.sum() + 1e-12
+    bright = 10 * np.log10(power[hz >= 4000].sum() / total + 1e-9)
+    out = {"bright": round(float(np.clip((bright + 32) / 22, 0, 1)), 2),
+           "sub": round(float(power[(hz >= 25) & (hz < 100)].sum() / total), 2)}
+    if stems is not None:
+        loud = [float(np.mean(np.square(s[..., ::16].astype(np.float32)))) for s in stems]
+        out["percussive"] = round(loud[0] / (loud[0] + loud[2] + loud[3] + 1e-9), 2)  # against melody and voice
+    return out
+
+
 def _worth_two(marks: list[dict], n: int) -> list[dict]:
     """Two parts of one kind in a row stay apart (chorus, chorus) when each lasts a
     phrase; otherwise they are one."""
@@ -539,7 +556,7 @@ def analyse(heard: dict, mix) -> dict:
     return {
         "bpm": bpm, "steady": steady,
         "dance": bool(steady and heard["is_club"] >= 0.5 and kicks.mean() > 0.3),
-        "duration": round(dur, 2), "camelot": camelot_of(stems),
+        "duration": round(dur, 2), "camelot": camelot_of(stems), "sound": sound_of(mix, stems),
         "downbeats": [round(float(d), 3) for d in downs],
         "bar_energy": [round(float(e), 3) for e in
                        bar_energy(bars, float(np.percentile(whole, 90)))],

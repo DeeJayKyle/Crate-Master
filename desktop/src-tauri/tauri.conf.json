@@ -48,8 +48,7 @@
     "externalBin": [
       "binaries/cratemate-engine",
       "binaries/ffmpeg",
-      "binaries/ffprobe",
-      "binaries/fpcalc"
+      "binaries/ffprobe"
     ],
     "resources": {
       "models/": "models/"

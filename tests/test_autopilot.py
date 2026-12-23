@@ -31,7 +31,7 @@ def offline(monkeypatch):
                                                    "year": "Google Search"}, **hit}
     monkeypatch.setattr(cm, "lookup_tags", lookup)
     monkeypatch.setattr(cm, "GEMINI_API_KEY", "")
-    monkeypatch.setattr(cm, "fpcalc_ready", lambda: False)
+    monkeypatch.setattr(cm, "can_compare_sound", lambda: False)
     lookup.known, lookup.asked = known, asked
     return lookup
 
@@ -81,7 +81,7 @@ def test_drop_a_folder_from_outside(downloads, lib, offline, reports):  # noqa: 
     assert cm.read_serato_cues(f)
     assert mf.comments.startswith("[E") and "LUFS]" in mf.comments
     crates = {c.stem for c in crate_dir().glob("*.crate")}
-    assert "CrateMate%%Genre%%House" in crates and any("Energy" in c for c in crates)
+    assert any(c.startswith("Genres%%") and c.endswith("House") for c in crates) and any("Energy" in c for c in crates)
 
     # One step undoes the whole run.
     assert len(cm._load_history()) == 1

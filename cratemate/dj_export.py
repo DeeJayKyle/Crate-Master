@@ -6,17 +6,18 @@ import json
 import os
 import re
 import struct
-import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 from .core import (
     AUDIO_EXTENSIONS, CONFIG_DIR, C_GREEN, C_RESET, C_YELLOW, IS_WINDOWS, TRASH_DIRNAME,
-    _SUBPROCESS_FLAGS, _clean_path_input, _confirm, _path_key, _report, find_audio_files,
-    get_library_dir, load_config,
+    _clean_path_input, _confirm, _path_key, _report, find_audio_files,
+    get_library_dir, load_config, save_config,
 )
+from .safety import _write_atomic, save_tags, serato_job_count, serato_running
 from .media import open_media
 from .undo import tag_snapshot
 from .db import _library_follow
@@ -264,9 +265,9 @@ class _RawTags:
 
     def save(self) -> None:
         if self.mp3:
-            self.tags.save(str(self.path), v2_version=self.v2)
+            save_tags(self.tags, self.path, v2_version=self.v2)
         else:
-            self.audio.save()
+            save_tags(self.audio, self.path)
 
 
 def read_serato_cues(filepath: str | Path) -> list[dict]:
@@ -378,47 +379,35 @@ SERATO_BACKUPS_KEPT = 20
 _CRATE_HEADER_TEXT = "1.0/Serato ScratchLive Crate"
 
 
-def serato_running() -> bool:
-    """Is Serato DJ open? It rewrites its crates when it quits, so they must
-    not change under it. When that can't be checked the answer is yes."""
-    if IS_WINDOWS:
-        cmd = ["tasklist", "/FO", "CSV", "/NH"]
-    elif sys.platform == "darwin":
-        cmd = ["ps", "-axco", "comm"]
-    else:
-        return False
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
-                           timeout=20, **_SUBPROCESS_FLAGS)
-    except (OSError, subprocess.TimeoutExpired):
-        return True
-    return r.returncode != 0 or _serato_in_process_list(r.stdout)
-
-
-def _serato_in_process_list(listing: str) -> bool:
-    return bool(re.search(r'^"?(?:.*[\\/])?serato dj(?: pro| lite| intro)?(?:\.exe)?\s*(?:"|$)',
-                          listing, re.IGNORECASE | re.MULTILINE))
-
-
 def _drive_root(path: Path) -> Path:
     """The root Serato's paths start from: the drive (on macOS, the volume)."""
     path = Path(os.path.abspath(path))
     if sys.platform == "darwin" and path.parts[:2] == ("/", "Volumes") and len(path.parts) > 2:
         return Path(*path.parts[:3])
+    if path.parts[1:2] and path.parts[1] in ("media", "mnt", "run") and not IS_WINDOWS:
+        for p in [*reversed(path.parents), path]:  # Linux: where the drive is mounted
+            if len(p.parts) > 2 and os.path.ismount(p):
+                return p
     return Path(path.anchor)
 
 
 def find_serato_dirs(near: str | Path | None = None) -> list[Path]:
-    """_Serato_ folders: the one chosen in the config, the Music folder's, and
-    the one at the top of the library's drive."""
+    """_Serato_ folders: the one chosen in the config (else the Music folder's and
+    the one at the top of the library's drive), then every other drive's."""
     custom = load_config().get("serato_dir")
+    drives = [d / "_Serato_" for d in mounted_drives()]
     if custom:
-        return [Path(custom)] if Path(custom).is_dir() else []
+        if not Path(custom).is_dir():
+            return []
+        home = _drive_root(Path(custom))
+        look = [Path(custom), *(d for d in drives if _drive_root(d) != home)]
+    else:
+        roots = [near] if near else []
+        roots += load_config().get("music_dirs") or []
+        look = [_drive_root(Path(r)) / "_Serato_" for r in roots] + \
+            [Path.home() / "Music" / "_Serato_", *drives]
     found: list[Path] = []
-    roots = [near] if near else []
-    roots += load_config().get("music_dirs") or []
-    for c in [_drive_root(Path(r)) / "_Serato_" for r in roots] + \
-            [Path.home() / "Music" / "_Serato_"]:
+    for c in look:
         try:
             if c.is_dir() and not any(c.samefile(f) for f in found):
                 found.append(c)
@@ -466,6 +455,8 @@ def _serato_path(filepath: Path, serato_dir: Path) -> str | None:
     """A file's path as this _Serato_ folder stores it; None on another drive."""
     root = _drive_root(serato_dir)
     p = Path(os.path.abspath(filepath))
+    if sys.platform == "darwin":  # é as one letter, however the disk spells it
+        p = Path(unicodedata.normalize("NFC", str(p)))
     try:
         return p.relative_to(root).as_posix() if _drive_root(p) == root else None
     except ValueError:
@@ -524,6 +515,9 @@ def resolve_cue_targets(spec: str | Path, library_dir: str | Path) -> list[Path]
     raise ValueError(f"No folder, track or Serato crate found: {spec}")
 
 
+AUTO_REFRESH = "Crates kept up to date"
+
+
 def backup_serato(serato_dir: Path, reason: str = "") -> Path:
     """ZIP of every crate and the library file, before anything changes."""
     import zipfile
@@ -539,42 +533,40 @@ def backup_serato(serato_dir: Path, reason: str = "") -> Path:
             z.write(f, f"Subcrates/{f.name}")
         if (serato_dir / "database V2").is_file():
             z.write(serato_dir / "database V2", "database V2")
+        if (serato_dir / "neworder.pref").is_file():
+            z.write(serato_dir / "neworder.pref", "neworder.pref")
         z.writestr("cratemate-backup.json", json.dumps(
             {"source": str(serato_dir), "at": stamp, "reason": reason}))
+    if reason == AUTO_REFRESH:  # only the last of these, so they never push out others
+        for b in list_serato_backups():
+            if b["reason"] == reason and b["source"] == str(serato_dir) and b["file"] != dest.name:
+                (folder / b["file"]).unlink(missing_ok=True)
     for old in sorted(folder.glob("serato-*.zip"),
                       key=lambda f: f.stat().st_mtime)[:-SERATO_BACKUPS_KEPT]:
         old.unlink(missing_ok=True)
     return dest
 
 
-def _write_atomic(path: Path, data: bytes) -> None:
-    tmp = path.with_name(path.name + ".cratemate-tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
-
-
-def energy_crates_for(track: dict, genre: str = "") -> list[str]:
-    """The CrateMate subcrates a track belongs in."""
-    e, intro = track["peak_energy"], track["intro_bars"]
-    out = [f"CrateMate%%Energy%%{_energy_tier(e)}"]
-    if intro >= 16:
-        out.append("CrateMate%%Mix Ready%%16+ Bar Intro")
-    elif 0 < intro <= 8:
-        out.append("CrateMate%%Mix Ready%%Quick Drop (8B Intro)")
-    out.append("CrateMate%%Mix Ready%%" +
-               ("Vocal Tracks" if track["vocal_tag"] == "Vocal" else "Instrumental"))
-    genre = re.sub(r'[<>:"\\/|?*\x00-\x1f%]+', " ", genre).strip(" .")[:80]
-    if genre:
-        out.append(f"CrateMate%%Genre%%{genre}")
-    return out
-
-
-# A track is in one crate of each of these at a time: when it is analysed
-# again and lands in another, it leaves the old one.
-_ONE_OF = (("CrateMate%%Energy%%01-03 Warmup", "CrateMate%%Energy%%04-06 Groove",
-            "CrateMate%%Energy%%07-08 Peak", "CrateMate%%Energy%%09-10 Banger"),
-           ("CrateMate%%Mix Ready%%16+ Bar Intro", "CrateMate%%Mix Ready%%Quick Drop (8B Intro)"),
+# CrateMate's own crate trees: a track is in one place of each, so when its genre,
+# year, energy, BPM or mood changes it leaves the old crate. Only crates CrateMate
+# made itself are ever taken from.
+AXIS_ROOTS = ("Genres", "Decades", "Energy", "BPM", "Mood")
+_ONE_OF = (("CrateMate%%Mix Ready%%16+ Bar Intro", "CrateMate%%Mix Ready%%Quick Drop (8B Intro)"),
            ("CrateMate%%Mix Ready%%Vocal Tracks", "CrateMate%%Mix Ready%%Instrumental"))
+
+
+def mark_own_crates(changes: dict[Path, bytes | None]) -> None:
+    """Remember how CrateMate left its own crates: undo can then tell a refresh by
+    CrateMate from a change by you."""
+    config = load_config()
+    marks = {p: m for p, m in (config.get("crate_marks") or {}).items() if Path(p).is_file()}
+    marks.update({str(p): hashlib.sha1(d).hexdigest() for p, d in changes.items() if d is not None})
+    config["crate_marks"] = marks
+    save_config(config)
+
+
+def _own_crates() -> set[str]:
+    return {_path_key(str(x)) for x in load_config().get("auto_crates") or []}
 
 
 def _rebuild_crate(data: bytes, rels: list[str]) -> bytes:
@@ -594,14 +586,14 @@ def _rebuild_crate(data: bytes, rels: list[str]) -> bytes:
 
 def export_serato_crates(members: dict[str, list[Path]], library_dir: str | Path,
                          dry_run: bool = False, undo: list[dict] | None = None,
-                         flow: dict | None = None) -> list[dict]:
+                         flow: dict | None = None, reason: str = "Fill crates") -> list[dict]:
     """Add tracks to crates ({crate name: files}). Existing tracks, order and
     columns are kept, and nothing is listed twice. Returns the plan; undo actions go
     into ``undo`` as each crate is written.
 
     With ``flow`` ({path key: {energy, bpm, camelot}}) CrateMate's own crates
-    are put in playing order (crates.set_flow), and a track that changed its
-    energy tier leaves the old one.
+    are put in playing order (crates.set_flow), and a track whose genre, year, energy,
+    BPM or mood changed leaves the crate it no longer belongs in.
     """
     undo = undo if undo is not None else []
     dirs = find_serato_dirs(library_dir)
@@ -610,9 +602,9 @@ def export_serato_crates(members: dict[str, list[Path]], library_dir: str | Path
     if not dry_run and serato_running():
         raise ValueError("Close Serato DJ first: it rewrites its crates when it quits, which "
                          "would undo this. The analysis is saved, so running again is quick.")
-    plan, writes, placed = [], [], set()
+    plan, writes, placed, own = [], [], set(), _own_crates()
     for d in dirs:
-        gone = _moved_on(d, members) if flow is not None else {}
+        gone = _moved_on(d, members, own) if flow is not None else {}
         for name, files in sorted(members.items()):
             target = d / "Subcrates" / f"{name}.crate"
             paths = {}
@@ -634,7 +626,8 @@ def export_serato_crates(members: dict[str, list[Path]], library_dir: str | Path
                          "added": len(new), "total": len(have) + len(new),
                          "new": before is None})
             after = None
-            if flow is not None and name.startswith("CrateMate%%"):
+            if flow is not None and (name.startswith("CrateMate%%") or before is None
+                                     or _path_key(str(target)) in own):
                 old = parse_serato_crate(before) if before else []
                 stay = [r for r in old if _path_key(r) not in gone.get(name, ())]
                 order = flow_order([*stay, *new], d, flow)
@@ -651,8 +644,10 @@ def export_serato_crates(members: dict[str, list[Path]], library_dir: str | Path
                 except (OSError, ValueError):
                     continue
                 stay = [r for r in old if _path_key(r) not in gone[name]]
-                if len(stay) < len(old):
-                    writes.append((d, target, before, [], _rebuild_crate(before, stay)))
+                if len(stay) < len(old):  # an empty crate of CrateMate's goes away
+                    writes.append((d, target, before, [], _rebuild_crate(before, stay) if stay else None))
+                    plan.append({"crate": name.replace("%%", " › "), "file": str(target), "added": 0,
+                                 "left": len(old) - len(stay), "total": len(stay), "new": False})
     other = sum(len(f) for f in members.values()) - len(placed)
     if other:
         print(f"    {C_YELLOW}{other} crate entries left out: those tracks are on a drive "
@@ -660,19 +655,37 @@ def export_serato_crates(members: dict[str, list[Path]], library_dir: str | Path
     if dry_run or not writes:
         return plan
     for d in {w[0] for w in writes}:
-        backup_serato(d, "Energy crates")
+        backup_serato(d, reason)
     for d, target, before, new, after in writes:
         target.parent.mkdir(parents=True, exist_ok=True)
-        data = after if after else before + b"".join(map(_crate_track, new)) if before else new_serato_crate(new)
+        data = after if after else before + b"".join(map(_crate_track, new)) if before and new else \
+            new_serato_crate(new) if new else None
         undo.append({"type": "crate", "path": str(target), "added": new,
                      "before": base64.b64encode(before).decode() if before is not None else None,
-                     "after": hashlib.sha1(data).hexdigest()})
-        _write_atomic(target, data)
+                     "after": hashlib.sha1(data).hexdigest() if data is not None else None})
+        if data is None:
+            target.unlink()
+        else:
+            _write_atomic(target, data)
+    made = [str(w[1]) for w in writes if w[2] is None and w[1].stem.split("%%")[0] in AXIS_ROOTS]
+    if made:
+        config = load_config()
+        config["auto_crates"] = sorted({*(config.get("auto_crates") or []), *made})
+        save_config(config)
+    if flow is not None:
+        mark_own_crates({w[1]: w[1].read_bytes() for w in writes if w[1].is_file()})
+    for d in {w[0] for w in writes}:
+        root = _drive_root(d)
+        added = {_path_key(r): root / r for w in writes if w[0] == d for r in w[3]}
+        try:
+            sync_serato_database_v2(d, added.values(), undo, backup=False)
+        except ValueError as e:
+            print(f"    {C_YELLOW}Serato's library was left as it is ({e}){C_RESET}")
     return plan
 
 
-def _moved_on(d: Path, members: dict[str, list[Path]]) -> dict[str, set[str]]:
-    """{crate: path keys} of tracks that belong in another crate of a group now."""
+def _moved_on(d: Path, members: dict[str, list[Path]], own: set[str]) -> dict[str, set[str]]:
+    """{crate: path keys} of tracks that belong in another crate of a tree now."""
     gone: dict[str, set[str]] = {}
     for group in _ONE_OF:
         for name in group:
@@ -681,6 +694,18 @@ def _moved_on(d: Path, members: dict[str, list[Path]]) -> dict[str, set[str]]:
                 for other in group:
                     if rel is not None and other != name:
                         gone.setdefault(other, set()).add(_path_key(rel))
+    for root in AXIS_ROOTS:
+        now: dict[str, set[str]] = {}
+        for name, files in members.items():
+            if name.startswith(root + "%%"):
+                for f in files:
+                    rel = _serato_path(f, d)
+                    if rel is not None:
+                        now.setdefault(_path_key(rel), set()).add(name)
+        if now:
+            for f in (d / "Subcrates").glob(f"{root}%%*.crate"):
+                if _path_key(str(f)) in own:
+                    gone.setdefault(f.stem, set()).update(k for k, names in now.items() if f.stem not in names)
     return gone
 
 
@@ -689,7 +714,10 @@ def _undo_crate(a: dict) -> str | None:
     are taken out again; anything else is left as it is now."""
     path = Path(a["path"])
     now = path.read_bytes() if path.exists() else None
-    same = (hashlib.sha1(now).hexdigest() if now is not None else None) == a["after"]
+    now_is = hashlib.sha1(now).hexdigest() if now is not None else None
+    same = now_is in (a["after"], (load_config().get("crate_marks") or {}).get(str(path), a["after"]))
+    if a.get("trash"):
+        Path(a["trash"]).unlink(missing_ok=True)
     if same:
         if a["before"] is None:
             path.unlink(missing_ok=True)
@@ -744,7 +772,7 @@ def _save_serato_queue(q: dict) -> None:
 
 def serato_queue_size() -> int:
     q = _load_serato_queue()
-    return len(q["links"]) + len(q["tags"])
+    return len(q["links"]) + len(q["tags"]) + serato_job_count()
 
 
 def _change_links(actions: list[dict], undo: bool = False) -> list[tuple]:
@@ -768,18 +796,19 @@ def _change_links(actions: list[dict], undo: bool = False) -> list[tuple]:
     return out
 
 
-def _after_changes(actions: list[dict], undo: bool = False) -> None:
+def _after_changes(actions: list[dict], undo: bool = False, serato: bool = True) -> list[dict]:
     """Keep Serato and the track database in step with changed files. Never
-    lets a problem there spoil the operation that made the change."""
+    lets a problem there spoil the operation that made the change. Returns what it
+    did to Serato, for undo. ``serato=False``: Serato is up to date already."""
     try:
         _library_follow(actions, undo)
     except Exception as e:  # noqa: BLE001
         print(f"  {C_YELLOW}The library list wasn't updated ({e}). Scan the library to fix it.{C_RESET}")
     try:
         links = [x for x in _change_links(actions, undo) if x[0] != "tags" or x[2]]
-        if not links or not load_config().get("serato_follow", True) or \
+        if not serato or not links or not load_config().get("serato_follow", True) or \
                 not find_serato_dirs(get_library_dir()):
-            return
+            return []
         with _SERATO_LOCK:
             q = _load_serato_queue()
             for kind, path, extra in links:
@@ -792,9 +821,10 @@ def _after_changes(actions: list[dict], undo: bool = False) -> None:
                     if kind == "move":
                         q["tags"][extra] = fields
             _save_serato_queue(q)
-        flush_serato_queue()
+        return flush_serato_queue().get("patches") or []
     except Exception as e:  # noqa: BLE001
         print(f"  {C_YELLOW}Serato wasn't updated: {e}{C_RESET}")
+    return []
 
 
 def _relink_chunks(chunks: list, tag: str, ops: list, record: dict, where: str,
@@ -914,6 +944,8 @@ def flush_serato_queue(quiet: bool = False) -> dict:
             values[path] = {_SERATO_DB_FIELDS[f]: _field_text(getattr(mf, f, None))
                             for f in fields if f in _SERATO_DB_FIELDS}
         crates = tracks = 0
+        patches: list[dict] = []
+        touched = [new for kind, _, new in q["links"] if kind == "move"] + list(q["tags"])
         for d in dirs:
             ops = []
             for kind, old, new in q["links"]:
@@ -939,9 +971,11 @@ def flush_serato_queue(quiet: bool = False) -> dict:
                     chunks = _serato_chunks(db.read_bytes())
                     new, n1 = _relink_chunks(chunks, "pfil", ops, q["replaced"], str(db), False)
                     new, n2 = _update_db_fields(new, edits)
-                    if n1 or n2:
-                        writes.append((db, new))
-                        tracks += max(n1, n2)
+                    data, n = updated_database(b"".join(_serato_chunk(t, b) for t, b in new), d,
+                                               [f for f in touched if Path(f).is_file()])
+                    if n1 or n2 or n["added"] or n["cleared"]:
+                        writes.append((db, _serato_chunks(data)))
+                        tracks += max(n1, n2, n["cleared"]) + n["added"]
                 except ValueError as e:
                     print(f"  {C_YELLOW}Serato's library was left as it is ({e}){C_RESET}")
             if writes:
@@ -949,6 +983,7 @@ def flush_serato_queue(quiet: bool = False) -> dict:
                 for f, chunks in writes:
                     data = b"".join(_serato_chunk(t, b) for t, b in chunks)
                     _serato_chunks(data)  # must read back cleanly
+                    patches.append(serato_patch(f, f.read_bytes(), data))
                     _write_atomic(f, data)
         q["links"], q["tags"] = [], {}
         _save_serato_queue(q)
@@ -956,7 +991,7 @@ def flush_serato_queue(quiet: bool = False) -> dict:
             print(f"  {C_GREEN}Serato updated: {crates} crate(s), {tracks} library "
                   f"track(s){C_RESET}")
         _report("serato_follow", waiting=0, crates=crates, tracks=tracks)
-        return {"waiting": 0, "crates": crates, "tracks": tracks}
+        return {"waiting": 0, "crates": crates, "tracks": tracks, "patches": patches}
 
 
 def _field_text(v) -> str:
@@ -988,9 +1023,11 @@ def read_serato_database(serato_dir: Path) -> dict[str, dict[str, str]]:
 # ── backups ──
 
 def list_serato_backups() -> list[dict]:
+    """Backups CrateMate made before changes, and your own Gig Snapshots, newest first."""
     import zipfile
     out = []
-    for f in sorted((CONFIG_DIR / "serato-backups").glob("serato-*.zip"),
+    for f in sorted([*(CONFIG_DIR / "serato-backups").glob("serato-*.zip"),
+                     *(CONFIG_DIR / "gig-backups").glob("gig-*.zip")],
                     key=lambda x: x.stat().st_mtime, reverse=True):
         try:
             with zipfile.ZipFile(f) as z:
@@ -999,9 +1036,10 @@ def list_serato_backups() -> list[dict]:
         except (OSError, ValueError, KeyError, zipfile.BadZipFile):
             continue
         out.append({"file": f.name, "at": info.get("at", ""), "reason": info.get("reason", ""),
-                    "source": info.get("source", ""), "size": f.stat().st_size,
+                    "source": info.get("source") or ", ".join(info.get("sources") or []),
+                    "gig": bool(info.get("gig")), "path": str(f), "size": f.stat().st_size,
                     "crates": sum(n.endswith(".crate") for n in names),
-                    "database": "database V2" in names})
+                    "database": any(n.endswith("database V2") for n in names)})
     return out
 
 
@@ -1009,27 +1047,39 @@ def restore_serato_backup(name: str) -> dict:
     """Put a backup's crates and library file back. The present state is
     backed up first; crates made since the backup are left alone."""
     import zipfile
+    if str(name).startswith("gig-"):
+        sources, files, away = gig_files(name)
+        for x in away:
+            print(f"  {C_YELLOW}Not connected, so left out: {x}{C_RESET}")
+        if not sources:
+            raise ValueError("None of the snapshot's drives is connected.")
+        return _put_back(name, sources, files)
     if not re.fullmatch(r"serato-[\d-]+\.zip", str(name)):
         raise ValueError("Not a Serato backup.")
     f = CONFIG_DIR / "serato-backups" / name
     if not f.is_file():
         raise ValueError("That backup no longer exists.")
-    if serato_running():
-        raise ValueError("Close Serato DJ first.")
     with zipfile.ZipFile(f) as z:
         source = Path(json.loads(z.read("cratemate-backup.json"))["source"])
         if source.name != "_Serato_" or not source.is_dir():
             raise ValueError(f"Its Serato folder isn't there: {source}")
         files = {}
         for n in z.namelist():
-            m = re.fullmatch(r"Subcrates/([^/\\]+\.crate)|database V2", n)
+            m = re.fullmatch(r"Subcrates/([^/\\]+\.crate)|database V2|neworder.pref", n)
             if m:
                 files[source / "Subcrates" / m[1] if m[1] else source / n] = z.read(n)
+    return _put_back(name, [source], files)
+
+
+def _put_back(name: str, sources: list[Path], files: dict[Path, bytes]) -> dict:
+    if serato_running():
+        raise ValueError("Close Serato DJ first.")
     if not _confirm(f"  {C_YELLOW}Type YES to restore {len(files)} Serato file(s) from "
                     f"{name}: {C_RESET}"):
         return {"restored": 0}
     with _SERATO_LOCK:
-        backup_serato(source, "Before a restore")
+        for source in sources:
+            backup_serato(source, "Before a restore")
         for path, data in files.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             _write_atomic(path, data)
@@ -1049,5 +1099,10 @@ def backup_serato_now(library_dir: str | Path) -> int:
 def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
-    global _energy_tier, flow_order
+    global _energy_tier, flow_order, gig_files, mounted_drives, serato_patch, sync_serato_database_v2, \
+        updated_database
     from .crates import _energy_tier, flow_order
+    from .safety import gig_files
+    from .serato_db import (
+        mounted_drives, serato_patch, sync_serato_database_v2, updated_database,
+    )

@@ -127,9 +127,7 @@ def test_rename_reaches_crates_and_database_and_back(lib):
     cm.undo_last_operation()
     assert lib.c.exists() and (lib.crates / "Set.crate").read_bytes() == crate0
     assert set(lib.db()) == {cm._path_key(lib.rel(lib.a)), cm._path_key(lib.rel(lib.c))}
-    # only the text fields that were written differ from the start
-    assert lib.db()[cm._path_key(lib.rel(lib.c))]["genre"] == "Techno"
-    assert (lib.serato / "database V2").read_bytes()[:60] == db0[:60]
+    assert (lib.serato / "database V2").read_bytes() == db0
 
 
 def test_duplicates_point_to_the_kept_copy(lib):
@@ -339,9 +337,10 @@ def test_crate_manager_refuses(lib, monkeypatch):
         with pytest.raises(ValueError):
             cm.manage_crate(**kw)
     monkeypatch.setattr(cm, "serato_running", lambda: True)
-    with pytest.raises(ValueError, match="Close Serato"):
-        cm.manage_crate("delete", b)
+    cm.manage_crate("delete", b)                                # waits
     assert Path(b).exists()
+    monkeypatch.setattr(cm, "serato_running", lambda: False)
+    assert cm.run_serato_jobs() == 1 and not Path(b).exists()
 
 
 def test_harmonic_order():
@@ -393,7 +392,7 @@ def test_template(lib):
     assert not list(lib.crates.glob("*.crate"))
     cm.build_template(["genre", "decade"], "Mine")
     assert {f.stem for f in lib.crates.glob("*.crate")} == {
-        "Mine%%House%%2010s", "Mine%%House%%1990s", "Mine%%Techno%%2020s"}
+        "Mine%%House%%2010s", "Mine%%House%%90s", "Mine%%Techno%%2020s"}
     cm.undo_last_operation()
     assert not list(lib.crates.glob("*.crate"))
 
@@ -509,7 +508,7 @@ def watch(lib, tmp_path, monkeypatch):
     mp3(d / "Old - Song.mp3")
     monkeypatch.setattr(cm, "lookup_tags", lambda *a, **k: None)
     monkeypatch.setattr(cm, "prefetch_google", lambda *a, **k: None)
-    cm.set_watch_settings(folder=str(d), on=True)
+    cm.set_watch_settings(folders=[str(d)], on=True)
     return d
 
 
@@ -526,7 +525,7 @@ def test_watch_folder_offers_only_finished_new_songs(watch, lib):
     assert not (lib.dir / "Old - Song.mp3").exists()
     assert cm.library_query({"q": "seven"})["total"] == 1
     with pytest.raises(ValueError):
-        cm.set_watch_settings(folder=str(lib.dir))
+        cm.set_watch_settings(folders=[str(lib.dir)])
 
 
 class Chan:
@@ -589,12 +588,12 @@ def test_moods(lib, monkeypatch):
 
     def ask(parts, schema=None, timeout=60):
         sent.append(json.dumps(parts))
-        return {"mood": "Dark"}
+        return {"mood": "Dark & Club"}
     monkeypatch.setattr(cm, "_gemini_json", ask)
     assert cm.detect_moods() == 4 and cm.detect_moods() == 0
     assert not any("Ann" in s or "Library" in s for s in sent)  # no names leave the computer
     assert base64.b64encode(b"clip").decode() in sent[0]
-    assert cm.library_query({"mood": "Dark"})["total"] == 4
+    assert cm.library_query({"mood": "Dark & Club"})["total"] == 4
 
     def refuse(*a, **k):
         raise ValueError("limit")

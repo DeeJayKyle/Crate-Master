@@ -1,9 +1,7 @@
 """Loudness (LUFS, ReplayGain), silence at the ends, a file's true quality, and
 which files hold the same recording."""
 
-import json
 import re
-import shutil
 import subprocess
 import threading
 import time
@@ -212,39 +210,57 @@ def tag_loudness(targets: list[str | Path], dry_run: bool = False, quality: bool
 
 # ── THE SAME RECORDING ──────────────────────────────────────────────────────
 
-def fpcalc_ready() -> bool:
-    """Chromaprint's fpcalc is there, to compare songs by their sound."""
-    path = _tool_path("fpcalc")
-    return Path(path).is_file() or shutil.which(path) is not None
+PRINT_KEY = "sound:"
+_PRINT_RATE, _PRINT_STEP, _PRINT_WINDOW, _PRINT_SMOOTH = 5512, 683, 4096, 8   # 1/8 s per step
+
+
+def can_compare_sound() -> bool:
+    return check_ffmpeg() and _check_numpy() is not None
 
 
 def audio_fingerprint(filepath: str | Path) -> dict | None:
-    """{"duration", "raw"} from fpcalc, or None. ``raw`` holds the numbers for
-    comparing two files; nothing leaves this computer. Cached by size and date."""
+    """{"duration", "raw"}: 32 bits for every eighth of a second of the first two
+    minutes, or None. Each bit says which of two neighbouring bands (110 Hz-2.2 kHz) is
+    louder than it usually is in this song, so volume, bitrate and file type hardly
+    change it. Nothing leaves this computer. Cached by size and date."""
     path = Path(filepath)
     try:
         st = path.stat()
     except OSError:
         return None
-    key, stamp = f"fpcalc:{path}", [st.st_size, st.st_mtime_ns]
+    key, stamp = f"{PRINT_KEY}{path}", [st.st_size, st.st_mtime_ns]
     known = catalog().get(key)
     if known and known.get("stamp") == stamp:
         return known["fp"]
+    import numpy as np
     try:
-        r = subprocess.run([_tool_path("fpcalc"), "-json", "-raw", str(path)],
-                           stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
-                           **_SUBPROCESS_FLAGS)
-        got = json.loads(r.stdout.decode("utf-8", "replace") or "{}")
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+        r = subprocess.run([_tool_path("ffmpeg"), "-v", "error", "-i", str(path), "-map", "0:a:0", "-t", "120",
+                            "-ac", "1", "-ar", str(_PRINT_RATE), "-f", "f32le", "-"],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=120, **_SUBPROCESS_FLAGS)
+        x = np.frombuffer(r.stdout[:len(r.stdout) // 4 * 4], "<f4")
+        seconds = float(open_media(path).length or 0)
+    except Exception:  # noqa: BLE001 — unreadable: it just isn't compared
         return None
-    if not got.get("fingerprint"):
+    if len(x) < _PRINT_WINDOW + 60 * _PRINT_STEP:
         return None
-    out = {"duration": float(got.get("duration") or 0), "raw": got["fingerprint"]}
+    frames = np.lib.stride_tricks.sliding_window_view(x, _PRINT_WINDOW)[::_PRINT_STEP]
+    power = np.abs(np.fft.rfft(frames * np.hanning(_PRINT_WINDOW).astype("<f4"), axis=1)) ** 2
+    freqs = np.fft.rfftfreq(_PRINT_WINDOW, 1 / _PRINT_RATE)
+    edges = np.searchsorted(freqs, np.geomspace(110, 2200, 34))
+    bands = np.add.reduceat(power, edges, axis=1)[:, :33]
+    level = np.log(bands + 1e-9 * bands.max() + 1e-12)
+    total = np.cumsum(np.vstack([np.zeros(33), level]), 0)
+    smooth = (total[_PRINT_SMOOTH:] - total[:-_PRINT_SMOOTH]) / _PRINT_SMOOTH
+    tilt = np.diff(smooth, axis=1)
+    raw = np.packbits(tilt > np.median(tilt, 0), axis=1).view(">u4").ravel()
+    out = {"duration": round(seconds or len(x) / _PRINT_RATE, 2), "raw": [int(v) for v in raw]}
     catalog()[key] = {"t": int(time.time()), "stamp": stamp, "fp": out}
     return out
 
 
-SAME_SOUND = 0.90              # share of equal fingerprint bits; unrelated songs: 0.5
+# Share of equal bits. Measured on club tracks: re-encoded copies 0.89 and more, other
+# songs up to 0.53.
+SAME_SOUND = 0.80
 OTHER_SOUND = 0.65             # below this it is another recording for certain
 _VERSION_WORDS = re.compile(r"\b(clean|dirty|explicit|instrumental|acap+ella|a cappella|dub|"
                             r"intro|outro|radio|extended|short|quick hit|censored)\b", re.I)

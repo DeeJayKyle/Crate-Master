@@ -26,6 +26,7 @@ from .tracksense import _audio_fingerprint, auto_cue
 from .exports import export_dj_software
 from .dj_export import _path_key, _write_atomic, find_serato_dirs, serato_running
 from .crates import get_smart_crates, refresh_smart_crates
+from .crate_manager import refresh_axis_crates
 from .playlists import get_playlists, refresh_playlists
 
 # ── WATCH FOLDER & AUTOPILOT ────────────────────────────────────────────────
@@ -36,7 +37,9 @@ WATCH_FILE = CONFIG_DIR / "watch_seen.json"
 def get_watch_settings() -> dict:
     w = load_config().get("watch")
     w = w if isinstance(w, dict) else {}
-    return {"folder": str(w.get("folder") or ""), "on": bool(w.get("on")),
+    folders = w.get("folders")
+    folders = folders if isinstance(folders, list) else [w["folder"]] if w.get("folder") else []
+    return {"folders": [str(f) for f in folders], "on": bool(w.get("on")),
             "autopilot": bool(w.get("autopilot")), "gemini": bool(w.get("gemini")),
             "mp3": bool(w.get("mp3"))}
 
@@ -44,18 +47,24 @@ def get_watch_settings() -> dict:
 def set_watch_settings(**changes) -> dict:
     now = get_watch_settings()
     new = {**now, **{k: v for k, v in changes.items() if k in now and v is not None}}
-    if new["folder"]:
-        folder = Path(os.path.expanduser(_clean_path_input(new["folder"])))
-        lib = get_library_dir()
-        if not folder.is_dir():
+    lib, folders = get_library_dir(), []
+    for f in new["folders"]:
+        folder = Path(os.path.expanduser(_clean_path_input(str(f))))
+        if str(folder) not in now["folders"] and not folder.is_dir():  # a known one may be unplugged
             raise ValueError(f"Folder not found: {folder}")
         if _is_within(folder, lib) or _is_within(lib, folder):
-            raise ValueError("The watch folder and the library must be separate folders.")
-        new["folder"] = str(folder)
-        if new["folder"] != now["folder"]:  # what's there already isn't new
-            _write_seen(_watch_stamps(folder))
-    elif new["on"]:
+            raise ValueError("A hot folder and the library must be separate folders.")
+        if not any(_is_within(folder, x) for x in folders):  # inside another one: watched already
+            folders = [x for x in folders if not _is_within(x, folder)] + [folder]
+    new["folders"] = [str(f) for f in folders]
+    if new["on"] and not folders:
         raise ValueError("Choose a folder to watch.")
+    if new["folders"] != now["folders"]:  # what's in a new folder already isn't new
+        seen = _read_seen()
+        for f in folders:
+            if str(f) not in now["folders"]:
+                seen.update(_watch_stamps(f))
+        _write_seen(seen)
     config = load_config()
     config["watch"] = new
     save_config(config)
@@ -73,57 +82,80 @@ def _watch_stamps(folder: Path) -> dict[str, list]:
     return out
 
 
+def _read_seen() -> dict:
+    try:
+        return json.loads(WATCH_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def _write_seen(stamps: dict) -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     _write_atomic(WATCH_FILE, json.dumps(stamps).encode("utf-8"))
 
 
-def watch_new_files(settle: float = 10) -> list[Path]:
-    """Music that arrived in the watch folder and has finished downloading."""
+_arriving: dict[str, tuple[list, float]] = {}  # file: (its size and time, since when)
+
+
+def watch_new_files(settle: float = 10, wait: bool = False) -> list[Path]:
+    """Music that arrived in the hot folders and is there in full: its size and time
+    haven't changed for ``settle`` seconds, nor has it been written to. ``wait``: look
+    again for files that are still arriving."""
     w = get_watch_settings()
-    folder = Path(w["folder"]) if w["folder"] else None
-    if not w["on"] or folder is None or not folder.is_dir():
+    folders = [f for x in w["folders"] if (f := Path(x)).is_dir()] if w["on"] else []
+    if not folders:
         return []
-    try:
-        seen = json.loads(WATCH_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        seen = {}
-    out = []
-    for p, stamp in _watch_stamps(folder).items():
-        if seen.get(p) != stamp and time.time() - stamp[1] / 1e9 >= settle:
-            f = Path(p)
-            if any(f.with_name(f.name + x).exists() for x in (".part", ".crdownload", ".tmp")):
-                continue
-            out.append(f)
+    seen, out, more, now = _read_seen(), [], False, time.time()
+    for p, stamp in ((p, s) for f in folders for p, s in _watch_stamps(f).items()):
+        if seen.get(p) == stamp:
+            continue
+        f, age = Path(p), now - stamp[1] / 1e9
+        old = _arriving.get(p)
+        if old is None or old[0] != stamp:
+            old = _arriving[p] = (stamp, now)
+        if not stamp[0] or age < settle or (age < 60 and now - old[1] < settle) or \
+                any(f.with_name(f.name + x).exists() for x in (".part", ".crdownload", ".tmp")) or \
+                any(f.with_suffix(x).exists() for x in (".part", ".crdownload")):
+            more = True
+            continue
+        try:
+            with open(f, "rb"):  # Windows refuses while another program is copying it
+                out.append(f)
+        except OSError:
+            more = True
+    if more and wait:
+        time.sleep(settle + 0.5)
+        return watch_new_files(settle)
     return out
 
 
 def mark_watched(files: list[Path]) -> None:
     """These files needn't be offered again."""
-    try:
-        seen = json.loads(WATCH_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        seen = {}
+    seen = _read_seen()
     for f in files:
         try:
             st = f.stat()
             seen[str(f)] = [st.st_size, st.st_mtime_ns]
         except OSError:
             pass
+        _arriving.pop(str(f), None)
     _write_seen({p: s for p, s in seen.items() if Path(p).exists()})
 
 
-def import_watched(dry_run: bool = False) -> int:
-    """Import and tag new songs of the watch folder, then bring the library
+def import_watched(dry_run: bool = False, wait: bool = False) -> int:
+    """Import and tag new songs of the hot folders, then bring the library
     list, playlists and smart crates up to date."""
     w = get_watch_settings()
-    files = watch_new_files()
+    files = watch_new_files(wait=wait)
     if not files:
-        print("  No new songs in the watch folder")
+        print("  No new songs in the hot folders")
         return 0
-    process_folder(w["folder"], get_library_dir(), dry_run,
-                   use_gemini=w["gemini"] and bool(GEMINI_API_KEY),
-                   convert_flac=w["mp3"] and check_ffmpeg(), files=files)
+    for folder in w["folders"]:
+        mine = [f for f in files if _is_within(f, Path(folder))]
+        if mine:
+            process_folder(folder, get_library_dir(), dry_run,
+                           use_gemini=w["gemini"] and bool(GEMINI_API_KEY),
+                           convert_flac=w["mp3"] and check_ffmpeg(), files=mine)
     if dry_run:
         return len(files)
     mark_watched(files)
@@ -133,9 +165,11 @@ def import_watched(dry_run: bool = False) -> int:
 
 
 def refresh_own_crates() -> None:
-    """Bring playlist and smart crates up to date, now or, while Serato is
-    open, once it closes."""
-    if not (get_smart_crates() or get_playlists()) or not find_serato_dirs(get_library_dir()):
+    """Bring every crate CrateMate made itself (country, decade, energy, BPM and mood
+    crates, smart crates, playlists) up to date, now or, while Serato is open, once it
+    closes. Crates that don't exist aren't made, so what was undone stays undone."""
+    if not (get_smart_crates() or get_playlists() or load_config().get("auto_crates")) or \
+            not load_config().get("crates_live", True) or not find_serato_dirs(get_library_dir()):
         return
     waiting = serato_running()
     config = load_config()
@@ -147,7 +181,8 @@ def refresh_own_crates() -> None:
         return
     refresh_playlists(online=False)
     if get_smart_crates():
-        refresh_smart_crates()
+        refresh_smart_crates(quiet=True)
+    refresh_axis_crates()
 
 
 # ── AUTOPILOT: DROP TO DONE ─────────────────────────────────────────────────

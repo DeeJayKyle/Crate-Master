@@ -10,9 +10,9 @@ import threading
 import time
 from pathlib import Path
 
-import requests
 
 from .core import (
+    requests,
     CONFIG_DIR, C_BOLD, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, GEMINI_API_KEY,
     GEMINI_BATCH_SIZE, GEMINI_MODEL, _DEDUP_FEAT, _DEDUP_MIX, _DEDUP_NORM, _SUBPROCESS_FLAGS,
     _end_progress, _report, _start_progress, _tool_path, ffmpeg_install_hint,
@@ -25,6 +25,11 @@ from .db import (
     TRACKSENSE_CACHE_PREFIX, _catalog_cache, _catalog_cache_get, _catalog_cache_put,
     _music_files, catalog, library_query, set_track_info,
 )
+
+from .genres import (
+    artist_country, country_genre_from_words, get_genre_world, normalize_country_genre, regional_styles, remember_country,
+)
+from .moods import MOODS, mood_from_words, remember_mood
 
 # ── TAG SOURCES (YOUTUBE MUSIC, YOUTUBE, GOOGLE SEARCH) ───────────────────
 #
@@ -232,6 +237,8 @@ def _catalog_lookup(source: str, query, artist: str, title: str,
             "source": source,
             "art_url": rec.get("artworkUrl") or None,
             "genre": rec.get("primaryGenreName", ""),
+            "country": rec.get("country", ""),
+            "mood": rec.get("mood", ""),
             "album_name": "" if compilation else rec.get("collectionName", ""),
             "album_artist": rec.get("albumArtist") or rec.get("artistName", ""),
             "year": year if year.isdigit() and year != "0000" else "",
@@ -343,7 +350,7 @@ def _youtube_video(video_id) -> dict:
     """Tags and dates of one YouTube video (cached)."""
     if not video_id:
         return {}
-    cache_key = f"youtube:video:{video_id}"
+    cache_key = f"youtube:video2:{video_id}"
     cached = _catalog_cache_get(cache_key)
     if cached is not None:
         return cached[0] if cached else {}
@@ -360,6 +367,8 @@ def _youtube_video(video_id) -> dict:
     released = re.search(r"Released on:\s*(\d{4})", desc)
     info = {
         "tags": [str(t) for t in (list(mf.get("tags") or []) + list(vd.get("keywords") or []))][:40],
+        "channel": str(vd.get("author") or ""),
+        "videoTitle": str(vd.get("title") or mf.get("title") or ""),
         "released": released.group(1) if released else "",
         "published": (mf.get("publishDate") or mf.get("uploadDate") or "")[:4],
     }
@@ -515,17 +524,22 @@ def _youtube_details(rec: dict) -> dict:
     """Genre from the video's tags (or the same track's other videos), and
     the year: the release date YouTube prints for art tracks, or the upload
     year of an official music video (never of someone else's upload)."""
-    genre = year = ""
+    genre = year = country = mood = ""
     for vid in [rec.get("videoId")] + list(rec.get("peerIds") or []):
         info = _youtube_video(vid)
         if not info:
             continue
         if vid == rec.get("videoId"):
             year = info.get("released") or (info.get("published") if rec.get("official") else "")
-        genre = genre_from_words(info.get("tags"))
+        words = [*(info.get("tags") or []), info.get("channel"), info.get("videoTitle")]
+        said = country_genre_from_words(words)
+        country, mood = country or said["country"], mood or mood_from_words(words)
+        genre = said["genre"]
         if genre:
             break
-    return {"primaryGenreName": genre, "releaseDate": year}
+    if genre and country:
+        genre = normalize_country_genre(genre, country)["genre"]
+    return {"primaryGenreName": genre, "releaseDate": year, "country": country, "mood": mood}
 
 
 def youtube_search(artist: str, title: str) -> dict | None:
@@ -538,10 +552,14 @@ Artist: {artist}
 Title: {title}
 
 Reply with only a JSON object, no other text:
-{{"found": true, "artist": "...", "title": "...", "genre": "...", "year": "YYYY"}}
+{{"found": true, "artist": "...", "title": "...", "country": "...", "genre": "...", "base_genre": "...", "canonical_genre": "...", "year": "YYYY", "mood": "..."}}
 
 - artist and title: as officially released (spelling and capitalisation); the title without remix or mix info.
 - genre: the track's main genre as listed by its label, or Beatport, given as exactly one of: {genres}. Pick the closest; use "" if none fits.
+- country: the country the main artist (or the song's scene) is from, in English: "Uganda", "Nigeria", "DR Congo", "Jamaica", "United States". Look the artist up; the label's or the listener's country doesn't count.
+- base_genre: the kind of music, without the country. Be specific, and listen to the difference between melodic and uptempo: Afrosoul is not Afrobeats, Roots Reggae is not Dancehall. Use the scene's own name where it has one: {styles}.
+- canonical_genre: country and genre together, e.g. "Ugandan Reggae", "Kenyan Pop", "Naija Afrosoul", "Rwanda Afrobeats", "US Hip-Hop"; a style named after its home keeps its name ("Gengetone", "Amapiano").
+- mood: one of {moods}; "" if unsure.
 - year: the year the track was first released (not a re-release, compilation or upload date).
 - If the search results don't clearly identify this exact track, reply {{"found": false}}. Never guess.
 """
@@ -569,7 +587,7 @@ GOOGLE_RETRY_WAITS = (2, 6, 15)
 
 
 def _google_key(artist_q: str, title_q: str, deep: bool = False) -> str:
-    return f"google{'-deep' if deep else ''}:{artist_q} {title_q}".strip().lower()
+    return f"google{'-deep' if deep else ''}3:{artist_q} {title_q}".strip().lower()
 
 
 def _google_query(artist_q: str, title_q: str, deep: bool = False) -> list:
@@ -645,8 +663,12 @@ GOOGLE_ANSWER_SCHEMA = {
         "found": {"type": "BOOLEAN"},
         "artist": {"type": "STRING"},
         "title": {"type": "STRING"},
+        "country": {"type": "STRING"},
         "genre": {"type": "STRING"},
+        "base_genre": {"type": "STRING"},
+        "canonical_genre": {"type": "STRING"},
         "year": {"type": "STRING"},
+        "mood": {"type": "STRING"},
     },
     "required": ["found"],
 }
@@ -691,7 +713,7 @@ def _google_fetch_inner(artist_q: str, title_q: str, cache_key: str,
         return []
     prompt = prompt or (GOOGLE_DEEP_PROMPT if deep else GOOGLE_SEARCH_PROMPT).format(
         artist=artist_q or "(unknown)", title=title_q,
-        genres=", ".join(get_genre_list()))
+        genres=", ".join(get_genre_list()), styles=google_styles(), moods=", ".join(MOODS))
     try:
         resp = _google_post(prompt, structured=_catalog_state.get("google_structured", True))
         if resp is not None and resp.status_code == 400 \
@@ -744,15 +766,33 @@ def _google_fetch_inner(artist_q: str, title_q: str, cache_key: str,
         year = str(data.get("year") or "").strip()[:4]
         if year.isdigit() and int(year) > time.localtime().tm_year:
             year = ""  # a release year can't be in the future
+        said = google_genre(data)
         results = [{
             "trackName": str(data.get("title") or "").strip(),
             "artistName": str(data.get("artist") or "").strip(),
             # "Afrobeats / Afro-Pop" → "Afrobeats": always a genre from the list
-            "primaryGenreName": normalize_genre(str(data.get("genre") or "")),
+            "primaryGenreName": said["genre"],
+            "country": said["country"],
+            "mood": str(data.get("mood") or "").strip(),
             "releaseDate": year if year.isdigit() else "",
         }]
     _catalog_cache_put(cache_key, results)
     return _catalog_cache[cache_key]
+
+
+def google_styles() -> str:
+    """The styles to name in a prompt: with a genre list of your own, only that."""
+    return ", ".join(get_genre_list() if "genres" in load_config() else regional_styles())
+
+
+def google_genre(data: dict) -> dict:
+    """Country and genre from Google's answer: the first of its names that fits the list."""
+    got = {"country": "", "genre": ""}
+    for field in ("canonical_genre", "base_genre", "genre"):
+        got = normalize_country_genre(str(data.get(field) or ""), str(data.get("country") or ""))
+        if got["genre"]:
+            break
+    return got
 
 
 def google_search(artist: str, title: str) -> dict | None:
@@ -1002,6 +1042,26 @@ def report_source_stats() -> None:
     _report("source_stats", sources=rows)
 
 
+COUNTRY_WAIT = 6.0  # seconds the other sources get to say where a new artist is from
+
+
+def link_country(artist: str, title: str, match: dict, answers: list[dict]) -> None:
+    """Put the artist's country into the genre: "Reggae" → "Ugandan Reggae"."""
+    known = artist_country(artist)
+    said = next((a["country"] for a in answers if a.get("country")), "")
+    by_search = next((a["country"] for a in answers if a.get("country") and a.get("source") == "Google Search"), "")
+    country = by_search or known or said
+    if by_search or said and not known:
+        remember_country(artist, country, sure=bool(by_search))
+    match["mood"] = next((a["mood"] for a in answers if a.get("mood")), "")
+    if match["mood"]:
+        remember_mood(artist, title, match["mood"])
+    if match.get("genre"):
+        got = normalize_country_genre(match["genre"], country)
+        match["genre"], country = got["genre"] or match["genre"], got["country"]
+    match["country"] = country
+
+
 def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | None:
     """Ask every switched-on tag source at the same time, as a team: the first
     to answer with all the wanted tags tags the file.
@@ -1047,8 +1107,17 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
     arrived: list[tuple[str, dict]] = []   # matches, in the order they came back
     winner = None
     pending = set(futures)
-    while pending and winner is None:
-        done, pending = wait(pending, timeout=30, return_when=FIRST_COMPLETED)
+    origin = artist_country(artist) or not ("genre" in want and get_genre_world()["link_country"])
+    late = None  # the winner is known, only the artist's country isn't
+    while pending and (winner is None or not origin):
+        if winner is not None:
+            if set(futures[f] for f in pending) == {"YouTube Music"}:
+                break  # it never knows where an artist is from
+            late = late or time.monotonic() + COUNTRY_WAIT
+            if time.monotonic() >= late:
+                break
+        done, pending = wait(pending, timeout=30 if late is None else max(0.01, late - time.monotonic()),
+                             return_when=FIRST_COMPLETED)
         if not done:  # a source hung: give up on what's left
             break
         for fut in sorted(done, key=lambda f: order.index(futures[f])):
@@ -1058,6 +1127,7 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
             if not found:
                 continue
             arrived.append((name, found))
+            origin = origin or found.get("country")
             if winner is None and complete(found):
                 winner = (name, found)
     for fut in pending:
@@ -1082,6 +1152,7 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
                     merged["from"][f] = src
                     break
         # Every cover found, should the first turn out small.
+        link_country(artist, title, merged, [r for _, r in [winner] + arrived])
         merged["covers"] = [(r["art_url"], n) for n, r in [winner] + arrived if r.get("art_url")]
 
     # Tags still missing (genre or year): Google fills only the gaps — a
@@ -1091,6 +1162,9 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
         ["google_search", "google_search_deep"]
     for fn in tries:
         missing = [f for f in ("genre", "year") if f in want and not (merged or {}).get(f)]
+        if merged and "genre" in want and "Google Search" not in order and fn == "google_search" and \
+                not merged.get("country") and get_genre_world()["link_country"]:
+            missing.append("country")  # one search settles it for all of the artist's songs
         if not (missing and google_on and GEMINI_API_KEY
                 and not _catalog_state["google_disabled"]):
             break
@@ -1100,6 +1174,8 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
         _stat("Google Search", answered=1, matched=1 if g else 0,
               seconds=time.monotonic() - t0)
         filled = [f for f in want if g and g.get(f) and not (merged or {}).get(f)]
+        if merged and g and g.get("country") and not merged.get("country"):
+            link_country(artist, title, merged, [g])
         if filled:
             if log:
                 log("Google Search (follow-up)", g)
@@ -1110,6 +1186,7 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
             for f in filled:
                 merged[f] = g[f]
                 merged["from"][f] = "Google Search"
+            link_country(artist, title, merged, [g])
             if any(f in filled for f in missing):
                 _stat("Google Search", rescued=1)
     return merged
@@ -1210,7 +1287,7 @@ Parse these filenames:
 """
 
 
-def _report_gemini_error(e: requests.exceptions.HTTPError) -> bool:
+def _report_gemini_error(e: "requests.exceptions.HTTPError") -> bool:
     """Explain a Gemini API error in plain terms. Returns True when retrying
     further batches is pointless (bad model name, key, or permissions)."""
     resp = getattr(e, "response", None)
@@ -1302,13 +1379,16 @@ def gemini_fix_names(filenames):
 
 def gemini_genre_prompt() -> str:
     """The AI genre-tagging prompt, with the genre list from Settings."""
-    return GEMINI_GENRE_PROMPT.replace("{genre_list}", ", ".join(get_genre_list() + ["Other"]))
+    extra = [] if "genres" in load_config() else [g for g in regional_styles() if g not in get_genre_list()]
+    return GEMINI_GENRE_PROMPT.replace("{genre_list}", ", ".join(extra + get_genre_list() + ["Other"]))
 
 
 GEMINI_GENRE_PROMPT = """You are a music genre classifier for a DJ library.
 
 Classify each track into exactly ONE genre from this list:
 {genre_list}
+
+Also name the country the main artist is from, in English ("Uganda", "Nigeria", "DR Congo", "United States"); "" if you don't know. Never put the country in the genre.
 
 Each track has: artist, title, mix, and a "hints" field containing genre words taken from the tags of the track's YouTube videos.
 
@@ -1325,7 +1405,7 @@ Rules:
 
 Example:
 Input: [{"artist": "Fisher", "title": "Losing It", "mix": "", "hints": "youtube tags: Tech House"}, {"artist": "Leod", "title": "Vortex", "mix": "", "hints": ""}]
-Output: [{"genre": "Tech House"}, {"genre": "Techno"}]
+Output: [{"genre": "Tech House", "country": "Australia"}, {"genre": "Techno", "country": ""}]
 
 Classify these tracks:
 """
@@ -1387,8 +1467,12 @@ def gemini_classify_genres(tracks: list[tuple[str, str, str]],
 
             for j, entry in enumerate(parsed):
                 if isinstance(entry, dict) and "genre" in entry:
-                    raw = str(entry["genre"] or "").strip()
-                    results[i + j] = normalize_genre(raw) or "Other"
+                    raw, who = str(entry["genre"] or "").strip(), batch[j][0]
+                    country = str(entry.get("country") or "") or artist_country(who)
+                    got = normalize_country_genre(raw, country)
+                    if got["genre"] and entry.get("country") and got["country"]:
+                        remember_country(who, got["country"])
+                    results[i + j] = got["genre"] or "Other"
 
             print(f"  {C_GREEN}classified{C_RESET}")
 
@@ -1600,10 +1684,6 @@ def _gemini_json(prompt, schema: dict | None = None, timeout: int = 60):
 
 
 # ── MOOD ────────────────────────────────────────────────────────────────────
-
-MOODS = ["Euphoric", "Happy", "Groovy", "Chill", "Deep", "Dark", "Aggressive", "Melancholic",
-         "Romantic", "Hypnotic", "Uplifting", "Tribal"]
-
 
 def _mood_clip(path: Path) -> bytes:
     """25 seconds from the track's main part, as a small mono MP3."""

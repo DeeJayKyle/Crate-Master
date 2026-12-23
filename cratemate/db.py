@@ -25,9 +25,11 @@ CATALOG_CACHE_EMPTY_TTL = 7 * 86400     # "no match": retry after a week
 CATALOG_CACHE_MAX = 5000                # entries kept (newest win)
 TRACKSENSE_CACHE_PREFIX = "tracksense:"
 TRACKSENSE_CACHE_MAX = 200000            # song analyses: two entries per track
+# Analyses, sound fingerprints, and what is known about artists and moods.
+_KEPT_LONG = (TRACKSENSE_CACHE_PREFIX, "sound:", "origin:", "mood:")
 _CATALOG_KEEP_FIELDS = ("trackName", "artistName", "albumArtist", "collectionName", "albumId",
                         "artistId", "untrusted", "videoId", "official", "peerIds",
-                        "albumType", "primaryGenreName", "releaseDate",
+                        "albumType", "primaryGenreName", "country", "mood", "channel", "videoTitle", "releaseDate",
                         "artworkUrl", "tags", "released", "published")
 
 
@@ -83,11 +85,12 @@ class CatalogStore:
                             [(k, int(v.get("t") or 0), json.dumps(v, separators=(",", ":")))
                              for k, v in rows.items()])
             # Song analyses are slow to redo, so they have a limit of their own.
+            kept = [x for p in _KEPT_LONG for x in (p, p + "\uffff")]
+            is_long = " OR ".join(["(key >= ? AND key < ?)"] * len(_KEPT_LONG))
             for test, limit in (("NOT ", CATALOG_CACHE_MAX), ("", TRACKSENSE_CACHE_MAX)):
                 con.execute(f"""DELETE FROM cache WHERE key IN (
-                    SELECT key FROM cache WHERE {test}(key >= ? AND key < ?)
-                    ORDER BY t DESC LIMIT -1 OFFSET ?)""",
-                            (TRACKSENSE_CACHE_PREFIX, TRACKSENSE_CACHE_PREFIX + "\uffff", limit))
+                    SELECT key FROM cache WHERE {test}({is_long})
+                    ORDER BY t DESC LIMIT -1 OFFSET ?)""", (*kept, limit))
             con.execute("COMMIT")
         except BaseException:
             con.execute("ROLLBACK")
@@ -189,7 +192,8 @@ CREATE TABLE IF NOT EXISTS tracks(
   path TEXT PRIMARY KEY, pkey TEXT, folder TEXT, name TEXT, kind TEXT, size INT, mtime INT,
   artist TEXT, title TEXT, mix TEXT, album TEXT, genre TEXT, year INT, bpm REAL, key TEXT,
   camelot TEXT, comment TEXT, duration REAL, bitrate INT, has_art INT, cues TEXT, color TEXT,
-  energy INT, intro INT, vocal TEXT, added INT, missing INT DEFAULT 0, error TEXT, search TEXT);
+  energy INT, intro INT, vocal TEXT, added INT, missing INT DEFAULT 0, error TEXT, search TEXT,
+  country TEXT, decade TEXT, heard_mood TEXT);
 CREATE INDEX IF NOT EXISTS tracks_pkey ON tracks(pkey);
 CREATE TABLE IF NOT EXISTS user(path TEXT PRIMARY KEY, rating INT DEFAULT 0,
   labels TEXT DEFAULT '[]', mood TEXT DEFAULT '');
@@ -205,6 +209,14 @@ def _db():
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
     con.executescript(_DB_SCHEMA)
+    have = {r[1] for r in con.execute("PRAGMA table_info(tracks)")}
+    if "country" not in have:  # a list from before version 3
+        with con:
+            for col in ("country", "decade", "heard_mood"):
+                if col not in have:
+                    con.execute(f"ALTER TABLE tracks ADD COLUMN {col} TEXT")
+            for (old,) in con.execute("SELECT DISTINCT mood FROM user WHERE mood<>''").fetchall():
+                con.execute("UPDATE user SET mood=? WHERE mood=?", (mood_named(old) or old, old))
 
     @contextlib.contextmanager
     def use():
@@ -298,7 +310,7 @@ def _read_track(path: Path, folder: Path, serato: dict | None = None) -> dict:
             pass
     row.update(_live_fields(path, row, serato))
     row["search"] = " ".join(str(row[k] or "") for k in (
-        "artist", "title", "album", "genre", "name", "comment")).lower()
+        "artist", "title", "album", "genre", "country", "name", "comment")).lower()
     return row
 
 
@@ -315,6 +327,9 @@ def _live_fields(path: Path, row, serato: dict | None) -> dict:
         if own.get("initial_key"):
             out["key"] = own["initial_key"]
     out["camelot"] = camelot_key(out.get("key", row["key"]))
+    artist, genre = row["artist"] or "", row["genre"] or ""
+    out["country"] = split_country_genre(genre)[0] or artist_country(artist)
+    out["decade"] = decade_of(row["year"])
     cache = catalog()
     known = cache.get(f"{TRACKSENSE_CACHE_PREFIX}file:{path}") or {}
     ts = (cache.get(known.get("key")) or {}).get("ts")
@@ -330,8 +345,45 @@ def _live_fields(path: Path, row, serato: dict | None) -> dict:
     else:
         out.update(energy=None, vocal="", intro=None)
     if out.get("bpm", row["bpm"]) is None and ts:
-        out["bpm"] = ts["bpm"]
+        out["bpm"] = fold_bpm(ts["bpm"], genre)
+    if ts and not out["camelot"]:
+        out["camelot"] = ts.get("camelot") or ""
+    out["heard_mood"] = track_mood(ts, out.get("energy"), out.get("bpm", row["bpm"]), out["camelot"],
+                                   out.get("vocal"), genre, mood_hint(artist, row["title"] or ""))
     return out
+
+
+def decade_of(year) -> str:
+    """1994 → "90s", 2023 → "2020s", 1965 → "1960s"."""
+    y = int(year or 0) // 10 * 10
+    return "" if not 1900 <= y <= 2100 else f"{y % 100}s" if 1970 <= y <= 1990 else f"{y}s"
+
+
+def get_bpm_range() -> list[int]:
+    r = load_config().get("bpm_range")
+    ok = isinstance(r, list) and len(r) == 2 and all(isinstance(x, (int, float)) for x in r) and r[1] >= 2 * r[0]
+    return [int(r[0]), int(r[1])] if ok else [75, 155]
+
+
+def set_bpm_range(low: int, high: int) -> list[int]:
+    if not 40 <= int(low) or not int(high) <= 260 or int(high) < 2 * int(low):
+        raise ValueError("The highest BPM must be at least twice the lowest, between 40 and 260.")
+    c = load_config()
+    c["bpm_range"] = [int(low), int(high)]
+    save_config(c)
+    return get_bpm_range()
+
+
+def fold_bpm(bpm: float, genre: str = "") -> float:
+    """Half or double a tempo CrateMate measured into the range from Settings. Music
+    that really is fast (Drum & Bass, Hardcore, Singeli) keeps its tempo."""
+    low, high = get_bpm_range()
+    fast = re.search(r"drum & bass|dnb|jungle|jump up|neurofunk|hard|gabber|singeli|psytrance", genre, re.I)
+    while bpm and bpm < low:
+        bpm *= 2
+    while bpm and bpm > high and not fast:
+        bpm /= 2
+    return round(bpm, 2)
 
 
 def _put_tracks(con, rows: list[dict]) -> None:
@@ -374,8 +426,8 @@ def scan_library(quiet: bool = False) -> dict:
             offline.append(str(folder))
     with _db() as con:
         have = {r["path"]: r for r in con.execute(
-            "SELECT path,size,mtime,folder,bpm,key,comment,missing,camelot,energy,vocal,intro "
-            "FROM tracks")}
+            "SELECT path,size,mtime,folder,bpm,key,comment,missing,camelot,energy,vocal,intro,"
+            "artist,title,genre,year,country,decade,heard_mood FROM tracks")}
     paths = {str(f) for f, _ in found}
     gone = {p: r for p, r in have.items() if p not in paths and r["folder"] not in offline}
     by_stamp = {(r["size"], r["mtime"]): p for p, r in gone.items()}
@@ -455,7 +507,7 @@ def _library_follow(actions: list[dict], undo: bool) -> None:
         for x in actions:
             if x.get("type") in ("copy", "move"):
                 touched[x["dest"]] = touched[x["src"]] = None
-            elif x.get("path") and x.get("type") not in ("crate", "playlist"):
+            elif x.get("path") and x.get("type") not in ("crate", "playlist", "serato_db"):
                 touched[x["path"]] = None
         folders = music_folders()
         serato = _serato_values()
@@ -478,6 +530,8 @@ ISSUES = {
     "no_artist": ("No artist", "", "coalesce(artist,'')=''"),
     "no_genre": ("No genre", "Fix tags or AI genre tagging can fill these in.",
                  "coalesce(genre,'') IN ('','Unsorted')"),
+    "no_country": ("No country", "The genre doesn't say where the artist is from. Fix tags can look it up.",
+                   "coalesce(country,'')='' AND coalesce(genre,'') NOT IN ('','Unsorted')"),
     "no_year": ("No year", "Fix tags can fill these in.", "year IS NULL"),
     "no_art": ("No cover art", "Find missing covers can fill these in.", "has_art=0"),
     "low_bitrate": ("Low quality", "Lossy files under 256 kbps.",
@@ -489,7 +543,7 @@ ISSUES = {
                 "cues='[]' AND lower(substr(name,-4)) IN ('.mp3','flac')"),
 }
 _SORTS = {"artist", "title", "album", "genre", "year", "bpm", "camelot", "energy", "rating",
-          "added", "duration", "bitrate", "name", "mood"}
+          "added", "duration", "bitrate", "name", "mood", "country", "decade"}
 
 
 def _track_where(f: dict) -> tuple[str, list]:
@@ -506,7 +560,7 @@ def _track_where(f: dict) -> tuple[str, list]:
     for word in str(f.get("q") or "").lower().split():
         where.append("search LIKE ? ESCAPE '\\'")
         args.append("%" + re.sub(r"([%_\\])", r"\\\1", word) + "%")
-    for col in ("genre", "folder", "kind", "mood", "camelot", "vocal"):
+    for col in ("genre", "folder", "kind", "mood", "camelot", "vocal", "country", "decade"):
         v = f.get(col)
         if v:
             v = v if isinstance(v, list) else [v]
@@ -528,11 +582,11 @@ def _track_where(f: dict) -> tuple[str, list]:
 
 
 _TRACK_SELECT = ("SELECT t.*, coalesce(u.rating,0) rating, coalesce(u.labels,'[]') labels, "
-                 "coalesce(u.mood,'') mood FROM tracks t LEFT JOIN user u USING(path)")
+                 "coalesce(nullif(u.mood,''),t.heard_mood,'') mood FROM tracks t LEFT JOIN user u USING(path)")
 
 
 def _track_dict(r) -> dict:
-    d = {k: r[k] for k in r.keys() if k not in ("search", "pkey", "mtime")}
+    d = {k: r[k] for k in r.keys() if k not in ("search", "pkey", "mtime", "heard_mood")}
     d["cues"], d["labels"] = json.loads(d["cues"] or "[]"), json.loads(d["labels"] or "[]")
     return d
 
@@ -559,7 +613,7 @@ def library_facets() -> dict:
     """Everything the filters can offer, with counts."""
     out: dict = {}
     with _db() as con:
-        for col in ("genre", "mood", "camelot", "folder", "kind"):
+        for col in ("genre", "country", "decade", "mood", "camelot", "folder", "kind"):
             out[col] = [[r[0], r[1]] for r in con.execute(
                 f"SELECT {col}, count(*) n FROM ({_TRACK_SELECT}) WHERE missing=0 AND "
                 f"coalesce({col},'')<>'' GROUP BY {col} ORDER BY n DESC")]
@@ -615,6 +669,13 @@ def set_track_info(paths: list[str], rating: int | None = None, add_labels=(),
                     if x.lower() not in {h.lower() for h in have}:
                         have.append(x)
                 con.execute("UPDATE user SET labels=? WHERE path=?", (json.dumps(have), p))
+
+
+def user_mood(path: str | Path) -> str:
+    """The mood set by hand or by Gemini, which counts more than the measured one."""
+    with _db() as con:
+        r = con.execute("SELECT mood FROM user WHERE path=?", (str(path),)).fetchone()
+    return r[0] if r and r[0] else ""
 
 
 _EDIT_FIELDS = {"artist": "artist", "title": "title", "album": "album", "genre": "genre",
@@ -698,6 +759,10 @@ def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = Fa
 def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
+    global artist_country, mood_hint, mood_named, split_country_genre, track_mood
+    from .genres import artist_country, split_country_genre
+    from .moods import mood_hint, mood_named
+    from .tracksense import track_mood
     global SERATO_CUE_EXTENSIONS, _RawTags, _change_links, _crate_paths, _drive_root, \
         _field_text, build_sections, find_serato_dirs, list_serato_crates, parse_serato_markers2, \
         read_serato_database, serato_cues_from

@@ -10,11 +10,18 @@ import sys
 import time
 from io import BytesIO
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import requests
-from PIL import Image
+from .safety import _write_atomic, later
 from dotenv import dotenv_values
 from dotenv import load_dotenv
+
+if TYPE_CHECKING:  # imported when first used; this line is for the .exe builder
+    import requests
+    from PIL import Image
+else:
+    requests = later("requests")
+    Image = later("PIL.Image")
 
 
 IS_WINDOWS = sys.platform == "win32"
@@ -124,7 +131,7 @@ def ffmpeg_install_hint() -> str:
 
 
 def _tool_path(name: str) -> str:
-    """Resolve ffmpeg/ffprobe/fpcalc: prefer a copy that came with the program,
+    """Resolve ffmpeg/ffprobe: prefer a copy that came with the program,
     else PATH."""
     exe = name + (".exe" if IS_WINDOWS else "")
     for folder in (_SCRIPT_DIR, Path(getattr(sys, "_MEIPASS", _SCRIPT_DIR))):
@@ -212,7 +219,7 @@ def load_config() -> dict:
 def save_config(config: dict) -> None:
     """Save persistent config to ~/.config/cratemate/config.json."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_FILE.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    _write_atomic(CONFIG_FILE, (json.dumps(config, indent=2) + "\n").encode("utf-8"))
 
 
 def get_library_dir() -> Path:

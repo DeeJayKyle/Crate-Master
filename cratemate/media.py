@@ -21,6 +21,7 @@ from pathlib import Path
 
 import mediafile
 
+from .safety import _swap_in, edited_copy
 from .core import _SUBPROCESS_FLAGS, AUDIO_EXTENSIONS, CONFIG_DIR, _tool_path
 
 VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov", ".3gp", ".3g2", ".wmv", ".asf", ".mkv", ".webm", ".avi",
@@ -105,6 +106,23 @@ def _store(write: tuple | None = None, key: str = "") -> dict:
 
 
 # ── one file ──
+
+class _SafeMediaFile(mediafile.MediaFile):
+    """Tags are written into a copy, which then takes the file's place."""
+
+    def save(self, **kwargs):
+        path = self.mgfile.filename
+        if not path or not os.path.isfile(path):
+            return super().save(**kwargs)
+        thing = self.filething
+        with edited_copy(path) as tmp:
+            try:
+                self.mgfile.filename = str(tmp)
+                self.filething = thing._replace(filename=str(tmp))
+                super().save(**kwargs)
+            finally:
+                self.mgfile.filename, self.filething = path, thing
+
 
 class MediaTags:
     """The part of mediafile.MediaFile that CrateMate uses, for the other formats."""
@@ -230,7 +248,9 @@ class MediaTags:
             except (mediafile.UnreadableFileError, subprocess.TimeoutExpired):
                 return False
             shutil.copymode(src, tmp)
-            os.replace(tmp, src)
+            with open(tmp, "r+b") as f:
+                os.fsync(f.fileno())
+            _swap_in(tmp, src)
             return True
         finally:
             tmp.unlink(missing_ok=True)
@@ -269,7 +289,7 @@ def open_media(path: str | Path):
     if ext in REMUXED or ext in KEPT_ASIDE:
         return MediaTags(path)
     try:
-        return mediafile.MediaFile(str(path))
+        return _SafeMediaFile(str(path))
     except mediafile.FileTypeError:
         if ext in (".oga", ".ogg"):  # FLAC or video in an Ogg file
             return MediaTags(path)

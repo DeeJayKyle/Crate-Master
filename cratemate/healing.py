@@ -9,16 +9,21 @@ from pathlib import Path
 
 from .core import (
     ART_GOOD_SIZE, C_DIM, C_GREEN, C_RESET, C_YELLOW, GEMINI_API_KEY, UNSORTED_GENRE,
-    _end_progress, _report, _start_progress, art_size,
+    _end_progress, _path_key, _report, _start_progress, art_size,
 )
 from .media import open_media
 from .undo import _save_undo
-from .db import _catalog_cache_get, _db, catalog, save_catalog_cache
+from .db import _catalog_cache_get, _db, catalog, edit_tags, library_query, save_catalog_cache
+from .genres import (
+    artist_country, country_named, format_country_genre, normalize_country_genre, remember_country,
+    split_country_genre,
+)
 from .importer import _apply_tags, fix_tags, library_names
+from .moods import MOODS
 from .taggers import (
     CATALOG_CANONICAL_CONF, GOOGLE_SEARCH_PROMPT, _active_tag_sources, _artist_tokens,
     _catalog_lookup, _catalog_state, _google_fetch_inner, _title_similarity,
-    gemini_classify_genres, get_genre_list, lookup_tags, source_stats, strip_version_info,
+    gemini_classify_genres, get_genre_list, google_styles, lookup_tags, source_stats, strip_version_info,
 )
 
 NEEDED = ("artist", "title", "genre", "year")
@@ -107,7 +112,8 @@ def _ask_google(artist: str, title: str, mix: str, filepath: Path) -> dict | Non
     ways = "\n".join(f"- {a or '(unknown artist)'} - {t}"
                      for a, t in [(artist, title), *spellings(artist, title, mix, filepath)])
     prompt = (GOOGLE_SEARCH_PROMPT.format(artist=artist or "(unknown)", title=title,
-                                          genres=", ".join(get_genre_list()))
+                                          genres=", ".join(get_genre_list()), styles=google_styles(),
+                                          moods=", ".join(MOODS))
               + _RECOVERY.format(file=filepath.stem.replace('"', "'"), spellings=ways))
     key = f"google-recover:{artist} {title} {mix}".lower()
 
@@ -373,3 +379,53 @@ def retry_failed(dry_run: bool = False) -> dict:
         catalog().run("DELETE FROM cache WHERE data LIKE '%\"r\":[]%'")
     with undo_batch("Retry missing tags"):
         return heal_tags(get_library_dir(), files, dry_run=dry_run)
+
+
+# ── genres that say their country ───────────────────────────────────────────
+
+def link_countries(paths: list[str] | None = None, country: str = "", dry_run: bool = False) -> int:
+    """Give genres their country: "Reggae" by an artist from Uganda becomes "Ugandan
+    Reggae". Without ``country`` only artists whose country is known are changed, and
+    nothing is looked up online. With it, these tracks' artists are from there: that is
+    kept, and used for their other songs too."""
+    if country and not (country := country_named(country)):
+        raise ValueError("No such country.")
+    want, changes = {_path_key(str(p)) for p in paths or ()}, {}
+    if country and not want:
+        raise ValueError("Choose the tracks first.")
+    known, artists = library_query({}, limit=100000)["tracks"], {}
+    if country:
+        for t in known:
+            if _path_key(t["path"]) in want and t["artist"]:
+                artists[t["artist"]] = country
+        if not dry_run:
+            for a in artists:
+                remember_country(a, country, sure=True)
+    for t in known:
+        mine = _path_key(t["path"]) in want
+        if not t["genre"] or want and not mine and t["artist"] not in artists:
+            continue
+        home = country if country and (mine or t["artist"] in artists) else artist_country(t["artist"])
+        said = split_country_genre(t["genre"])
+        if not home or said[0] and said[0] != home and not (country and mine):
+            continue
+        base = said[1] if said[0] else t["genre"]
+        new = format_country_genre(home, normalize_country_genre(base)["base"] or base)
+        if new and new != t["genre"]:
+            changes[t["path"]] = {"genre": new}
+    if not changes:
+        print("  Every genre with a known country says so already")
+        return 0
+    return edit_tags(changes, dry_run, operation="Genres by country")
+
+
+def countries_to_choose(limit: int = 200) -> list[dict]:
+    """Artists whose country nobody knows yet, those with most songs first."""
+    out: dict[str, dict] = {}
+    for t in library_query({"issue": "no_country"}, limit=100000)["tracks"]:
+        if t["artist"]:
+            a = out.setdefault(t["artist"].lower(), {"artist": t["artist"], "paths": [], "genres": []})
+            a["paths"].append(t["path"])
+            if t["genre"] and t["genre"] not in a["genres"]:
+                a["genres"].append(t["genre"])
+    return sorted(out.values(), key=lambda a: (-len(a["paths"]), a["artist"].lower()))[:limit]

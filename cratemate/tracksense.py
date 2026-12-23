@@ -18,9 +18,12 @@ from .core import (
 from .media import REMUXED, VIDEO_EXTENSIONS, content_id, open_media, sound_hash
 from .undo import _save_undo
 from .loudness import measure_loudness
-from .db import TRACKSENSE_CACHE_PREFIX, catalog, save_catalog_cache
+from .db import TRACKSENSE_CACHE_PREFIX, camelot_key, catalog, fold_bpm, save_catalog_cache, user_mood
+from .crate_manager import axis_crates_for
+from .genres import artist_country, split_country_genre
+from .moods import classify_mood, mood_hint
 from .dj_export import (
-    SERATO_CUE_EXTENSIONS, energy_comment, energy_crates_for, export_serato_crates,
+    SERATO_CUE_EXTENSIONS, energy_comment, export_serato_crates,
     read_serato_cues, resolve_cue_targets, write_energy_comment, write_serato_cues,
 )
 
@@ -553,6 +556,7 @@ def _simple_analysis(filepath: Path) -> dict:
         "trim": [round(float(t0), 3) if t0 > beat_len else 0.0,
                  round(max(end, float(t1)), 3) if dur - max(end, t1) > beat_len else round(dur, 2)],
         "vocal_segments": _vocal_segments(vocal, fps, t0, t1),
+        "sound": structure.sound_of(y, sr=_TS_SR),
         "marks": [{"label": lab, "bar": int(a)} for lab, a in zip(labels, cuts[:-1])
                   ],
     }
@@ -629,6 +633,22 @@ def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
         "intro_bars": intro, "vocal_ratio": round(min(1.0, sung / length), 2),
         "vocal_tag": "Vocal" if sung / length >= 0.12 else "Inst",
     }
+
+
+def track_mood(ts: dict | None, energy: int | None, bpm: float | None, camelot: str, vocal: str = "",
+               genre: str = "", hint: str = "") -> str:
+    """The mood from everything known: the analysis when there is one, or the energy
+    comment, the genre and what the tag sources said."""
+    sung, lift = (None if not vocal else 0.35 if vocal == "Vocal" else 0.05), 0.0
+    if ts:
+        try:
+            t = build_sections(ts)
+            sung = t["vocal_ratio"]
+            calm = [s["energy_1_to_10"] for s in t["sections"] if s["label"] in ("Breakdown", "Buildup", "Break", "Verse")]
+            lift = max(0, t["peak_energy"] - min(calm)) if calm else 0
+        except (ValueError, KeyError, IndexError):
+            pass
+    return classify_mood(energy, bpm, sung, camelot or "", (ts or {}).get("sound"), genre, hint, lift)
 
 
 MIX_BARS = 16
@@ -910,18 +930,31 @@ def tracksense_payload(filepath: Path, ts: dict, preset: str = "automatic",
     for s in track["sections"]:
         s["cue_slot"] = by_bar.get(s["start_bar"]) if s["label"] != "Trim" else None
     track["lufs"] = ts.get("lufs")
+    facts = _facts(Path(filepath), track, ts)
     return {"path": str(filepath), "file": Path(filepath).name, **track, "cues": cues,
+            "mood": facts["mood"], "country": facts["country"], "genre": facts["genre"], "year": facts["year"],
             "can_cue": Path(filepath).suffix.lower() in SERATO_CUE_EXTENSIONS,
             "comment_preview": energy_comment(track),
             "serato_crates": [c.replace("%%", " › ") for c in
-                              energy_crates_for(track, _genre_of(filepath))]}
+                              axis_crates_for(facts)]}
 
 
-def _genre_of(filepath: Path) -> str:
+def _facts(filepath: Path, track: dict, ts: dict) -> dict:
+    """What the crates go by: tags, where the artist is from, and the analysis."""
     try:
-        return open_media(filepath).genre or ""
-    except Exception:  # noqa: BLE001 — no readable tags: no genre crate
-        return ""
+        mf = open_media(filepath)
+        artist, title, genre, year = mf.artist or "", mf.title or "", mf.genre or "", mf.year or None
+        bpm, camelot = mf.bpm, camelot_key(mf.initial_key)
+    except Exception:  # noqa: BLE001 — no readable tags: only what was heard counts
+        artist = title = genre = camelot = ""
+        year = bpm = None
+    bpm = float(bpm) if bpm else fold_bpm(track["bpm"], genre)
+    camelot = camelot or ts.get("camelot") or ""
+    mood = user_mood(filepath) or track_mood(ts, track["peak_energy"], bpm, camelot, track["vocal_tag"], genre,
+                                             mood_hint(artist, title))
+    return {"genre": genre, "country": split_country_genre(genre)[0] or artist_country(artist), "year": year,
+            "energy": track["peak_energy"], "bpm": bpm, "mood": mood, "intro": track["intro_bars"],
+            "vocal": track["vocal_tag"]}
 
 
 def _bar_text(track: dict) -> str:

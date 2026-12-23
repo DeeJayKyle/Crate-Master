@@ -238,8 +238,8 @@ class Engine:
     def _progress(self, data: dict) -> None:
         now = time.monotonic()
         final = data.get("done") or data.get("current") in (0, data.get("total"))
-        if not final and now - self._last_progress < 0.08:
-            return  # ~12 updates a second is plenty for a progress bar
+        if not final and now - self._last_progress < 1 / 60:
+            return  # no more than the screen can show
         self._last_progress = now
         self.ch.send({"event": "progress", **data})
 
@@ -294,7 +294,6 @@ class Engine:
             "genres": cm.get_genre_settings(),
             "ffmpeg": cm.check_ffmpeg(),
             "ffmpeg_hint": cm.ffmpeg_install_hint(),
-            "fpcalc": cm.fpcalc_ready(),
             "numpy": cm._check_numpy() is not None,
             "librosa": importlib.util.find_spec("librosa") is not None,
             "neural": {"ready": cm.neural.neural_ready(), "hardware": cm.neural.hardware_mode()},

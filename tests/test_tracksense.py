@@ -353,12 +353,13 @@ def test_crate_binary():
 
 def test_energy_crates_for():
     t = fake_track(["Intro", "Drop", "Outro"], energy=10)
-    assert cm.energy_crates_for(t) == ["CrateMate%%Energy%%09-10 Banger",
-                                       "CrateMate%%Mix Ready%%16+ Bar Intro",
-                                       "CrateMate%%Mix Ready%%Instrumental"]
+    def crates(t):
+        return [c for c in cm.axis_crates_for({"energy": t["peak_energy"], "intro": t["intro_bars"],
+                                               "vocal": t["vocal_tag"]}) if "Decades" not in c]
+    assert crates(t) == ["Energy%%09-10 Banger", "CrateMate%%Mix Ready%%16+ Bar Intro",
+                         "CrateMate%%Mix Ready%%Instrumental"]
     t = fake_track(["Intro", "Drop"], bars=8, energy=1)
-    assert cm.energy_crates_for(t)[:2] == ["CrateMate%%Energy%%01-03 Warmup",
-                                           "CrateMate%%Mix Ready%%Quick Drop (8B Intro)"]
+    assert crates(t)[:2] == ["Energy%%01-03 Warmup", "CrateMate%%Mix Ready%%Quick Drop (8B Intro)"]
 
 
 def test_crates_merge_and_undo(lib):
@@ -428,7 +429,7 @@ def test_preview_apply_undo(lib, capsys):
     finally:
         cm.HOOKS.report = old
     assert len(cm.read_serato_cues(lib / "DJ - Song.mp3")) == 8
-    banger = [f for f in crate_dir().glob("CrateMate%%Energy%%*.crate")]
+    banger = [f for f in crate_dir().glob("Energy%%*.crate")]
     assert len(banger) == 1 and len(cm.parse_serato_crate(banger[0].read_bytes())) == 2
     entry = cm._load_history()[-1]
     assert entry["operation"] == "Auto-cue & energy"

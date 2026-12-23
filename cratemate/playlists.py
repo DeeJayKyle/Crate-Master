@@ -9,9 +9,9 @@ import time
 import unicodedata
 from pathlib import Path
 
-import requests
 
 from .core import (
+    requests,
     CONFIG_DIR, C_GREEN, C_RESET, C_YELLOW, GEMINI_API_KEY, IS_WINDOWS, _clean_path_input,
     _end_progress, _report, _start_progress, get_library_dir, load_config, parse_library_filename,
     save_config,

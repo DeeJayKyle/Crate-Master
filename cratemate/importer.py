@@ -686,7 +686,7 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False,
     2. Fuzzy second pass — clusters remaining files with SequenceMatcher
        similarity ≥ 0.92 on their canonical (artist + title) string.
 
-    3. By sound (Chromaprint's fpcalc, when present) — the same recording under
+    3. By sound (a fingerprint of the spectrum) — the same recording under
        other names is found too, and files that only share a name but hold
        another recording are left alone.
 
@@ -781,7 +781,7 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False,
 
     # ── Pass 3: by sound ─────────────────────────────────────────────────────
     sound_only: list[list[Path]] = []
-    if fpcalc_ready():
+    if can_compare_sound():
         heard = files if only is None else _worth_hearing(files, mine)
         progress = _start_progress(len(heard), "Comparing sound")
         try:
@@ -1322,6 +1322,6 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
 def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
-    global fpcalc_ready, read_serato_cues
+    global can_compare_sound, read_serato_cues
     from .dj_export import read_serato_cues
-    from .loudness import fpcalc_ready
+    from .loudness import can_compare_sound

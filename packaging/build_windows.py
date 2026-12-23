@@ -11,7 +11,6 @@ Usage (on Windows, from the repo root):
     python packaging/build_windows.py                 # build + package
     python packaging/build_windows.py build           # just the .exe (e.g. to sign it next)
     python packaging/build_windows.py package [--ffmpeg-dir DIR] [--models-dir DIR]
-                                              [--fpcalc-path FILE]
     python packaging/build_windows.py engine          # dist/cratemate-engine.exe for
                                                       # the desktop app (desktop/)
 
@@ -22,10 +21,9 @@ both executables and used whenever the user hasn't saved keys of their own.
 DIR must contain bin/ffmpeg.exe and bin/ffprobe.exe from an LGPL FFmpeg build
 (plus its LICENSE.txt), e.g. an unzipped BtbN "win64-lgpl" release.
 
-The listening models (packaging/export_models.py makes them) and fpcalc.exe
-(Chromaprint) go next to the programs, not inside: they are large, and a
-single-file program unpacks everything it holds each time it starts. fpcalc is
-found by itself when it is on the PATH.
+The listening models (packaging/export_models.py makes them) go next to the
+programs, not inside: they are large, and a single-file program unpacks
+everything it holds each time it starts.
 
 It also runs on macOS/Linux (producing a native binary named CrateMate),
 which is handy for checking the bundle before a release.
@@ -211,26 +209,9 @@ def model_files(models_dir: Path) -> list[Path]:
     return files
 
 
-def find_fpcalc(given: Path | None) -> Path | None:
-    """Chromaprint's fpcalc: the file given, else one on the PATH."""
-    path = Path(given) if given else Path(shutil.which("fpcalc") or "")
-    if path.is_file():
-        out = subprocess.run([str(path), "-version"], capture_output=True, text=True, timeout=30)
-        if "fpcalc" not in out.stdout:
-            sys.exit(f"{path} is not fpcalc: {out.stdout} {out.stderr}")
-        return path
-    if given:
-        sys.exit(f"missing {given}")
-    print("fpcalc not found: the package can't find duplicates by sound")
-    return None
-
-
-def _write_common(z: zipfile.ZipFile, exe: Path, models: list[Path], fpcalc: Path | None) -> None:
+def _write_common(z: zipfile.ZipFile, exe: Path, models: list[Path]) -> None:
     for m in models:  # already dense numbers: compressing gains little
         z.write(m, f"models/{m.name}", zipfile.ZIP_STORED)
-    if fpcalc:
-        z.write(fpcalc, fpcalc.name)
-        z.write(PACKAGING / "FPCALC_NOTICE.txt", "FPCALC_NOTICE.txt")
     z.write(exe, exe.name)
     z.write(ROOT / "LICENSE", "LICENSE.txt")
     z.write(ROOT / ".env.example", ".env.example")
@@ -238,20 +219,18 @@ def _write_common(z: zipfile.ZipFile, exe: Path, models: list[Path], fpcalc: Pat
     z.write(ROOT / "CHANGELOG.md", "CHANGELOG.md")
 
 
-def package(ffmpeg_dir: Path | None = None, models_dir: Path | None = None,
-            fpcalc_path: Path | None = None) -> None:
+def package(ffmpeg_dir: Path | None = None, models_dir: Path | None = None) -> None:
     version = app_version()
     exe = exe_path()
     if not exe.exists():
         sys.exit(f"{exe} not found — run the build step first")
     models = model_files(models_dir) if models_dir else []
-    fpcalc = find_fpcalc(fpcalc_path)
     platform_tag = "windows-x64" if sys.platform == "win32" else sys.platform
     base = DIST / f"CrateMate-{version}-{platform_tag}"
 
     zip_path = base.with_name(base.name + ".zip")
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-        _write_common(z, exe, models, fpcalc)
+        _write_common(z, exe, models)
     print(f"Wrote {zip_path} ({zip_path.stat().st_size / 1e6:.1f} MB)")
 
     if ffmpeg_dir:
@@ -264,7 +243,7 @@ def package(ffmpeg_dir: Path | None = None, models_dir: Path | None = None,
         lic = ffmpeg_dir / "LICENSE.txt"
         zip_ff = base.with_name(base.name + "-with-ffmpeg.zip")
         with zipfile.ZipFile(zip_ff, "w", zipfile.ZIP_DEFLATED) as z:
-            _write_common(z, exe, models, fpcalc)
+            _write_common(z, exe, models)
             for t in tools:
                 z.write(t, t.name)
             if lic.exists():
@@ -281,13 +260,11 @@ def main() -> None:
                         help="unzipped LGPL FFmpeg build to bundle into a second zip")
     parser.add_argument("--models-dir", type=Path,
                         help="folder with the listening models (packaging/export_models.py)")
-    parser.add_argument("--fpcalc-path", type=Path,
-                        help="Chromaprint's fpcalc to bundle (default: the one on the PATH)")
     args = parser.parse_args()
     if args.step in ("all", "build"):
         build()
     if args.step in ("all", "package"):
-        package(args.ffmpeg_dir, args.models_dir, args.fpcalc_path)
+        package(args.ffmpeg_dir, args.models_dir)
     if args.step == "engine":
         build_engine(args.models_dir)
 

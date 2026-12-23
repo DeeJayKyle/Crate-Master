@@ -607,3 +607,58 @@ def _link() -> None:
     global _TS_SR, _camelot_distance, _crate_paths, _decode_mono, _own_crate, _tracksense_libs
     from .crates import _camelot_distance, _crate_paths, _own_crate
     from .tracksense import _TS_SR, _decode_mono, _tracksense_libs
+
+
+def next_tracks(path: str, limit: int = 12) -> list[dict]:
+    """What mixes well after a track, best first: key by the Camelot wheel, energy the
+    same or a step up, a tempo the pitch fader reaches (half and double count), and
+    then genre, mood and sound. Every track says why."""
+    me = library_query({"paths": [path]}, limit=1)["tracks"]
+    if not me:
+        raise ValueError("This track isn't in the library list yet. Scan the library first.")
+    me, out = me[0], []
+    near = {}
+    try:
+        near = {t["path"]: t["score"] for t in similar_tracks(path, limit=200)["tracks"]}
+    except (ValueError, ImportError):
+        pass  # not listened to yet: key, tempo and energy do
+    name = f"{me['artist']}|{me['title']}".lower()
+    for t in library_query({}, limit=100000)["tracks"]:
+        if _path_key(t["path"]) == _path_key(path) or f"{t['artist']}|{t['title']}".lower() == name:
+            continue
+        score, why = 0.0, []
+        if me["bpm"] and t["bpm"]:
+            ratio, half = min(((t["bpm"] * k / me["bpm"] - 1, k != 1) for k in (1, 2, 0.5)), key=lambda x: abs(x[0]))
+            if abs(ratio) > 0.08:
+                continue
+            score += 30 * (1 - abs(ratio) / 0.08) - 8 * half
+            why.append(("half/double tempo, " if half else "") + ("same tempo" if abs(ratio) < 0.005 else f"{ratio * 100:+.1f}% tempo"))
+        if me["camelot"] and t["camelot"]:
+            step = (int(t["camelot"][:-1]) - int(me["camelot"][:-1])) % 12
+            same = t["camelot"][-1] == me["camelot"][-1]
+            points, text = {(0, True): (40, "same key"), (1, True): (36, "key one up"), (11, True): (34, "key one down"),
+                            (0, False): (33, "major/minor swap"), (2, True): (24, "energy boost, two keys up"),
+                            (7, True): (22, "energy boost, a semitone up")}.get((step, same), (0, ""))
+            if not points:
+                continue
+            score += points
+            why.append(text)
+        if not why:
+            continue
+        if me["energy"] and t["energy"]:
+            up = t["energy"] - me["energy"]
+            score += {0: 15, 1: 18, 2: 12, -1: 10}.get(up, 0)
+            why.append("same energy" if not up else f"energy {up:+d}")
+        if t["genre"] and t["genre"].lower() == (me["genre"] or "").lower():
+            score += 7
+            why.append("same genre")
+        elif t["country"] and t["country"] == me["country"]:
+            score += 3
+        if t["mood"] and t["mood"] == me["mood"]:
+            score += 4
+        if near.get(t["path"], 0) >= 60:
+            score += (near[t["path"]] - 50) / 5
+            why.append("sounds alike")
+        out.append({**{k: t[k] for k in ("path", "artist", "title", "genre", "country", "bpm", "camelot", "energy", "mood",
+                                         "intro", "length", "rating")}, "score": round(min(100, score)), "why": why})
+    return sorted(out, key=lambda t: (-t["score"], t["artist"].lower()))[:limit]

@@ -35,11 +35,12 @@ def test_playing_order_with_little_known():
 def test_crates_are_sorted_and_tiers_are_left(lib):  # noqa: F811
     files = [lib / f"T{i}.mp3" for i in range(4)]
     rel = [f.relative_to(f.anchor).as_posix() for f in files]
-    warm, peak = "CrateMate%%Energy%%01-03 Warmup", "CrateMate%%Energy%%07-08 Peak"
+    warm, peak = "Energy%%01-03 Warmup", "Energy%%07-08 Peak"
     user = crate_dir() / "Mine.crate"
     user.write_bytes(cm.new_serato_crate(rel[::-1]))
     old = cm.new_serato_crate([rel[3], rel[0]]) + b"zzzz\0\0\0\x01x"
     (crate_dir() / f"{warm}.crate").write_bytes(old)
+    cm.save_config({**cm.load_config(), "auto_crates": [str(crate_dir() / f"{warm}.crate")]})
     flow = {cm._path_key(str(f)): {"energy": e, "bpm": 120 + i, "camelot": "8A"}
             for i, (f, e) in enumerate(zip(files, (3, 2, 1, 7)))}
     undo = []
@@ -57,17 +58,24 @@ def test_crates_are_sorted_and_tiers_are_left(lib):  # noqa: F811
 
 def test_a_tier_is_left_even_when_nothing_joins_it(lib):  # noqa: F811
     f = lib / "T.mp3"
-    warm, peak = "CrateMate%%Energy%%01-03 Warmup", "CrateMate%%Energy%%07-08 Peak"
+    warm, peak = "Energy%%01-03 Warmup", "Energy%%07-08 Peak"
     (crate_dir() / f"{warm}.crate").write_bytes(cm.new_serato_crate([f.relative_to(f.anchor).as_posix()]))
     cm.export_serato_crates({peak: [f]}, lib, flow={})
-    assert cm.parse_serato_crate((crate_dir() / f"{warm}.crate").read_bytes()) == []
+    assert (crate_dir() / f"{warm}.crate").exists()                   # a crate of the user's own
+    cm.save_config({**cm.load_config(), "auto_crates": [str(crate_dir() / f"{warm}.crate")]})
+    undo = []
+    cm.export_serato_crates({peak: [f]}, lib, flow={}, undo=undo)
+    assert not (crate_dir() / f"{warm}.crate").exists()               # CrateMate's: never left empty
+    cm._undo_crate(undo[0])
+    assert (crate_dir() / f"{warm}.crate").exists()
 
 
 def test_genre_crates():
     t = {"peak_energy": 5, "intro_bars": 0, "vocal_tag": "Inst"}
-    assert cm.energy_crates_for(t, "Drum & Bass")[-1] == "CrateMate%%Genre%%Drum & Bass"
-    assert cm.energy_crates_for(t, "Hip-Hop/Rap")[-1] == "CrateMate%%Genre%%Hip-Hop Rap"
-    assert not any("Genre" in c for c in cm.energy_crates_for(t, ""))
+    assert cm.axis_crates_for({**t, "genre": "UK Drum & Bass", "country": "United Kingdom"})[0] == \
+        "Genres%%United Kingdom%%UK Drum & Bass"
+    assert cm.axis_crates_for({**t, "genre": "Fuji / Juju", "country": "Nigeria"})[0] == "Genres%%Nigeria%%Fuji Juju"
+    assert not any("Genre" in c for c in cm.axis_crates_for({**t, "genre": ""}))
 
 
 def test_rekordbox_and_traktor_files(lib, tmp_path):  # noqa: F811

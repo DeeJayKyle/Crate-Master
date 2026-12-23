@@ -16,7 +16,6 @@ import cratemate as cm  # noqa: E402
 
 if not shutil.which("ffmpeg"):
     pytest.skip("needs ffmpeg", allow_module_level=True)
-needs_fpcalc = pytest.mark.skipif(not shutil.which("fpcalc"), reason="needs fpcalc")
 SR = 44100
 
 
@@ -122,7 +121,6 @@ def test_a_true_320_beats_a_fake_flac(tmp_path):
     assert len(names(lib)) == 2
 
 
-@needs_fpcalc
 def test_the_same_sound_under_another_name(tmp_path):
     lib = tmp_path / "Library"
     wav = write(tmp_path / "o.wav", tune(4))
@@ -136,7 +134,6 @@ def test_the_same_sound_under_another_name(tmp_path):
     assert names(lib) == {"DJ One - Song.mp3", "DJ One - Song (Clean).mp3", "DJ Two - Else.mp3"}
 
 
-@needs_fpcalc
 def test_another_recording_with_the_same_name_is_kept(tmp_path):
     lib = tmp_path / "Library"
     lib.mkdir()
@@ -157,18 +154,3 @@ def test_comment_has_the_loudness_and_replaces_the_old_block():
     assert cm.merge_energy_comment(once, block.replace("-8", "-12")) == \
         f"my note {block.replace('-8', '-12')} more"
     assert len(re.findall("LUFS", once)) == 1
-
-
-def test_fpcalc_is_found_next_to_the_program_or_inside_it(tmp_path, monkeypatch):
-    exe = "fpcalc" + (".exe" if cm.IS_WINDOWS else "")
-    beside, inside = tmp_path / "app", tmp_path / "bundle"
-    for d in (beside, inside):
-        d.mkdir()
-        (d / exe).write_bytes(b"")
-    monkeypatch.setattr(cm, "_SCRIPT_DIR", tmp_path / "nowhere")
-    monkeypatch.setattr(cm.shutil, "which", lambda n: None)
-    assert cm._tool_path("fpcalc") == "fpcalc" and not cm.fpcalc_ready()
-    monkeypatch.setattr(sys, "_MEIPASS", str(inside), raising=False)
-    assert cm._tool_path("fpcalc") == str(inside / exe) and cm.fpcalc_ready()
-    monkeypatch.setattr(cm, "_SCRIPT_DIR", beside)
-    assert cm._tool_path("fpcalc") == str(beside / exe)
