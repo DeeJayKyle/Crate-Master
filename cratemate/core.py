@@ -124,11 +124,12 @@ def ffmpeg_install_hint() -> str:
 
 
 def _tool_path(name: str) -> str:
-    """Resolve ffmpeg/ffprobe: prefer a copy next to the program, else PATH."""
+    """Resolve ffmpeg/ffprobe/fpcalc: prefer a copy that came with the program,
+    else PATH."""
     exe = name + (".exe" if IS_WINDOWS else "")
-    local = _SCRIPT_DIR / exe
-    if local.is_file():
-        return str(local)
+    for folder in (_SCRIPT_DIR, Path(getattr(sys, "_MEIPASS", _SCRIPT_DIR))):
+        if (folder / exe).is_file():
+            return str(folder / exe)
     return shutil.which(name) or name
 
 
@@ -233,6 +234,8 @@ def set_library_dir(path: str | Path) -> Path:
 LIBRARY_DIR = get_library_dir()
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+ACOUSTID_API_KEY = os.environ.get("ACOUSTID_API_KEY", "")  # recognising songs by sound
+DISCOGS_TOKEN = os.environ.get("DISCOGS_TOKEN", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
 GEMINI_BATCH_SIZE = 30  # filenames per API call
 
@@ -839,7 +842,7 @@ def _write_env_file(env: dict[str, str]) -> None:
             pass
 
 
-_API_KEY_NAMES = ("GEMINI_API_KEY",)
+_API_KEY_NAMES = ("GEMINI_API_KEY", "ACOUSTID_API_KEY", "DISCOGS_TOKEN")
 
 
 def _share(name: str, value) -> None:
@@ -853,8 +856,8 @@ def _set_runtime_key(env_key: str, value: str) -> None:
         os.environ[env_key] = value
     else:
         os.environ.pop(env_key, None)
-    if env_key == "GEMINI_API_KEY":
-        _share("GEMINI_API_KEY", value)
+    if env_key in _API_KEY_NAMES:
+        _share(env_key, value)
 
 
 def _save_api_keys(updates: dict[str, str]) -> None:

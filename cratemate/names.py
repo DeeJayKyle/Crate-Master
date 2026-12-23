@@ -6,6 +6,41 @@ from pathlib import Path
 
 # ── FILENAME PARSING ────────────────────────────────────────────────────────
 
+_POOL_LINK = re.compile(
+    r"[\(\[]?\s*(?:https?\W+|www\.)[^\s\)\]]+\s*[\)\]]?"
+    r"|[\(\[][^\)\]]*\b[a-z0-9-]+\.(?:com|net|org|info|co|io|me|ru|to|pro|club|dj)\b[^\)\]]*[\)\]]"
+    r"|(?:^|(?<=[\s-]))[a-z0-9-]{3,}\.(?:com|net|org|info)\b", re.IGNORECASE)
+_POOL_LABEL = re.compile(
+    r"\s*[\(\[]\s*(?:(?:promo|clean|dirty|explicit|intro|outro|quick hit|hype|dj ?city|"
+    r"short|main|new|hq|320(?: ?kbps)?|flac|wav|mp3)[\s/,&-]*)+[\)\]]", re.IGNORECASE)
+_KEY = r"(?:1[0-2]|0?[1-9])[ABdm]"
+_BPM_KEY_START = re.compile(
+    rf"^\s*(?:[\(\[]?\s*(?:\d{{2,3}}(?:\.\d+)?\s*bpm|{_KEY})\s*[\)\]]?\s*[-–|.]*\s*"
+    rf"|(?:[6-9]\d|1\d\d|2[01]\d)\s*[-–|]\s*{_KEY}\s*[-–|.]*\s+"
+    rf"|{_KEY}\s*[-–|]\s*(?:[6-9]\d|1\d\d|2[01]\d)\s*[-–|.]*\s+)+(?=\S)", re.IGNORECASE)
+
+
+# Artists whose name starts with (or is) what looks like a track number.
+_NUMBER_ARTIST = re.compile(
+    r"^(?:50 cent|2 ?chainz|21 savage|99 souls|2 unlimited|3 doors down|30 seconds to mars|"
+    r"4 non blondes|5 seconds of summer|808 state|10 ?cc|10,000 maniacs|112|311|1975|69|702|"
+    r"3 ?oh!? ?3|3lau|2 bad mice|2 brothers on the 4th floor|20 fingers|12 gauge|3t|2ne1|"
+    r"2 in a room|2 live crew|7 seconds|4 strings|2 many djs|33hz|u2|k7|m83|b2k|e40|l7|t99|"
+    r"d12|s3rl|b15 project)\s+[-–]\s", re.IGNORECASE)
+
+
+def clean_search_query(name: str) -> str:
+    """A file name without what record pools and blogs add: web addresses,
+    [Clean] or [Promo] labels, and BPM or key in front. Mix names such as
+    (Extended Mix) stay."""
+    s = re.sub(r"\s+", " ", name.replace("_", " ")).strip()
+    s = _POOL_LINK.sub(" ", s)
+    s = _POOL_LABEL.sub(" ", s)
+    rest = re.sub(r"^\s*\d{1,2}\s*[.\-–)]\s*(?=(?:\d{2,3}|" + _KEY + r")\s*[-–|])", "", s)
+    s = _BPM_KEY_START.sub("", rest) if _BPM_KEY_START.match(rest) else s
+    return re.sub(r"\s+", " ", s).strip(" -–_|") or name
+
+
 def parse_filename(filepath: str | Path) -> tuple[str, str, str]:
     """Extract artist, title, and mix info from a filename.
 
@@ -16,11 +51,11 @@ def parse_filename(filepath: str | Path) -> tuple[str, str, str]:
         Artist - Title [Original Mix]
         Artist_-_Title_(Extended)
     """
-    stem = Path(filepath).stem
+    name = str(filepath)
+    stem = re.sub(r"\.\w{2,4}$", "", name) if "://" in name else Path(filepath).stem
 
-    # Normalize underscores and multiple spaces
-    stem = stem.replace("_", " ")
-    stem = re.sub(r"\s+", " ", stem).strip()
+    # Underscores, multiple spaces, and what pools and blogs add
+    stem = clean_search_query(stem)
 
     # Scene format: "05-artist-title-hash" — if all dashes (no spaces around them),
     # replace dashes with " - " for proper splitting later
@@ -65,10 +100,16 @@ def parse_filename(filepath: str | Path) -> tuple[str, str, str]:
             mix = m.group(1).strip()
             stem = stem[:m.start()].strip()
 
+    late = re.sub(r"^\d{1,2}[\s.\-–]+", "", stem)
+    if _NUMBER_ARTIST.match(late):  # "01 50 Cent - ..."
+        stem = late
+    numbered = not _NUMBER_ARTIST.match(stem)
     # Remove leading track numbers: "01 - ", "01. ", "01 Title", "A1 ", "10A - "
-    stem = re.sub(r"^(?:\d{1,3}[A-Za-z]?|[A-Z]\d{1,2})\s*[.\-–)\]]\s*", "", stem).strip()
+    if numbered:
+        stem = re.sub(r"^(?:\d{1,3}[A-Za-z]?|[A-Z]\d{1,2})\s*[.\-–)\]]\s*", "", stem).strip()
     # "01 Title" with no separator (only if followed by a capital letter)
-    stem = re.sub(r"^(\d{1,3})\s+(?=[A-Z])", "", stem).strip()
+    if numbered:
+        stem = re.sub(r"^(\d{1,3})\s+(?=[A-Z])", "", stem).strip()
     # "Track 01 - "
     stem = re.sub(r"^Track\s*\d+\s*[-–.]\s*", "", stem, flags=re.IGNORECASE).strip()
 
@@ -115,7 +156,7 @@ def parse_filename(filepath: str | Path) -> tuple[str, str, str]:
     elif len(parts) == 2:
         a, t = parts[0].strip(), parts[1].strip()
         # If "artist" is just a number, it's a track number not an artist
-        if re.match(r"^\d{1,3}[A-Za-z]?$", a):
+        if numbered and re.match(r"^\d{1,3}[A-Za-z]?$", a):
             artist, title = "", t
         else:
             artist, title = a, t

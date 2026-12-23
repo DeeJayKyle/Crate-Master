@@ -8,7 +8,7 @@ import importlib
 import sys
 import types
 
-_MODULES = ("core", "names", "undo", "db", "taggers", "audio_quality", "importer", "dj_export",
+_MODULES = ("core", "names", "undo", "db", "taggers", "sources", "audio_quality", "importer", "dj_export",
             "crates", "tracksense", "playlists", "assistant", "pipeline", "cli")
 
 

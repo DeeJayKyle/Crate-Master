@@ -20,7 +20,7 @@ from .names import parse_filename, smart_title
 from .undo import _fmt_size, _new_trash_session, _save_undo, move_to_trash, tag_snapshot
 from .db import VIDEO_EXTENSIONS, _music_files
 from .taggers import (
-    GOOGLE_PARALLEL, gemini_fix_names, lookup_tags, prefetch_google, report_source_stats,
+    LookupAhead, GOOGLE_PARALLEL, gemini_fix_names, lookup_tags, prefetch_google, report_source_stats,
     reset_source_stats, stop_google_prefetch,
 )
 
@@ -60,7 +60,7 @@ def print_import_summary(stats: ImportStats) -> None:
         print(f"  Errors:             {stats.errors}")
 
     print()
-    print(f"  Cover art:  YouTube {stats.cover_youtube}  |  None {stats.cover_none}")
+    print(f"  Cover art:  found {stats.cover_youtube}  |  None {stats.cover_none}")
 
     if stats.genres:
         top = sorted(stats.genres.items(), key=lambda x: -x[1])[:5]
@@ -83,7 +83,7 @@ def print_import_summary(stats: ImportStats) -> None:
 def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
                   gemini_names: dict | None = None, source_folder: Path | None = None,
                   stats: ImportStats | None = None,
-                  convert_flac: bool = False) -> Path | None:
+                  convert_flac: bool = False, ahead: LookupAhead | None = None) -> Path | None:
     """Process a single music file: parse, tag, fetch art, copy.
 
     Returns the path of the new library file, or None if nothing was copied."""
@@ -157,7 +157,8 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
         else:
             print(f"    {name}:  no match")
 
-    match = lookup_tags(artist, title, log=_log_source)
+    match = (ahead.get(filepath, artist, title, _log_source) if ahead
+             else lookup_tags(artist, title, log=_log_source, filepath=filepath))
     sources = dict(match["from"]) if match else {}
     if match:
         got = match["from"]
@@ -182,6 +183,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
         if match.get("title"):
             title = match["title"]
             print(f"    Title → {title}  {C_DIM}({got['title']}){C_RESET}")
+        mix = mix or match.get("mix") or ""  # known when the sound was recognised
 
     if not art_data:
         print("    Cover art: none found")
@@ -330,6 +332,7 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
         return a, t
 
     undo_actions: list[dict] = []
+    ahead = LookupAhead(files, _upcoming)
     try:
         for i, f in enumerate(files, 1):
             progress.update(i - 1, f"Importing {f.name[:40]}")
@@ -338,7 +341,7 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
             try:
                 dest = process_file(f, library_dir, dry_run, gemini_names,
                                     source_folder=folder, stats=stats,
-                                    convert_flac=convert_flac)
+                                    convert_flac=convert_flac, ahead=ahead)
                 if dest:
                     undo_actions.append({"type": "copy", "src": str(f), "dest": str(dest)})
             except OSError as e:
@@ -349,6 +352,7 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
                 _report("import_file", file=f.name, status="error", error=str(e))
             progress.update(i)
     finally:
+        ahead.close()
         stop_google_prefetch()
         _end_progress(progress)
         if not dry_run:
@@ -460,6 +464,7 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
     undo_actions: list[dict] = []
 
     progress = _start_progress(len(files), "Fixing tags")
+    ahead = LookupAhead(files, lambda f: parse_library_filename(f)[:2])
     try:
         for i, filepath in enumerate(files, 1):
             progress.set_message(f"Fixing {filepath.name[:40]}")
@@ -486,8 +491,9 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
             new_album = new_albumartist = new_genre = new_art_url = new_year = None
 
             # ── All sources asked at once: the first to answer tags the file ──
-            match = lookup_tags(artist, title_clean)
+            match = ahead.get(filepath, artist, title_clean)
             if match:
+                mix = mix or match.get("mix") or ""
                 new_year = match.get("year") or None
                 new_genre = match.get("genre") or None
                 new_art_url = match.get("art_url") or None
@@ -610,6 +616,7 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False) -> None:
                     print(f"    {C_YELLOW}tags fixed; rename failed: {e}{C_RESET}")
             progress.update(i)
     finally:
+        ahead.close()
         stop_google_prefetch()
         _end_progress(progress)
         _save_undo("Fix tags", undo_actions)

@@ -34,7 +34,8 @@ def cm(tmp_path, monkeypatch):
     import cratemate
     mod = importlib.reload(cratemate)
     monkeypatch.setattr(mod, "GEMINI_API_KEY", "")
-    for name in ("google_search", "google_search_deep", "ytmusic_search", "youtube_search"):
+    for name in ("google_search", "google_search_deep", "ytmusic_search", "youtube_search",
+                 "deezer_search", "musicbrainz_search", "discogs_search"):
         monkeypatch.setattr(mod, name, lambda *a, **k: None)
     monkeypatch.setattr(mod, "GOOGLE_RETRY_WAITS", (0, 0, 0))
     monkeypatch.setattr(mod, "fetch_art", lambda *a, **k: None)
@@ -591,7 +592,8 @@ def test_google_needs_the_gemini_key(cm, monkeypatch):
     assert cm._google_query("A", "B") == []
     assert "Google Search" not in [n for n, _ in cm._active_tag_sources()]
     monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    assert [n for n, _ in cm._active_tag_sources()] == ["Google Search", "YouTube Music", "YouTube"]
+    assert [n for n, _ in cm._active_tag_sources()] == [
+        "Google Search", "YouTube Music", "YouTube", "Deezer", "MusicBrainz"]  # Discogs: no key
 
 
 def test_google_is_searched_ahead_several_at_a_time(cm, monkeypatch):
