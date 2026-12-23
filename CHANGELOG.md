@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v3.1.0 — Sections and cues that follow the music
 
 - **14 section types for DJs:** Intro, Build-Up, Drop, Main Drop, Verse, Pre-Chorus, Chorus, Breakdown, Bridge, Solo, Instrumental, Vocal Break, Fade Out and Outro. "Groove", "Post-Chorus" and "Break" are gone; saved cue presets and corrections that use them still work.
 - **Sections in whole phrases.** Every section starts exactly on a downbeat, and lengths of 4, 8 or 16 bars are preferred unless the change is clearly heard elsewhere.
