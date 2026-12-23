@@ -235,7 +235,10 @@ def _undo_one(a: dict) -> str | None:
             return f"Not found: {path.name}"
         mf = mediafile.MediaFile(str(path))
         for field, value in a.get("tags", {}).items():
-            setattr(mf, field, value)
+            if value is None:  # it wasn't there: remove it, don't leave it empty
+                delattr(mf, field)
+            else:
+                setattr(mf, field, value)
         if "art" in a:
             mf.art = base64.b64decode(a["art"]) if a["art"] else None
         mf.save()

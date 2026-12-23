@@ -317,13 +317,15 @@ def write_serato_cues(filepath: str | Path, cues: list[dict], bpm: float | None 
 # ── energy comment ──
 
 _ENERGY_COMMENT = re.compile(
-    r"\[E(?:10|[1-9])\] \[(?:Vocal|Inst|Instrumental)\] \[\d+B Intro\](?: [^\s\[\]]*→[^\s\[\]]*)?")
+    r"\[E(?:10|[1-9])\] \[(?:Vocal|Inst|Instrumental)\] \[\d+B Intro\](?: \[-?\d+(?:\.\d+)? LUFS\])?(?: [^\s\[\]]*→[^\s\[\]]*)?")
 
 
 def energy_comment(track: dict) -> str:
-    """"[E8] [Vocal] [16B Intro] Intro→Verse→Drop→Outro"""
+    """"[E8] [Vocal] [16B Intro] [-8 LUFS] Intro→Verse→Drop→Outro"""
     flow = "→".join(s["label"] for s in track["sections"] if s["label"] != "Trim")
     text = f"[E{track['peak_energy']}] [{track['vocal_tag']}] [{track['intro_bars']}B Intro]"
+    if track.get("lufs") is not None:
+        text += f" [{track['lufs']:.0f} LUFS]"
     return text + (f" {flow}" if "→" in flow else "")
 
 

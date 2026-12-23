@@ -16,6 +16,7 @@ from .core import (
     find_audio_files, get_library_dir, load_config, save_config,
 )
 from .undo import _save_undo
+from .loudness import measure_loudness
 from .db import TRACKSENSE_CACHE_PREFIX, catalog, save_catalog_cache
 from .dj_export import (
     SERATO_CUE_EXTENSIONS, energy_comment, energy_crates_for, export_serato_crates,
@@ -883,6 +884,7 @@ def tracksense_payload(filepath: Path, ts: dict, preset: str = "automatic",
     by_bar = {c["bar"]: c["slot"] for c in cues}
     for s in track["sections"]:
         s["cue_slot"] = by_bar.get(s["start_bar"]) if s["label"] != "Trim" else None
+    track["lufs"] = ts.get("lufs")
     return {"path": str(filepath), "file": Path(filepath).name, **track, "cues": cues,
             "comment_preview": energy_comment(track),
             "serato_crates": [c.replace("%%", " › ") for c in energy_crates_for(track)]}
@@ -952,7 +954,8 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
             if stop.is_set():
                 raise RuntimeError("cancelled")
             stages[j] = f"{stage}... {share:.0%}"
-        return analyze_tracksense(files[j], tick=tick)
+        ts = analyze_tracksense(files[j], tick=tick)
+        return {**ts, "lufs": (measure_loudness(files[j]) or {}).get("lufs")}
 
     pool = concurrent.futures.ThreadPoolExecutor(workers)
     pending: dict[int, "concurrent.futures.Future"] = {}

@@ -18,7 +18,11 @@ from .core import (
 )
 from .names import parse_filename, smart_title
 from .undo import _fmt_size, _new_trash_session, _save_undo, move_to_trash, tag_snapshot
-from .db import VIDEO_EXTENSIONS, _music_files
+from .db import VIDEO_EXTENSIONS, _music_files, save_catalog_cache
+from .audio_quality import _check_numpy
+from .loudness import (
+    OTHER_SOUND, quality_rank, quality_text, sound_groups, sound_similarity,
+)
 from .taggers import (
     LookupAhead, GOOGLE_PARALLEL, gemini_fix_names, lookup_tags, prefetch_google, report_source_stats,
     reset_source_stats, stop_google_prefetch,
@@ -649,8 +653,13 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
     2. Fuzzy second pass — clusters remaining files with SequenceMatcher
        similarity ≥ 0.92 on their canonical (artist + title) string.
 
-    Tiebreaker: FLAC > AIFF/WAV > M4A > MP3 > OGG, then largest file.
-    Genre-subfolder files are preferred over root-level files.
+    3. By sound (Chromaprint's fpcalc, when present) — the same recording under
+       other names is found too, and files that only share a name but hold
+       another recording are left alone.
+
+    The file that really sounds best is kept: a true 320 kbps MP3 beats a FLAC
+    made from a 128 kbps one. Then FLAC > AIFF/WAV > M4A > MP3 > OGG, files in
+    genre folders over loose ones, and the largest.
     """
     import difflib
 
@@ -683,7 +692,10 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
         size = filepath.stat().st_size
         # Files directly in library_dir get a slight penalty vs. organised ones
         depth_penalty = 0 if filepath.parent != library_dir else 1
-        return (fmt, depth_penalty, -size)
+        true = quality_rank(filepath)[:2] if can_hear else ()
+        return (*true, fmt, depth_penalty, -size)
+
+    can_hear = check_ffmpeg() and _check_numpy() is not None
 
     # ── Pass 1: canonical key grouping ──────────────────────────────────────
     groups: dict[tuple[str, str], list[Path]] = {}
@@ -725,16 +737,46 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
                 used.add(i)
                 fuzzy_groups.append(cluster)
 
-    if not dupes and not fuzzy_groups:
+    # ── Pass 3: by sound ─────────────────────────────────────────────────────
+    sound_only: list[list[Path]] = []
+    if fpcalc_ready():
+        progress = _start_progress(len(files), "Comparing sound")
+        try:
+            same, prints = sound_groups(
+                files, lambda i, f: progress.update(i, f"Listening to {f.name[:40]}"))
+        finally:
+            _end_progress(progress)
+            save_catalog_cache()
+
+        def really_same(group: list[Path]) -> list[Path]:
+            """The best file, and those that aren't clearly another recording."""
+            group = sorted(group, key=quality_score)
+            first = prints.get(group[0])
+            return [group[0]] + [
+                f for f in group[1:] if not first or f not in prints
+                or sound_similarity(first["raw"], prints[f]["raw"], 400) >= OTHER_SOUND
+                or abs(first["duration"] - prints[f]["duration"]) > 15]  # another edit of it
+
+        dupes = {k: g for k, v in dupes.items() if len(g := really_same(v)) > 1}
+        fuzzy_groups = [g for v in fuzzy_groups if len(g := really_same(v)) > 1]
+        taken = {f for g in [*dupes.values(), *fuzzy_groups] for f in g}
+        for g in same:
+            rest = [f for f in g if f not in taken]
+            if len(rest) > 1:
+                sound_only.append(rest)
+
+    if not dupes and not fuzzy_groups and not sound_only:
         print(f"No duplicates found in {library_dir} ({len(files)} tracks scanned)")
         return
 
     total_exact = sum(len(v) - 1 for v in dupes.values())
     total_fuzzy = sum(len(g) - 1 for g in fuzzy_groups)
-    total_dupes = total_exact + total_fuzzy
-    print(f"Found {len(dupes) + len(fuzzy_groups)} duplicate group(s) — "
+    total_sound = sum(len(g) - 1 for g in sound_only)
+    total_dupes = total_exact + total_fuzzy + total_sound
+    print(f"Found {len(dupes) + len(fuzzy_groups) + len(sound_only)} duplicate group(s) — "
           f"{total_dupes} file(s) to remove"
           + (f"  {C_DIM}({total_fuzzy} fuzzy){C_RESET}" if total_fuzzy else "")
+          + (f"  {C_DIM}({total_sound} found by sound){C_RESET}" if total_sound else "")
           + "\n")
     if dry_run:
         print("DRY RUN — no files will be deleted\n")
@@ -750,12 +792,14 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
         label = f"  {C_DIM}{match_type}{C_RESET}" if match_type else ""
         print(f"{label}")
         print(f"    {C_GREEN}keep{C_RESET}   {keeper_rel}  "
-              f"{C_DIM}({keeper.suffix[1:].upper()}, {keeper.stat().st_size // 1024}KB){C_RESET}")
+              f"{C_DIM}({keeper.suffix[1:].upper()}, {keeper.stat().st_size // 1024}KB"
+              f"{', ' + quality_text(keeper) if can_hear else ''}){C_RESET}")
         for f in to_delete:
             rel = f.relative_to(library_dir)
             size_kb = f.stat().st_size // 1024
             print(f"    {C_RED}delete{C_RESET} {rel}  "
-                  f"{C_DIM}({f.suffix[1:].upper()}, {size_kb}KB){C_RESET}")
+                  f"{C_DIM}({f.suffix[1:].upper()}, {size_kb}KB"
+                  f"{', ' + quality_text(f) if can_hear else ''}){C_RESET}")
 
     all_groups: list[tuple[list[Path], str]] = []
     for (artist, title), group in sorted(dupes.items()):
@@ -767,6 +811,9 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
         a, t = canonical_key(group[0])
         label = f"{a.title() if a else 'Unknown'} — {t.title()}  (fuzzy match)"
         all_groups.append((group, label))
+    for group in sound_only:
+        group.sort(key=quality_score)
+        all_groups.append((group, f"{group[0].stem}  (same sound)"))
 
     # Show the full plan first, then ask — deletion is permanent.
     for group, label in all_groups:
@@ -776,7 +823,9 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False) -> None:
     _report("dedup_plan", dry_run=dry_run, bytes=freed, groups=[
         {"label": label,
          "keep": str(g[0].relative_to(library_dir)),
+         "keep_quality": quality_text(g[0]) if can_hear else "",
          "remove": [{"path": str(f.relative_to(library_dir)),
+                     "quality": quality_text(f) if can_hear else "",
                      "size": f.stat().st_size} for f in g[1:]]}
         for g, label in all_groups])
 
@@ -1221,5 +1270,6 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
 def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
-    global read_serato_cues
+    global fpcalc_ready, read_serato_cues
     from .dj_export import read_serato_cues
+    from .sources import fpcalc_ready
