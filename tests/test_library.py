@@ -573,6 +573,10 @@ def test_waiting_changes_go_out_when_serato_closes(lib, monkeypatch):
     assert cm.serato_queue_size()
     monkeypatch.setattr(cm, "serato_running", lambda: False)
     e.background_step()
+    for _ in range(200):
+        if e.task is None:
+            break
+        time.sleep(0.02)
     assert not cm.serato_queue_size() and "Zwei" in lib.tracks("Set")[0]
 
 

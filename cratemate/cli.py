@@ -32,13 +32,22 @@ from .dj_export import (
     flush_serato_queue, list_serato_backups, list_serato_crates, restore_serato_backup,
     serato_queue_size,
 )
-from .crates import CRATE_ORDERS, build_template, manage_crate, refresh_smart_crates
+from .safety import gig_backup, run_serato_jobs
+from .crates import (
+    CRATE_ORDERS, build_template, create_smart_rule_crate, manage_crate, refresh_smart_crates,
+)
+from .crate_command import EXAMPLES, reorganize_crates_by_command
+from .crate_manager import (
+    crate_tree, crates_to_folders, find_crates, folders_to_crates, organize_library_crates,
+    repair_missing_crate_tracks,
+)
+from .serato_db import sync_all_databases
 from .tracksense import CUE_PRESETS, auto_cue, custom_cue_presets, learn_magic_cue_preset
 from .playlists import compare_song_list, import_playlist
 from .loudness import tag_loudness
 from .exports import export_dj_software
-from .healing import retry_failed
-from .pipeline import import_watched, run_autopilot
+from .healing import link_countries, retry_failed
+from .pipeline import import_watched, refresh_own_crates, run_autopilot
 
 
 def _splash_animation(hold: bool = False):
@@ -347,6 +356,7 @@ def show_menu():
     print(f"  {C_GREEN}9{C_RESET}  Detect fake bitrates {C_RED}(experimental){C_RESET}")
     print(f" {C_GREEN}10{C_RESET}  Auto-detect song parts, energy tags & Serato crates")
     print(f" {C_GREEN}11{C_RESET}  Library health")
+    print(f" {C_GREEN}12{C_RESET}  Serato Crate Studio")
     print()
     print(f"  {C_YELLOW}o{C_RESET}  Open library   {C_YELLOW}u{C_RESET}  Undo last   "
           f"{C_YELLOW}t{C_RESET}  Empty trash   {C_YELLOW}s{C_RESET}  Settings   {C_RED}q{C_RESET}  Quit")
@@ -498,6 +508,7 @@ def interactive_menu():
         "9": lambda: _menu_detect_fakes(library_dir),
         "10": lambda: _menu_tracksense(library_dir),
         "11": lambda: _library_action(build_parser().parse_args(["--health"])),
+        "12": _menu_studio,
         "u": undo_last_operation,
         "t": lambda: empty_trash(library_dir),
     }
@@ -667,6 +678,40 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Refresh your smart crates in Serato")
     parser.add_argument("--crate-template", metavar="LEVELS",
                         help="Make crates by levels, e.g. genre,decade,energy")
+    g = parser.add_argument_group("Serato Crate Studio (every drive; add --dry-run to preview)")
+    g.add_argument("--crate-list", action="store_true", help="Every crate, with missing songs")
+    g.add_argument("--crate-create", metavar="NAME", help="New crate; \"House/Deep\" puts it in House")
+    g.add_argument("--crate-rename", nargs=2, metavar=("OLD", "NEW"), help="Rename or move a crate")
+    g.add_argument("--crate-delete", metavar="NAME", help="Delete a crate (the music stays)")
+    g.add_argument("--cascade", action="store_true",
+                   help="With --crate-delete: the crates inside it too")
+    g.add_argument("--crate-repair", nargs="?", const="*", metavar="CRATE",
+                   help="Find missing songs on every drive and copy them to where Serato looks")
+    g.add_argument("--search-dir", action="append", metavar="DIR",
+                   help="With --crate-repair: look here (repeat for more folders)")
+    g.add_argument("--relink-only", action="store_true",
+                   help="With --crate-repair: point Serato at the songs, copy nothing")
+    g.add_argument("--folders-to-crates", metavar="FOLDER", help="A crate for every folder")
+    g.add_argument("--parent-crate", metavar="NAME", help="With --folders-to-crates: put them in here")
+    g.add_argument("--copy-to-library", action="store_true",
+                   help="With --folders-to-crates: copy the music to the library first")
+    g.add_argument("--crates-to-folders", metavar="CRATE", help="Copy a crate's music to folders")
+    g.add_argument("--out", metavar="FOLDER", help="With --crates-to-folders: where to")
+    g.add_argument("--numbered", action="store_true",
+                   help="With --crates-to-folders: 01 - Artist - Title")
+    g.add_argument("--crate-command", metavar="TEXT",
+                   help=f"Reorganize crates in your own words, e.g. \"{EXAMPLES[0]}\"")
+    g.add_argument("--crate-sync", action="store_true",
+                   help="Put every crate track in Serato's library and clear wrong missing marks")
+    g.add_argument("--organize-crates", action="store_true",
+                   help="Crates by country and genre, decade, energy, BPM and mood")
+    g.add_argument("--smart-crate", nargs=2, metavar=("NAME", "RULES"),
+                   help="A crate that fills itself, e.g. \"Island\" \"90s & 2000s Ugandan Reggae, "
+                        "95-112 BPM, energy 6-9\"")
+    g.add_argument("--gig-backup", nargs="?", const="*", metavar="FOLDER",
+                   help="Gig Snapshot: every crate, Serato library and CrateMate database in one ZIP")
+    parser.add_argument("--link-countries", action="store_true",
+                        help="Genres of artists whose country is known say it: Reggae → Ugandan Reggae")
     parser.add_argument("--compare", metavar="FILE",
                         help="Which songs of a text or CSV list are in the library")
     parser.add_argument("--playlist", metavar="LINK",
@@ -686,9 +731,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+_STUDIO_ACTIONS = ("crate_list", "crate_create", "crate_rename", "crate_delete", "crate_repair",
+                   "folders_to_crates", "crates_to_folders", "crate_command", "crate_sync",
+                   "organize_crates", "smart_crate", "gig_backup")
 _LIBRARY_ACTIONS = ("scan", "health", "serato_sync", "serato_backups", "restore_serato",
                     "sort_crate", "smart_crates", "crate_template", "compare", "playlist",
-                    "import_new", "moods", "similar")
+                    "import_new", "moods", "similar", "link_countries", *_STUDIO_ACTIONS)
 
 
 def _find_crate(name: str) -> str:
@@ -697,6 +745,111 @@ def _find_crate(name: str) -> str:
         if c["name"].lower() == want or c["file"] == name:
             return c["file"]
     raise ValueError(f"No Serato crate called {name}")
+
+
+def _print_crates() -> None:
+    tree = crate_tree()
+    for d in tree["drives"]:
+        db = d["db"]
+        print(f"  {C_BOLD}{d['drive']}{C_RESET}  "
+              f"{d['tracks']} track(s), {d['missing']} missing, "
+              f"{'in step' if db['exists'] and not db['unlisted'] and not db['stale'] else 'library file needs an update'}")
+        for c in (c for c in tree["crates"] if c["serato"] == d["serato"]):
+            depth = c["name"].count(" › ")
+            gone = f"  {C_RED}{c['missing']} missing{C_RESET}" if c["missing"] else ""
+            print(f"    {'  ' * depth}{c['name'].split(' › ')[-1]}  {C_DIM}{c['tracks']}{C_RESET}{gone}")
+    if not tree["drives"]:
+        print("  No Serato library found on any drive")
+
+
+def _studio_action(args) -> None:
+    dry = args.dry_run
+    if args.crate_list:
+        _print_crates()
+    elif args.crate_create:
+        manage_crate("create", name=args.crate_create, dry_run=dry)
+    elif args.crate_rename:
+        for f in find_crates(args.crate_rename[0]):
+            manage_crate("rename", str(f), name=args.crate_rename[1], dry_run=dry)
+    elif args.crate_delete:
+        for f in find_crates(args.crate_delete):
+            manage_crate("delete", str(f), dry_run=dry, cascade=args.cascade)
+    elif args.crate_repair:
+        names = None if args.crate_repair == "*" else [args.crate_repair]
+        repair_missing_crate_tracks(names, args.search_dir, args.relink_only, dry)
+    elif args.folders_to_crates:
+        folders_to_crates(args.folders_to_crates, args.parent_crate or "", args.copy_to_library, dry_run=dry)
+    elif args.crates_to_folders:
+        if not args.out:
+            raise ValueError("Say where to with --out FOLDER.")
+        crates_to_folders(args.crates_to_folders, args.out, numbered=args.numbered, dry_run=dry)
+    elif args.crate_sync:
+        sync_all_databases(dry)
+    else:  # these read the library list
+        scan_library(quiet=True)
+        if args.crate_command:
+            reorganize_crates_by_command(args.crate_command, dry_run=dry)
+        elif args.organize_crates:
+            organize_library_crates(dry_run=dry)
+        elif args.smart_crate:
+            create_smart_rule_crate(*args.smart_crate, dry_run=dry)
+
+
+def _menu_studio() -> None:
+    """Serato Crate Studio: the same commands as the options, asked one by one."""
+    def ask(text):
+        return _clean_path_input(_prompt(f"  {C_YELLOW}{text}: {C_RESET}"))
+
+    def run(*argv):
+        _studio_action(build_parser().parse_args([*argv, *(["--dry-run"] if ask_dry_run() else [])]))
+    while True:
+        print(f"\n  {C_BOLD}Serato Crate Studio{C_RESET}")
+        for i, text in enumerate(("Show crates and missing songs", "New crate", "Rename or move a crate",
+                                  "Delete a crate", "Find missing songs", "Folder to crates", "Crate to folder",
+                                  "Reorganize in your own words", "Update Serato's library file",
+                                  "Organize the library: country, decade, energy, BPM, mood",
+                                  "Smart crate by rules", "Gig Snapshot"), 1):
+            print(f" {C_GREEN}{i:>2}{C_RESET}  {text}")
+        print(f"  {C_DIM}b{C_RESET}  Back")
+        choice = _prompt(f"  {C_CYAN}crates>{C_RESET} ").strip().lower()
+        try:
+            if choice in ("b", "back", "q", ""):
+                return
+            if choice == "1":
+                _print_crates()
+            elif choice == "2":
+                run("--crate-create", ask("Name (House/Deep: inside House)"))
+            elif choice == "3":
+                run("--crate-rename", ask("Crate"), ask("New name"))
+            elif choice == "4":
+                name = ask("Crate")
+                run("--crate-delete", name, *(["--cascade"] if _ask_yes_no("The crates inside it too?") else []))
+            elif choice == "5":
+                name, folder = ask("Crate (enter for all)"), ask("Folder to look in (enter for every drive)")
+                run("--crate-repair", *([name] if name else []), *(["--search-dir", folder] if folder else []),
+                    *(["--relink-only"] if _ask_yes_no("Only relink, copy nothing?") else []))
+            elif choice == "6":
+                folder, parent = ask("Folder"), ask("Put them in crate (enter for none)")
+                run("--folders-to-crates", folder, *(["--parent-crate", parent] if parent else []))
+            elif choice == "7":
+                run("--crates-to-folders", ask("Crate"), "--out", ask("Folder"),
+                    *(["--numbered"] if _ask_yes_no("Number the files?") else []))
+            elif choice == "8":
+                print(f"  {C_DIM}For example: {'; '.join(EXAMPLES[:3])}{C_RESET}")
+                run("--crate-command", ask("What to do"))
+            elif choice == "9":
+                run("--crate-sync")
+            elif choice == "10":
+                run("--organize-crates")
+            elif choice == "11":
+                run("--smart-crate", ask("Name"), ask("Rules, e.g. 90s Ugandan Reggae, 95-112 BPM, energy 6-9"))
+            elif choice == "12":
+                gig_backup(ask("Folder (enter for CrateMate's own)"))
+        except ValueError as e:
+            _abort_active_progress()
+            print(f"  {C_RED}{e}{C_RESET}")
+        except SystemExit:  # an empty answer
+            pass
 
 
 def _library_action(args) -> None:
@@ -712,9 +865,16 @@ def _library_action(args) -> None:
         if not serato_queue_size():
             print("  Nothing is waiting for Serato")
         flush_serato_queue()
+        run_serato_jobs()
         return
     if args.import_new:
-        import_watched(args.dry_run)
+        import_watched(args.dry_run, wait=True)
+        return
+    if args.gig_backup:
+        gig_backup("" if args.gig_backup == "*" else os.path.expanduser(_clean_path_input(args.gig_backup)))
+        return
+    if any(getattr(args, n) for n in _STUDIO_ACTIONS):
+        _studio_action(args)
         return
     scan_library(quiet=not args.scan)
     if args.health:
@@ -740,6 +900,8 @@ def _library_action(args) -> None:
                           + (f"  (maybe {x['match']})" if x["match"] else ""))
         else:
             import_playlist(args.playlist, args.dry_run, use_gemini=True)
+    elif args.link_countries:
+        link_countries(dry_run=args.dry_run)
     elif args.moods:
         detect_moods()
     elif args.similar:
@@ -793,6 +955,13 @@ def main(argv: list[str] | None = None):
                             ("--keep-flac", args.keep_flac, "--convert-flac"),
                             ("--convert-cued", args.convert_cued, "--convert-flac"),
                             ("--by", args.by, "--sort-crate"),
+                            ("--cascade", args.cascade, "--crate-delete"),
+                            ("--search-dir", args.search_dir, "--crate-repair"),
+                            ("--relink-only", args.relink_only, "--crate-repair"),
+                            ("--parent-crate", args.parent_crate, "--folders-to-crates"),
+                            ("--copy-to-library", args.copy_to_library, "--folders-to-crates"),
+                            ("--out", args.out, "--crates-to-folders"),
+                            ("--numbered", args.numbered, "--crates-to-folders"),
                             ("--cue-preset", args.cue_preset, "--tracksense"),
                             ("--overwrite-cues", args.overwrite_cues, "--tracksense"),
                             ("--serato-crates", args.serato_crates, "--tracksense"),
@@ -922,6 +1091,18 @@ def main(argv: list[str] | None = None):
     process_folder(folder, library_dir, args.dry_run, args.gemini, convert_flac=args.mp3)
 
 
+def _crates_follow() -> None:
+    """After a command that changed tags: CrateMate's own crates follow."""
+    changing = {"--fix-tags", "--ai-genres", "--undo", "--remove-dupes", "--batch-rename", "--moods",
+                "--link-countries", "--retry-tags", "--tracksense", "--auto-cues", "--import-only"}
+    if changing & set(sys.argv) and "--dry-run" not in sys.argv:
+        try:
+            scan_library(quiet=True)
+            refresh_own_crates()
+        except (ValueError, OSError) as e:
+            print(f"  {C_YELLOW}Crates weren't brought up to date: {e}{C_RESET}")
+
+
 def run() -> None:
     """Console entry point: friendly handling of Ctrl+C and crashes.
 
@@ -931,6 +1112,7 @@ def run() -> None:
     """
     try:
         main()
+        _crates_follow()
     except KeyboardInterrupt:
         _abort_active_progress()
         print("\n  Interrupted.")

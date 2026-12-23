@@ -311,6 +311,8 @@ def _undo_serato_db(a: dict) -> str | None:
     try:
         old = serato_unpatch(a, now)
     except ValueError as e:
+        if a["before"] is None:  # began with this action and grew: listed songs harm nobody
+            return None
         if now is None or "keep" not in a or not a["changed"]:
             return None if now is not None and "keep" in a else f"{e}, so it was left as it is"
         back = {}

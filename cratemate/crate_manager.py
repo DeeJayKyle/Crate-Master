@@ -2,6 +2,7 @@
 turning folders into crates and back."""
 
 import concurrent.futures
+import hashlib
 import os
 import re
 import shutil
@@ -107,12 +108,14 @@ def organize_library_crates(filters: dict | None = None, dry_run: bool = False) 
         flow[_path_key(t["path"])] = {k: t[k] for k in ("energy", "bpm", "camelot")}
     if not members:
         raise ValueError("Every crate tree is switched off. Switch one on first.")
-    undo: list[dict] = []
+    config = load_config()
+    undo: list[dict] = [{"type": "own_crates", "crates": config.get("auto_crates") or [],
+                         "whole": bool(config.get("crates_whole"))}]
     try:
         plan = export_serato_crates(members, get_library_dir(), dry_run, undo, flow)
     finally:
         if not dry_run:
-            _save_undo("Organize crates", undo)
+            _save_undo("Organize crates", undo if len(undo) > 1 else [])
             config = load_config()
             config["crates_whole"] = not filters  # new songs of the library go in too
             save_config(config)
@@ -129,6 +132,21 @@ def organize_library_crates(filters: dict | None = None, dry_run: bool = False) 
     print(f"  {len(tracks)} track(s) in {len(rows)} crate(s)"
           + (f", {unknown} without a country" if unknown else ""))
     return result
+
+
+def undo_own_crates(a: dict) -> str | None:
+    """After an undo of organizing: crates that following a change made since go too, unless
+    you changed them."""
+    config = load_config()
+    marks, before = config.get("crate_marks") or {}, {_path_key(x) for x in a["crates"]}
+    for x in config.get("auto_crates") or []:
+        f = Path(x)
+        if _path_key(x) not in before and f.is_file() and \
+                hashlib.sha1(f.read_bytes()).hexdigest() == marks.get(x):
+            f.unlink()
+    config["auto_crates"], config["crates_whole"] = a["crates"], a["whole"]
+    save_config(config)
+    return None
 
 
 def refresh_axis_crates() -> int:

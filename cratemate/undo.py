@@ -276,6 +276,8 @@ def _describe_action(a: dict) -> str:
         return f"restore playlist {Path(a['path']).name}"
     if t == "serato_db":
         return "restore Serato's library"
+    if t == "own_crates":
+        return "take out crates that were added since"
     if t == "crate":
         return f"restore crate {Path(a['path']).stem.replace('%%', ' › ')}"
     return str(t)
@@ -305,6 +307,8 @@ def _undo_one(a: dict) -> str | None:
         return _undo_crate(a)
     if t == "serato_db":
         return _undo_serato_db(a)
+    if t == "own_crates":
+        return undo_own_crates(a)
 
     src = Path(a["src"])
     dest = Path(a["dest"])
@@ -418,6 +422,7 @@ def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
     global _after_changes, _undo_auto_cues, _undo_crate, _undo_serato_db, serato_running, \
-        undo_serato_patches
+        undo_own_crates, undo_serato_patches
     from .dj_export import _after_changes, _undo_auto_cues, _undo_crate, serato_running
+    from .crate_manager import undo_own_crates
     from .serato_db import _undo_serato_db, undo_serato_patches

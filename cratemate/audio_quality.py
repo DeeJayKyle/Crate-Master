@@ -660,5 +660,5 @@ def next_tracks(path: str, limit: int = 12) -> list[dict]:
             score += (near[t["path"]] - 50) / 5
             why.append("sounds alike")
         out.append({**{k: t[k] for k in ("path", "artist", "title", "genre", "country", "bpm", "camelot", "energy", "mood",
-                                         "intro", "length", "rating")}, "score": round(min(100, score)), "why": why})
+                                         "intro", "duration", "rating")}, "score": round(min(100, score)), "why": why})
     return sorted(out, key=lambda t: (-t["score"], t["artist"].lower()))[:limit]

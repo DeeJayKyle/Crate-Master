@@ -52,6 +52,14 @@ def tracks(crate):
 
 @pytest.fixture
 def two(tmp_path, monkeypatch):
+    cfg = tmp_path / "config"
+    cfg.mkdir(exist_ok=True)
+    for name in dir(cm):
+        value = getattr(cm, name)
+        if name.isupper() and isinstance(value, Path) and value != cm.CONFIG_DIR and \
+                cm.CONFIG_DIR in value.parents:
+            monkeypatch.setattr(cm, name, cfg / value.name)
+    monkeypatch.setattr(cm, "CONFIG_DIR", cfg)
     t = Drives(tmp_path)
     for d in (t.lib, t.sc / "Subcrates", t.sd / "Subcrates"):
         d.mkdir(parents=True)

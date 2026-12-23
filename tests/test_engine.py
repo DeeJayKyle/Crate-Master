@@ -102,12 +102,17 @@ def test_tag_source_settings(engine):
         engine.call("set_tag_sources", google_mode="always")
 
 
-def test_genre_list(engine):
-    g = engine.call("get_state")["genres"]
-    assert g["default"] and "Afrobeats" in g["list"] and "Tech House" in g["list"]
-    st = engine.call("set_genres", genres=["Amapiano", "Gqom"])
-    assert st == {"list": ["Amapiano", "Gqom"], "default": False}
-    assert engine.call("set_genres", reset=True)["default"] is True
+def test_genre_world_and_crate_trees(engine):
+    w = engine.call("genre_world")
+    assert w["default"] and "Gengetone" in w["tree"]["Kenya"] and len(w["countries"]) > 220
+    w = engine.call("genre_world", set={"tree": {**w["tree"], "Zambia": ["Zed Beats"]}, "grouping": "both"})
+    assert w["tree"]["Zambia"] == ["Zed Beats"] and w["grouping"] == "both" and not w["default"]
+    assert engine.call("genre_world", set={"reset": True})["default"] is True
+    a = engine.call("set_crate_axes", mood=False, live=False)
+    assert a["on"]["mood"] is False and a["on"]["decades"] and a["live"] is False
+    assert engine.call("set_bpm_range", low=90, high=180) == engine.call("get_state")["bpm_range"] == [90, 180]
+    assert engine.call("read_rules", text="90s Ugandan Reggae")[0]["field"] == "decade"
+    assert set(engine.call("crates_discover_roots")) == {"drives", "scan_roots"}
 
 
 def test_api_key_is_saved_masked(engine, tmp_path):

@@ -140,6 +140,29 @@ def _task_autopilot(o):
     cm.run_autopilot(targets, bool(o.get("dry_run")), o.get("rekordbox"), o.get("traktor"))
 
 
+def _crate(o, **fixed):
+    cm.manage_crate(**{k: o[k] for k in ("action", "crate", "name", "into", "order", "paths", "dry_run",
+                                         "cascade") if k in o}, **fixed)
+
+
+def _smart_rule(o):
+    c = o.get("crate") or {}
+    tracks = cm.create_smart_rule_crate(
+        str(c.get("name") or ""), c.get("rules") or [], c.get("match") or "all", c.get("order") or "flow",
+        int(c.get("limit") or 0), bool(o.get("dry_run")))
+    old = str(o.get("replaces") or "")
+    if old and old.lower() != str(c.get("name")).strip().lower() and not o.get("dry_run"):
+        cm.save_smart_crate({"name": old}, delete=True)
+    return tracks
+
+
+def _catch_up():
+    """Serato has closed: everything that waited for it, in the order it was asked for."""
+    cm.flush_serato_queue(quiet=True)
+    cm.run_serato_jobs()
+    cm.catch_up_crates()
+
+
 TASKS = {
     "autopilot": (_task_autopilot, "Autopilot"),
     "retry_failed": (lambda o: cm.retry_failed(bool(o.get("dry_run"))), "Retry missing tags"),
@@ -176,8 +199,31 @@ TASKS = {
         str(o.get("operation") or "Edit tags")), "Edit tags"),
     "serato_backup": (lambda o: cm.backup_serato_now(_library(o)), "Back up Serato"),
     "serato_restore": (lambda o: cm.restore_serato_backup(o.get("file")), "Restore Serato backup"),
-    "crate": (lambda o: cm.manage_crate(**{k: o[k] for k in (
-        "action", "crate", "name", "into", "order", "paths", "dry_run") if k in o}), "Serato crate"),
+    "crate_create": (lambda o: _crate(o, action="create"), "New crate"),
+    "crate_rename": (lambda o: _crate(o, action="rename"), "Rename crate"),
+    "crate_delete": (lambda o: _crate(o, action="delete"), "Delete crate"),
+    "crate_update_tracks": (lambda o: _crate(o), "Change crate"),
+    "crate_place": (lambda o: cm.place_crate(o.get("crate") or "", o.get("before") or "",
+                                             bool(o.get("dry_run"))), "Move crate"),
+    "crate_repair_missing": (lambda o: cm.repair_missing_crate_tracks(
+        o.get("crates") or None, o.get("search_dirs") or None, bool(o.get("relink")),
+        bool(o.get("dry_run"))), "Find missing songs"),
+    "folders_to_crates": (lambda o: cm.folders_to_crates(
+        _dir(o.get("folder"), "folder"), str(o.get("parent") or ""), bool(o.get("copy")),
+        dry_run=bool(o.get("dry_run"))), "Folder to crates"),
+    "crates_to_folders": (lambda o: cm.crates_to_folders(
+        o.get("crate") or "", _dir(o.get("out"), "folder to copy to"), o.get("subcrates") is not False,
+        bool(o.get("numbered")), dry_run=bool(o.get("dry_run"))), "Crate to folder"),
+    "crate_reorganize_command": (lambda o: cm.reorganize_crates_by_command(
+        str(o.get("command") or ""), o.get("plan"), bool(o.get("dry_run"))), "Crate command"),
+    "crates_sync": (lambda o: cm.sync_all_databases(bool(o.get("dry_run"))), "Update Serato's library"),
+    "organize_crates": (lambda o: cm.organize_library_crates(o.get("filters"), bool(o.get("dry_run"))),
+                        "Organize crates"),
+    "smart_rule_crate": (lambda o: _smart_rule(o), "Smart crate"),
+    "gig_backup": (lambda o: cm.gig_backup(_dir(o["folder"], "folder") if o.get("folder") else ""),
+                   "Gig Snapshot"),
+    "link_countries": (lambda o: cm.link_countries(o.get("paths"), str(o.get("country") or ""),
+                                                   bool(o.get("dry_run"))), "Genres by country"),
     "smart_crates": (lambda o: cm.refresh_smart_crates(o.get("names"), bool(o.get("dry_run"))),
                      "Refresh smart crates"),
     "crate_template": (lambda o: cm.build_template(
@@ -193,7 +239,7 @@ TASKS = {
     "spotify_login": (lambda o: cm.spotify_sign_in(str(o.get("client_id") or "")),
                       "Spotify sign-in"),
     "watch_import": (lambda o: cm.import_watched(bool(o.get("dry_run"))), "Import new songs"),
-    "crates_catch_up": (lambda o: cm.catch_up_crates(), "Refresh crates"),
+    "crates_catch_up": (lambda o: _catch_up(), "Refresh crates"),
     "moods": (lambda o: cm.detect_moods(o.get("paths"), bool(o.get("again")),
                                         int(o.get("limit") or 0)), "Mood"),
     "sound": (lambda o: cm.analyze_sound(), "Listen to library"),
@@ -204,7 +250,12 @@ TASKS = {
 }
 
 # Reversing half an undo / half a trash wipe helps nobody: these run to the end.
-UNCANCELLABLE = {"undo", "empty_trash", "crate", "serato_restore"}
+UNCANCELLABLE = {"undo", "empty_trash", "serato_restore", "crate_create", "crate_rename", "crate_delete",
+                 "crate_update_tracks", "crate_place"}
+
+# After these the library says something else, and the crates CrateMate made follow at once.
+CHANGES_LIBRARY = {"scan", "edit_tags", "fix_tags", "retry_failed", "ai_genres", "batch_rename", "moods",
+                   "autopilot", "import", "dedup", "convert_flac", "tracksense_apply", "undo", "link_countries"}
 
 
 class Engine:
@@ -291,7 +342,7 @@ class Engine:
             "config_dir": str(cm.CONFIG_DIR),
             "keys": keys,
             "tag_sources": cm.get_tag_source_settings(),
-            "genres": cm.get_genre_settings(),
+            "bpm_range": cm.get_bpm_range(),
             "ffmpeg": cm.check_ffmpeg(),
             "ffmpeg_hint": cm.ffmpeg_install_hint(),
             "numpy": cm._check_numpy() is not None,
@@ -342,15 +393,6 @@ class Engine:
                 isinstance(disabled, list) and all(isinstance(x, str) for x in disabled)):
             raise ValueError("disabled must be a list of source names")
         return cm.set_tag_source_settings(disabled=disabled, google_mode=p.get("google_mode"))
-
-    def m_set_genres(self, p):
-        """Save the genre list: {"genres": [names...]}; an empty list or
-        {"reset": true} goes back to the default."""
-        genres = None if p.get("reset") else p.get("genres")
-        if genres is not None and not (
-                isinstance(genres, list) and all(isinstance(x, str) for x in genres)):
-            raise ValueError("genres must be a list of genre names")
-        return cm.set_genre_list(genres)
 
     def m_serato_crates(self, p):
         """Serato's crates, for choosing which tracks to work on."""
@@ -414,7 +456,17 @@ class Engine:
         """Rating, labels or mood: {"paths", "rating", "add_labels", "remove_labels", "mood"}."""
         cm.set_track_info([str(x) for x in p.get("paths") or []], p.get("rating"),
                           p.get("add_labels") or (), p.get("remove_labels") or (), p.get("mood"))
+        self._crates_later()
         return {"ok": True}
+
+    @staticmethod
+    def _crates_later() -> None:
+        """The next background step brings the crates up to date."""
+        config = cm.load_config()
+        if (config.get("auto_crates") or config.get("smart_crates")) and config.get("crates_live", True) \
+                and not config.get("crates_waiting"):
+            config["crates_waiting"] = True
+            cm.save_config(config)
 
     def m_set_music_folders(self, p):
         return [str(f) for f in cm.set_music_folders(p.get("folders") or [])]
@@ -428,8 +480,56 @@ class Engine:
     def m_serato_backups(self, p):
         return {"backups": cm.list_serato_backups(), "running": cm.serato_running()}
 
-    def m_crate_tracks(self, p):
+    def m_crates_discover_roots(self, p):
+        """Drives with a Serato library, and folders searched for missing songs. With
+        {"add": [...], "remove": [...]} the list of folders changes first."""
+        if p.get("add") or p.get("remove"):
+            cm.set_scan_roots(p.get("add") or (), p.get("remove") or ())
+        return {"drives": [str(d) for d in cm.discover_serato_roots()], "scan_roots": cm.scan_root_list()}
+
+    def m_crates_list_tree(self, p):
+        """Every crate of every drive with its health."""
+        return {**cm.crate_tree(), "axes": self._axes(), "examples": cm.EXAMPLES,
+                "waiting": [j["text"] for j in cm.serato_jobs()]}
+
+    @staticmethod
+    def _axes():
+        config = cm.load_config()
+        return {"names": cm.CRATE_AXES, "on": cm.get_crate_axes(), "live": config.get("crates_live", True),
+                "whole": bool(config.get("crates_whole")), "own": len(config.get("auto_crates") or [])}
+
+    def m_set_crate_axes(self, p):
+        """Which crate trees CrateMate makes, and whether they follow changes: {"mood": false, "live": true}."""
+        if p.get("live") is not None:
+            config = cm.load_config()
+            config["crates_live"] = bool(p["live"])
+            cm.save_config(config)
+        cm.set_crate_axes(**{k: v for k, v in p.items() if k in cm.CRATE_AXES})
+        self._crates_later()
+        return self._axes()
+
+    def m_crate_get_tracks(self, p):
         return cm.crate_tracks(p.get("file") or "")
+
+    def m_read_rules(self, p):
+        """{"text"} → smart crate rules."""
+        return cm.read_smart_rules(str(p.get("text") or ""))
+
+    def m_genre_world(self, p):
+        """Countries, their genres and how crates are grouped. Changes come as
+        {"set": {"tree", "aliases", "exceptions", "link_country", "any_country", "grouping", "reset"}}."""
+        if p.get("set"):
+            cm.set_genre_world(**p["set"])
+            self._crates_later()
+        return {**cm.get_genre_world(), "countries": [{"name": c, "word": cm.country_word(c), "region": cm.region_of(c)}
+                                                      for c in cm.COUNTRIES],
+                "bases": cm.BASE_GENRES, "unknown": cm.countries_to_choose()}
+
+    def m_set_bpm_range(self, p):
+        return cm.set_bpm_range(p.get("low"), p.get("high"))
+
+    def m_next_tracks(self, p):
+        return cm.next_tracks(str(p.get("path") or ""), int(p.get("limit") or 12))
 
     def m_smart_crates(self, p):
         return {"crates": [{**c, "tracks": self._smart_count(c)} for c in cm.get_smart_crates()],
@@ -495,11 +595,9 @@ class Engine:
     def background_step(self) -> None:
         if self.task:
             return
-        if cm.serato_queue_size() and not cm.serato_running():
-            cm.flush_serato_queue(quiet=True)
-            self.ch.send({"event": "changed"})
         config = cm.load_config()
-        if (config.get("crates_waiting") or config.get("autopilot_crates")) and not cm.serato_running():
+        if (config.get("crates_waiting") or config.get("autopilot_crates") or cm.serato_queue_size()) \
+                and not cm.serato_running():
             self._start("crates_catch_up", {})
             return
         n = len(cm.watch_new_files())
@@ -574,12 +672,23 @@ class Engine:
         return {"tid": t["tid"], "name": t["name"], "title": t["title"],
                 "options": t["options"], "cancellable": t["name"] not in UNCANCELLABLE}
 
+    @staticmethod
+    def _crates_follow(name: str) -> None:
+        try:
+            if name != "scan":
+                cm.scan_library(quiet=True)
+            cm.refresh_own_crates()
+        except (ValueError, OSError) as e:  # the task itself worked
+            print(f"Crates weren't brought up to date: {e}")
+
     def _run(self, name: str, opts: dict) -> None:
         info = self._task_info()
         self.ch.send({"event": "task_started", **info})
         status, error = "done", None
         try:
             TASKS[name][0](opts)
+            if name in CHANGES_LIBRARY and not opts.get("dry_run"):
+                self._crates_follow(name)
         except KeyboardInterrupt:  # includes cm.OperationCancelled
             status = "cancelled"
             print("Cancelled — anything already done can be reverted from History.")
