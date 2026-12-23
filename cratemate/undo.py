@@ -14,7 +14,7 @@ from .core import (
     load_config, save_config,
 )
 from .media import open_media
-from .safety import _write_atomic
+from .safety import changing, _write_atomic
 
 
 def _new_trash_session(base: Path) -> Path:
@@ -53,7 +53,8 @@ def move_to_trash(f: Path, base: Path, session: Path) -> Path:
         i += 1
         dest = dest.with_name(f"{dest.stem} ({i}){dest.suffix}")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(f), str(dest))
+    with changing(f):
+        shutil.move(str(f), str(dest))
     return dest
 
 
@@ -370,6 +371,8 @@ def _describe_action(a: dict) -> str:
         return f"{Path(a['dest']).name} → {Path(a['src']).name}"
     if t == "copy":
         return f"remove {Path(a['dest']).name}"
+    if t == "replace":
+        return f"bring back the damaged {Path(a['path']).name}"
     if t == "tags":
         return f"restore tags on {Path(a['path']).name}"
     if t == "auto_cues":
@@ -406,6 +409,11 @@ def _undo_one(a: dict) -> str | None:
         mf.save()
         return None
 
+    if t == "replace":  # a repaired file: the damaged one comes back
+        if not Path(a["kept"]).is_file():
+            return f"Not in the trash any more: {Path(a['kept']).name}"
+        shutil.copy2(a["kept"], a["path"])
+        return None
     if t == "auto_cues":
         return _undo_auto_cues(a)
     if t == "sections":
@@ -519,6 +527,9 @@ def undo_last_operation(keep_stages: int = 0, yes: bool = False) -> None:
                                            "checkpoints": points[:keep_stages], "serato": []}])
     exact = not keep and not errors and undo_serato_patches(entry.get("serato") or [])
     _after_changes(done, undo=True, serato=not exact)
+    if entry.get("operation") == "Fixed by itself":
+        from .caretaker import leave_alone
+        leave_alone(done)
     print(f"\n  {C_GREEN}Undone {undone} action(s){C_RESET}" +
           (f", {C_RED}{errors} error(s){C_RESET}" if errors else ""))
     remaining = len(history) - (not keep)

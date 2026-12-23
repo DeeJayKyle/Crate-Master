@@ -192,6 +192,61 @@ def test_the_models_hear_the_beat():
     assert steady and abs(bpm - BPM) < .5
 
 
+# ── a few stretches of a steady song are enough ──
+
+def odds(n=12000, per=25, first=10, one=2, skip=None):
+    """Beat and bar odds, 50 per second: a beat every ``per`` frames."""
+    beat, down = np.full(n, -8, np.float32), np.full(n, -8, np.float32)
+    for i, at in enumerate(range(first, n, per)):
+        beat[at] = 6
+        if (i + (2 if skip and at > skip else 0)) % 4 == one:
+            down[at] = 6
+    return beat, down
+
+
+def heard_only(odds_, spans):
+    out = np.full(len(odds_), -1000, np.float32)
+    for lo, hi in spans:
+        out[lo:hi] = odds_[lo:hi]
+    return out
+
+
+SPANS = [(3000, 4488), (6000, 7488), (9000, 10488)]
+
+
+def test_bars_of_a_steady_song_come_from_three_stretches():
+    beat, down = odds()
+    got = structure.quick_grid(heard_only(beat, SPANS), heard_only(down, SPANS), SPANS, np.zeros(240 * SR, np.float32), 240)
+    beats, bpm, ones = got
+    assert abs(bpm - 120) < .1 and beats[0] < 1 and beats[-1] > 238            # the whole song, not only those
+    assert len(ones) > 110 and all(abs((t - 1.2 + 1) % 2 - 1) < .03 for t in beats[ones])
+
+
+def test_three_stretches_are_not_enough_when_they_disagree():
+    mix = np.zeros(240 * SR, np.float32)
+    beat, down = odds(skip=8000)                                                # two extra beats before the last one
+    assert structure.quick_grid(heard_only(beat, SPANS), heard_only(down, SPANS), SPANS, mix, 240) is None
+    beat, down = odds()
+    beat[6000:7488] = -8                                                        # one has no beat to hear
+    assert structure.quick_grid(heard_only(beat, SPANS), heard_only(down, SPANS), SPANS, mix, 240) is None
+
+
+def test_the_rest_is_heard_only_when_needed(monkeypatch):
+    calls = []
+
+    def run(name, feeds):
+        calls.append(1)
+        return [np.zeros((1, 1500), np.float32)] * 2
+    monkeypatch.setattr(neural, "_run", run)
+    monkeypatch.setattr(neural, "_filters", lambda: {"mel": np.zeros((513, 128), np.float32)})
+    y = np.zeros(22050 * 240, np.float32)
+    beat, _ = neural.beat_odds(y, 22050, lambda b, d, spans: len(spans) == 3)
+    assert len(calls) == 3 and (beat == -1000).any()
+    calls.clear()
+    beat, _ = neural.beat_odds(y, 22050, lambda b, d, spans: False)
+    assert len(calls) == 9 and (beat == 0).all()                                # each piece once
+
+
 def test_a_long_stretch_is_split_at_a_soft_turn():
     plan = [POP[0], ("Chorus", 16, .7, .4, .2, .5, 0), ("Verse", 16, .7, .4, .2, .5, 0), POP[-1]]
     heard, mix, _, _ = make(plan, club=0.02)

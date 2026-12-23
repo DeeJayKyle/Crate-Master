@@ -203,7 +203,7 @@ def check_models(exe: Path, models_dir: Path | None) -> None:
 def model_files(models_dir: Path) -> list[Path]:
     files = sorted(p for p in Path(models_dir).iterdir() if p.suffix in (".onnx", ".npz"))
     names = {p.name for p in files}
-    if not {"htdemucs.onnx", "beat_this.onnx", "filters.npz"} <= names or \
+    if not {"htdemucs.onnx", "beat_this.onnx", "beat_this.int8.onnx", "filters.npz"} <= names or \
             not any(n.startswith("sections-") for n in names):
         sys.exit(f"{models_dir} doesn't hold all listening models")
     return files

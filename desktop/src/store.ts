@@ -34,6 +34,8 @@ export interface AppState {
   spotify: boolean;
   task: TaskInfo | null;
   waiting_tasks: WaitingTask[];
+  /** Missing tags, damaged files and lost songs are fixed without asking. */
+  look_after: boolean;
 }
 
 /** A task that was stopped halfway, or that runs after the present one. */
@@ -115,6 +117,8 @@ export interface Store {
   engineError: string | null;
   app: AppState | null;
   task: TaskInfo | null;
+  /** Runs by itself, steps aside for anything the user starts. */
+  auto: TaskInfo | null;
   progress: Progress | null;
   logs: LogLine[];
   runs: Record<string, Run>;
@@ -155,6 +159,7 @@ let state: Store = {
   engineError: null,
   app: null,
   task: null,
+  auto: null,
   progress: null,
   logs: [],
   runs: {},
@@ -208,7 +213,7 @@ function onMessage(msg: EngineMessage) {
       refresh();
       break;
     case "engine_exit":
-      set({ connected: false, task: null, progress: null, confirm: null, engineError: String(msg.text || "stopped") });
+      set({ connected: false, task: null, auto: null, progress: null, confirm: null, engineError: String(msg.text || "stopped") });
       break;
     case "log": {
       const tid = state.task?.tid ?? null;
@@ -236,14 +241,14 @@ function onMessage(msg: EngineMessage) {
       const key = runKey(info.name, info.options);
       runKeyByTid.set(info.tid, key);
       set((s) => ({
-        task: info,
+        ...(info.options.auto ? { auto: info } : { task: info }),
         progress: null,
         runs: { ...s.runs, [key]: { ...info, status: "running", reports: [], startedAt: Date.now() } },
       }));
       break;
     }
     case "task_paused":
-      set((s) => ({ task: s.task && { ...s.task, paused: !!msg.paused } }));
+      set((s) => ({ task: s.task && { ...s.task, paused: !!msg.paused }, auto: s.auto && { ...s.auto, paused: !!msg.paused } }));
       break;
     case "report": {
       const tid = Number(msg.task);
@@ -271,6 +276,7 @@ function onMessage(msg: EngineMessage) {
         const run = key ? s.runs[key] : undefined;
         return {
           task: null,
+          auto: null,
           rev: s.rev + 1,
           progress: null,
           confirm: null,
@@ -278,6 +284,7 @@ function onMessage(msg: EngineMessage) {
         };
       });
       refresh();
+      if ((msg.options as TaskInfo["options"] | undefined)?.auto) break; // History has it
       // The Autopilot window says how it went itself.
       if (state.autopilot && (msg.name === "autopilot" || msg.name === "undo") && status !== "error") break;
       const title = String(msg.title);
@@ -324,7 +331,7 @@ export function refresh() {
   if (refreshing) return refreshing;
   refreshing = engine
     .call<AppState>("get_state")
-    .then((app) => set({ app, task: app.task ?? state.task }))
+    .then((app) => set(app.task?.options.auto ? { app, auto: app.task } : { app, task: app.task ?? state.task }))
     .catch((e) => console.warn(e))
     .finally(() => {
       refreshing = null;
@@ -410,6 +417,11 @@ export async function setLibrary(path: string) {
 
 export async function setKey(name: KeyName, value: string) {
   await engine.call("set_api_key", { name, value });
+  await refresh();
+}
+
+export async function setLookAfter(on: boolean) {
+  await engine.call("set_look_after", { on });
   await refresh();
 }
 

@@ -26,7 +26,7 @@ CATALOG_CACHE_MAX = 5000                # entries kept (newest win)
 TRACKSENSE_CACHE_PREFIX = "tracksense:"
 TRACKSENSE_CACHE_MAX = 200000            # song analyses: two entries per track
 # Analyses, sound fingerprints, and what is known about artists and moods.
-_KEPT_LONG = (TRACKSENSE_CACHE_PREFIX, "sound:", "origin:", "mood:")
+_KEPT_LONG = (TRACKSENSE_CACHE_PREFIX, "sound:", "origin:", "mood:", "care:")
 _CATALOG_KEEP_FIELDS = ("trackName", "artistName", "albumArtist", "collectionName", "albumId",
                         "artistId", "untrusted", "videoId", "official", "peerIds",
                         "albumType", "primaryGenreName", "country", "mood", "channel", "videoTitle", "releaseDate",
@@ -526,14 +526,14 @@ def _library_follow(actions: list[dict], undo: bool) -> None:
 
 ISSUES = {
     "missing": ("Files that are gone", "Listed before, but no longer in the folder.", "missing=1"),
-    "unreadable": ("Files that can't be read", "Damaged, or not really music.", "error<>''"),
-    "no_artist": ("No artist", "", "coalesce(artist,'')=''"),
-    "no_genre": ("No genre", "Fix all now looks them up.",
+    "unreadable": ("Files that can't be read", "Repaired by itself where possible. Those that stay here are too damaged: get them again.", "error<>''"),
+    "no_artist": ("No artist", "Looked up by itself when nothing else runs.", "coalesce(artist,'')=''"),
+    "no_genre": ("No genre", "Looked up by itself when nothing else runs.",
                  "coalesce(genre,'') IN ('','Unsorted')"),
     "no_country": ("No country", "The genre doesn't say where the artist is from. Fix all now looks it up.",
                    "coalesce(country,'')='' AND coalesce(genre,'') NOT IN ('','Unsorted')"),
-    "no_year": ("No year", "Fix all now looks them up.", "year IS NULL"),
-    "no_art": ("No cover art", "Fix all now looks them up.", "has_art=0"),
+    "no_year": ("No year", "Looked up by itself when nothing else runs.", "year IS NULL"),
+    "no_art": ("No cover art", "Looked up by itself when nothing else runs.", "has_art=0"),
     "low_bitrate": ("Low quality", "Lossy files under 256 kbps.",
                     "bitrate>0 AND bitrate<250000 AND kind='audio' AND "
                     "lower(substr(name,-4)) IN ('.mp3','.m4a','.ogg','opus')"),

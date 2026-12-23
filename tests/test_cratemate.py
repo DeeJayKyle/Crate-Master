@@ -4,6 +4,7 @@ are generated in pure Python, so these run anywhere (incl. Windows CI)."""
 import importlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -566,7 +567,7 @@ def test_google_quota_stops_google_for_the_run(cm, monkeypatch):
     monkeypatch.setattr(cm.requests, "post",
                         lambda *a, **k: calls.append(1) or _Resp({}, status=429))
     assert cm._google_query("A", "B") == [] and cm._google_query("C", "D") == []
-    assert len(calls) == 4                          # retried 3 times, then stopped
+    assert len(calls) == 4                          # waited three times, then stopped
 
 
 def test_a_brief_google_rate_limit_is_retried(cm, monkeypatch):
@@ -595,34 +596,95 @@ def test_google_needs_the_gemini_key(cm, monkeypatch):
         "Google Search", "YouTube Music", "YouTube"]
 
 
-def test_google_is_searched_ahead_several_at_a_time(cm, monkeypatch):
+def _google_list(rows, **k):
+    """An answer to a request about several songs."""
+    return _Resp(_gemini_answer(json.dumps(rows), **k))
+
+
+def test_google_is_searched_ahead_five_songs_in_a_request(cm, monkeypatch):
     import threading
     import time
     monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    running, peak, lock = [0], [0], threading.Lock()
+    running, peak, lock, sent = [0], [0], threading.Lock(), []
 
     def post(url, headers=None, json=None, timeout=None):
         with lock:
             running[0] += 1
             peak[0] = max(peak[0], running[0])
         time.sleep(0.2)
+        prompt = json["contents"][0]["parts"][0]["text"]
+        songs = re.findall(r"^(\d+)\. Artist: (.*) \| Title: (.*)$", prompt, re.M)
         with lock:
             running[0] -= 1
-        return _Resp(_gemini_answer('{"found": false}'))
+            sent.append([t for _, _, t in songs])
+        assert json["generationConfig"]["responseSchema"]["type"] == "ARRAY"
+        return _google_list([{"n": int(n), "found": True, "artist": a, "title": t, "genre": "House",
+                              "year": "2020"} for n, a, t in songs])
 
     monkeypatch.setattr(cm.requests, "post", post)
-    calls = []
-    real = cm._google_fetch_inner
-    monkeypatch.setattr(cm, "_google_fetch_inner",
-                        lambda a, t, k, *rest: calls.append(t) or real(a, t, k, *rest))
-    pairs = [("A", f"T{i}") for i in range(8)]
+    pairs = [("A", f"Song {i:02}") for i in range(40)]
     t0 = time.monotonic()
     cm.prefetch_google(pairs)
     for a, t in pairs:                      # the lookups wait for the answers ahead
-        assert cm._google_query(a, t) == []
-    assert peak[0] == cm.GOOGLE_PARALLEL and time.monotonic() - t0 < 1.2
-    assert sorted(calls) == sorted(t for _, t in pairs)   # each searched once
+        assert cm._google_query(a, t)[0]["trackName"] == t
+    assert len(sent) == 8 and sorted(sum(sent, [])) == [t for _, t in pairs]   # each once
+    assert peak[0] == cm.GOOGLE_PARALLEL and time.monotonic() - t0 < 1.5
     cm.stop_google_prefetch()
+
+
+def test_a_song_left_out_of_a_group_answer_is_asked_on_its_own(cm, monkeypatch):
+    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
+    single = []
+
+    def post(url, json=None, **k):
+        prompt = json["contents"][0]["parts"][0]["text"]
+        if "| Title:" in prompt:            # 1 is right, 2 answers another song, 3 is left out
+            return _google_list([
+                {"n": 1, "found": True, "artist": "A", "title": "First", "genre": "House", "year": "2020"},
+                {"n": 2, "found": True, "artist": "A", "title": "Quite Another", "genre": "Pop", "year": "1999"},
+                {"n": 4, "found": False}, {"n": 77, "found": True, "title": "x"}, "nonsense"])
+        t = re.search(r"^Title: (.*)$", prompt, re.M).group(1)
+        single.append(t)
+        return _Resp(_gemini_answer(json_text({"found": True, "artist": "A", "title": t, "genre": "Techno",
+                                               "year": "2021"})))
+    json_text = json.dumps
+    monkeypatch.setattr(cm.requests, "post", post)
+    cm.prefetch_google([("A", "First"), ("A", "Second"), ("A", "Third"), ("A", "Fourth")])
+    got = {t: cm._google_query("A", t) for t in ("First", "Second", "Third", "Fourth")}
+    assert [got[t][0]["primaryGenreName"] if got[t] else "" for t in got] == ["House", "Techno", "Techno", ""]
+    assert sorted(single) == ["Second", "Third"]
+    cm.stop_google_prefetch()
+
+
+def test_at_googles_limit_everyone_slows_down_and_no_song_is_lost(cm, monkeypatch):
+    import time
+    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
+    monkeypatch.setattr(cm, "GOOGLE_RETRY_WAITS", (0.05, 0.1, 0.2, 0.4))
+    room = [time.monotonic() + 0.4]
+
+    def post(url, json=None, **k):
+        if time.monotonic() < room[0]:
+            return _Resp({"error": {"details": [{"retryDelay": "0.1s"}]}}, status=429)
+        songs = re.findall(r"^(\d+)\. .* \| Title: (.*)$", json["contents"][0]["parts"][0]["text"], re.M)
+        return _google_list([{"n": int(n), "found": True, "artist": "A", "title": t, "genre": "House",
+                              "year": "2020"} for n, t in songs])
+    monkeypatch.setattr(cm.requests, "post", post)
+    monkeypatch.setattr(cm.taggers._google_gate, "refused",
+                        lambda w, real=cm.taggers._google_gate.refused: (real(w), setattr(cm.taggers._google_gate, "gap", 0.02)))
+    pairs = [("A", f"Song {i:02}") for i in range(20)]
+    cm.prefetch_google(pairs)
+    assert all(cm._google_query(a, t) for a, t in pairs)
+    assert not cm._catalog_state["google_disabled"] and cm.taggers._google_gate.gap < 0.1
+    cm.stop_google_prefetch()
+
+
+def test_todays_limit_is_known_at_once(cm, monkeypatch):
+    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
+    calls = []
+    monkeypatch.setattr(cm.requests, "post", lambda *a, **k: calls.append(1) or _Resp({"error": {"details": [
+        {"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}, status=429))
+    assert cm._google_query("A", "B") == [] and cm._google_query("C", "D") == []
+    assert len(calls) == 1 and cm._catalog_state["google_quota"] == "day"
 
 
 def test_youtube_music_lookup(cm, monkeypatch):
@@ -1041,4 +1103,4 @@ def test_files_are_looked_up_ahead_several_at_once(cm, tmp_path, monkeypatch):
     for i in range(9):
         make_mp3(tmp_path / "in" / f"Artist {i} - Song {i}.mp3")
     cm.process_folder(tmp_path / "in", tmp_path / "lib")
-    assert len(list((tmp_path / "lib").glob("*.mp3"))) == 9 and peak[0] == 3
+    assert len(list((tmp_path / "lib").glob("*.mp3"))) == 9 and peak[0] == 5

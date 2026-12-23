@@ -283,3 +283,37 @@ def test_files_too_big_for_fat32_are_left_out(world, tmp_path, monkeypatch):
     monkeypatch.setattr(cm, "FAT32_MOST", world.files["Kiwani"].stat().st_size + 100)
     cm.crates_to_folders("Big", tmp_path / "usb")
     assert [x.name for x in (tmp_path / "usb").rglob("*.mp3")] == ["Bobi Wine - Kiwani.mp3"]
+
+
+def test_a_file_is_not_replaced_while_it_is_read(tmp_path):
+    import threading
+    from cratemate.safety import alone, changing, reading
+    order, f = [], tmp_path / "a.mp3"
+    started = threading.Event()
+
+    def write():
+        started.set()
+        with changing(f):
+            order.append("written")
+    with reading(f), reading(f):
+        t = threading.Thread(target=write)
+        t.start()
+        started.wait(5)
+        t.join(0.1)
+        with changing(tmp_path / "b.mp3"):
+            order.append("another file")
+        order.append("read")
+    t.join(5)
+    assert order == ["another file", "read", "written"]
+
+    results: dict = {}
+
+    def measure():
+        with alone("x"):
+            if "x" not in results:
+                results["x"] = results.get("n", 0) + 1
+                results["n"] = results["x"]
+    many = [threading.Thread(target=measure) for _ in range(8)]
+    [t.start() for t in many]
+    [t.join(5) for t in many]
+    assert results["n"] == 1

@@ -176,7 +176,8 @@ TASKS = {
         o.get("source") or "", str(o.get("name") or ""), _library(o)), "Learn cue preset"),
     "import": (_task_import, "Import"),
     "fix_covers": (lambda o: cm.fix_covers(_library(o), bool(o.get("dry_run"))), "Fix covers"),
-    "fix_tags": (lambda o: cm.fix_tags(_library(o), bool(o.get("dry_run"))), "Fix tags"),
+    "fix_tags": (lambda o: cm.fix_all_tags(_library(o), bool(o.get("dry_run"))), "Fix tags"),
+    "look_after": (lambda o: cm.look_after(bool(o.get("dry_run"))), "Fixing problems"),
     "dedup": (lambda o: cm.remove_duplicates(_library(o), bool(o.get("dry_run"))),
               "Remove duplicates"),
     "clean_source": (lambda o: cm.clean_source_folder(
@@ -253,12 +254,12 @@ UNCANCELLABLE = {"undo", "empty_trash", "serato_restore", "crate_create", "crate
                  "crate_update_tracks", "crate_place"}
 
 # Long work that goes on by itself after a crash, a power cut or a closed window.
-RESUMABLE = {"autopilot", "watch_import", "retry_failed", "loudness", "dj_exports", "tracksense_apply", "import",
+RESUMABLE = {"look_after", "autopilot", "watch_import", "retry_failed", "loudness", "dj_exports", "tracksense_apply", "import",
              "fix_covers", "fix_tags", "dedup", "convert_flac", "ai_genres", "batch_rename", "scan", "clean_source",
              "crate_repair_missing", "folders_to_crates", "crates_to_folders", "moods", "sound", "link_countries"}
 
 # After these the library says something else, and the crates CrateMate made follow at once.
-CHANGES_LIBRARY = {"scan", "edit_tags", "fix_tags", "retry_failed", "ai_genres", "batch_rename", "moods",
+CHANGES_LIBRARY = {"look_after", "scan", "edit_tags", "fix_tags", "retry_failed", "ai_genres", "batch_rename", "moods",
                    "autopilot", "import", "dedup", "convert_flac", "tracksense_apply", "undo", "link_countries"}
 
 
@@ -270,6 +271,8 @@ class Engine:
         self._cancel = threading.Event()
         self._paused = threading.Event()
         self._closing = False
+        self._later = False          # the running task makes room and goes on afterwards
+        self._look_at = time.time() + 60  # when to look for problems to fix
         self._confirms: dict[int, dict] = {}
         self._confirm_seq = 0
         self._confirm_lock = threading.Lock()
@@ -382,6 +385,7 @@ class Engine:
             "spotify": bool(cm._spotify_state().get("refresh")),
             "task": self._task_info(),
             "waiting_tasks": self._waiting(),
+            "look_after": cm.get_look_after(),
         }
 
     def m_set_library_dir(self, p):
@@ -612,9 +616,14 @@ class Engine:
                 and not cm.serato_running():
             self._start("crates_catch_up", {})
             return
-        n = len(cm.watch_new_files())
-        if n:
+        if cm.watch_new_files():
             self._start("watch_import", {})
+            return
+        # Never while Serato plays: the disk and the processor are needed there.
+        if time.time() >= self._look_at and cm.get_look_after() and not cm.serato_running():
+            self._look_at = time.time() + 1800
+            if any(cm.problems().values()):
+                self._start("look_after", {"auto": True})
 
     def _start(self, name, opts):
         try:
@@ -631,6 +640,18 @@ class Engine:
 
     def m_failed_tags(self, p):
         return cm.failed_tags()
+
+    def m_set_look_after(self, p):
+        on = cm.set_look_after(bool(p.get("on")))
+        if on:
+            self._look_at = time.time()
+        else:
+            if self.task and self.task["options"].get("auto"):
+                self._cancel.set()
+            for j in cm.waiting_tasks():
+                if j["options"].get("auto"):
+                    cm.drop_waiting_task(j["id"])
+        return {"on": on}
 
     def m_set_autopilot(self, p):
         return cm.set_autopilot_settings(**{k: p.get(k) for k in ("preview", "rekordbox", "traktor")})
@@ -684,8 +705,9 @@ class Engine:
 
     def go_on(self) -> bool:
         """Continue what was running when the app stopped; a paused task waits for a click."""
-        job = next((j for j in cm.waiting_tasks() if not j.get("paused") and not j["stuck"]
-                    and j["name"] in TASKS), None)
+        jobs = [j for j in cm.waiting_tasks() if not j.get("paused") and not j["stuck"] and j["name"] in TASKS
+                and not (j["options"].get("auto") and cm.serato_running())]
+        job = min(jobs, key=lambda j: bool(j["options"].get("auto")), default=None)
         if not job or self.task or self._closing:
             return False
         try:
@@ -713,11 +735,23 @@ class Engine:
         if name not in TASKS:
             raise ValueError(f"Unknown task: {name}")
         opts = p.get("options") or {}
+        if not opts.get("auto"):
+            self._make_room()
         if p.get("queue") and self.task:
             cm.queue_task(name, opts, TASKS[name][1])
             self.ch.send({"event": "changed"})
             return {"queued": True}
         return self._begin(name, opts)
+
+    def _make_room(self) -> None:
+        """What runs by itself steps aside for the user, and goes on afterwards."""
+        task = self.task
+        if task and task["options"].get("auto"):
+            self._later = True
+            self._cancel.set()
+            until = time.time() + 60
+            while self.task is task and time.time() < until:
+                time.sleep(0.05)
 
     def _begin(self, name: str, opts: dict, job: dict | None = None):
         with self._task_lock:
@@ -767,6 +801,7 @@ class Engine:
         except KeyboardInterrupt:  # includes cm.OperationCancelled
             status = "cancelled"
             print("Stopped for now: this goes on when CrateMate opens again." if self._closing else
+                  "Making room: this goes on afterwards." if self._later else
                   "Cancelled — anything already done can be reverted from History.")
         except Exception as e:  # noqa: BLE001 — report every failure to the UI
             status, error = "error", str(e) or e.__class__.__name__
@@ -780,7 +815,12 @@ class Engine:
             elapsed = round(time.time() - self.task["started"], 1)
             self.ch.send({"event": "progress", "done": True})
             declined = bool(self.task and self.task.get("declined"))
-            cm.end_task(keep=self._closing and status == "cancelled")
+            cm.end_task(keep=(self._closing or self._later) and status == "cancelled")
+            if opts.get("auto"):
+                self._look_at = time.time() + (120 if status == "done" else 6 * 3600 if not self._later else 60)
+            elif name in CHANGES_LIBRARY or name in ("autopilot", "watch_import", "import"):
+                self._look_at = min(self._look_at, time.time() + 60)
+            self._later = False
             if name == "watch_import" and not self._closing:
                 if status != "done":
                     cm.set_watch_settings(on=False)  # or it would start again at once

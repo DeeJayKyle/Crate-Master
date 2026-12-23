@@ -25,7 +25,7 @@ from .db import _music_files, library_health, scan_library
 from .taggers import ai_genre_tag, detect_moods
 from .audio_quality import _check_numpy, analyze_bitrate_quality, analyze_sound, similar_tracks
 from .importer import (
-    batch_convert_flac, batch_rename_library, clean_source_folder, fix_covers, fix_tags,
+    batch_convert_flac, batch_rename_library, clean_source_folder, fix_covers,
     process_folder, remove_duplicates,
 )
 from .dj_export import (
@@ -46,7 +46,7 @@ from .tracksense import CUE_PRESETS, auto_cue, custom_cue_presets, learn_magic_c
 from .playlists import compare_song_list, import_playlist
 from .loudness import tag_loudness
 from .exports import export_dj_software
-from .healing import link_countries, retry_failed
+from .healing import fix_all_tags, link_countries, retry_failed
 from .pipeline import import_watched, refresh_own_crates, run_autopilot
 
 
@@ -500,7 +500,7 @@ def interactive_menu():
         "1": lambda: _menu_import(library_dir),
         "2": lambda: _menu_clean_source(library_dir),
         "3": lambda: fix_covers(library_dir, dry_run=ask_dry_run()),
-        "4": lambda: fix_tags(library_dir, dry_run=ask_dry_run()),
+        "4": lambda: fix_all_tags(library_dir, dry_run=ask_dry_run()),
         "5": lambda: remove_duplicates(library_dir, dry_run=ask_dry_run()),
         "6": lambda: _menu_convert(library_dir),
         "7": lambda: _menu_needs_gemini() and batch_rename_library(library_dir, dry_run=ask_dry_run()),
@@ -993,7 +993,7 @@ def main(argv: list[str] | None = None):
         return
 
     if args.fix_tags:
-        fix_tags(library_dir, args.dry_run)
+        fix_all_tags(library_dir, args.dry_run)
         return
 
     if args.fix_covers:

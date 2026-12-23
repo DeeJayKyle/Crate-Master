@@ -1,6 +1,7 @@
 """Loudness (LUFS, ReplayGain), silence at the ends, a file's true quality, and
 which files hold the same recording."""
 
+import functools
 import re
 import subprocess
 import threading
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import mediafile
 
+from .safety import alone, reading
 from .core import (
     _hold,
     C_DIM, C_GREEN, C_RESET, C_YELLOW, FORMAT_RANK, _SUBPROCESS_FLAGS, _end_progress, _report,
@@ -47,6 +49,16 @@ def _keep(key: str, value: dict) -> dict:
     return value
 
 
+def _once(fn):
+    """Two tasks that need the same measurement share it."""
+    @functools.wraps(fn)
+    def run(filepath):
+        with alone(f"{fn.__name__}:{filepath}"):
+            return fn(filepath)
+    return run
+
+
+@_once
 def measure_loudness(filepath: str | Path) -> dict | None:
     """{"lufs", "peak_db", "range", "silence_start", "silence_end"} of a whole
     file (EBU R128, true peak), or None when it can't be read or is silent."""
@@ -55,11 +67,12 @@ def measure_loudness(filepath: str | Path) -> dict | None:
     if known:
         return known
     try:
-        r = subprocess.run(
-            [_tool_path("ffmpeg"), "-hide_banner", "-nostats", "-i", str(filepath), "-map", "0:a:0",
-             "-af", f"silencedetect=n={SILENCE_FLOOR_DB}dB:d=0.3,ebur128=peak=true:framelog=quiet",
-             "-f", "null", "-"],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=300, **_SUBPROCESS_FLAGS)
+        with reading(filepath):
+            r = subprocess.run(
+                [_tool_path("ffmpeg"), "-hide_banner", "-nostats", "-i", str(filepath), "-map", "0:a:0",
+                 "-af", f"silencedetect=n={SILENCE_FLOOR_DB}dB:d=0.3,ebur128=peak=true:framelog=quiet",
+                 "-f", "null", "-"],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=300, **_SUBPROCESS_FLAGS)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return_text = r.stderr.decode("utf-8", "replace")
@@ -89,6 +102,7 @@ def measure_loudness(filepath: str | Path) -> dict | None:
         "silence_start": round(head, 2), "silence_end": round(tail, 2)})
 
 
+@_once
 def true_quality(filepath: str | Path) -> dict:
     """What a file really is, whatever it claims: {"kbps", "claimed", "verdict",
     "lossless", "cutoff_khz"}. A FLAC made from a 128 kbps MP3 counts as 128."""
@@ -103,7 +117,8 @@ def true_quality(filepath: str | Path) -> dict:
         return {"kbps": 0, "claimed": 0, "verdict": "UNREADABLE", "lossless": lossless,
                 "cutoff_khz": 0}
     np = _check_numpy()
-    seen = detect_spectral_cutoff(filepath, np) if np is not None else None
+    with reading(filepath):
+        seen = detect_spectral_cutoff(filepath, np) if np is not None else None
     if seen is None:  # too short to tell: take its word
         return {"kbps": 1411 if lossless else claimed, "claimed": claimed, "verdict": "UNKNOWN",
                 "lossless": lossless, "cutoff_khz": 0}

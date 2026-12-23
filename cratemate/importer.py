@@ -23,7 +23,7 @@ from .loudness import (
     OTHER_SOUND, quality_rank, quality_text, sound_groups, sound_similarity,
 )
 from .taggers import (
-    CATALOG_CANONICAL_CONF, LookupAhead, GOOGLE_PARALLEL, gemini_fix_names, lookup_tags, prefetch_google, report_source_stats,
+    CATALOG_CANONICAL_CONF, LookupAhead, gemini_fix_names, lookup_tags, report_source_stats,
     reset_source_stats, stop_google_prefetch,
 )
 
@@ -340,8 +340,6 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
     try:
         for i, f in enumerate(files, 1):
             progress.update(i - 1, f"Importing {f.name[:40]}")
-            # Google is searched a few files ahead, several at a time.
-            prefetch_google(p for p in map(_upcoming, files[i - 1:i - 1 + GOOGLE_PARALLEL * 2]) if p)
             try:
                 dest = process_file(f, library_dir, dry_run, gemini_names,
                                     source_folder=folder, stats=stats,
@@ -452,17 +450,24 @@ def library_names(filepath: str | Path) -> tuple[str, str, str]:
 
 
 def _apply_tags(filepath: Path, names: tuple[str, str, str], match: dict | None, dry_run: bool,
-                undo_actions: list[dict], sync: bool = False) -> str:
+                undo_actions: list[dict], sync: bool = False, fill: bool = False) -> str:
     """Write what the sources found into one file and rename it to match.
     ``sync``: the artist and title tags must follow ``names`` even when no
-    source corrects them. Returns "updated", "good", "none" or "failed"."""
+    source corrects them; ``fill``: what the file says already stays. Returns "updated", "good", "none" or "failed"."""
     artist, title_clean, mix = names
     try:
         mf = open_media(filepath)
     except Exception as e:
         print(f"    Error reading file: {e}")
         return "failed"
-    match = match or {}
+    match = dict(match or {})
+    if fill and match:
+        if (mf.genre or "").strip() not in ("", UNSORTED_GENRE):
+            match["genre"] = ""
+        if mf.year:
+            match["year"] = ""
+        if artist:  # the names stay, and so does the file name
+            match["artist"] = match["title"] = ""
     # Artist/title: only a source's confident correction (see lookup_tags).
     new_artist = match.get("artist") or artist
     new_base_title = match.get("title") or title_clean
@@ -570,7 +575,7 @@ def _apply_tags(filepath: Path, names: tuple[str, str, str], match: dict | None,
 
 
 def fix_tags(library_dir: str | Path, dry_run: bool = False, files: list[Path] | None = None,
-             names: dict | None = None, sync=()) -> dict:
+             names: dict | None = None, sync=(), fill: bool = False, ready=None) -> dict:
     """Update genre, year, artist and title (and missing cover art) from the
     tag sources.
 
@@ -582,7 +587,8 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False, files: list[Path] |
 
     ``files``: only these; ``names`` ({path: (artist, title, mix)}) when they
     are known better than by file name; ``sync``: paths whose artist and title
-    tags must follow the name. Returns {path: match}.
+    tags must follow the name; ``fill``: only what is empty;
+    ``ready(path)`` hears of every file that is finished and complete. Returns {path: match}.
     """
     reset_source_stats()
     library_dir = Path(library_dir)
@@ -614,13 +620,14 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False, files: list[Path] |
     try:
         for i, filepath in enumerate(files, 1):
             progress.set_message(f"Fixing {filepath.name[:40]}")
-            # Google is searched a few files ahead, several at a time.
-            prefetch_google(who(f)[:2] for f in files[i - 1:i - 1 + GOOGLE_PARALLEL * 2])
             print(f"\n  {filepath.name}")
             match = ahead.get(filepath, *who(filepath)[:2])
             found[str(filepath)] = match
+            at = len(undo_actions)
             counts[_apply_tags(filepath, who(filepath), match, dry_run, undo_actions,
-                               str(filepath) in sync)] += 1
+                               str(filepath) in sync, fill)] += 1
+            if ready:
+                ready(next((Path(a["dest"]) for a in undo_actions[at:] if a["type"] == "rename"), filepath))
             progress.update(i)
     finally:
         ahead.close()

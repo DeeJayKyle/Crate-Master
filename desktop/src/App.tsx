@@ -316,7 +316,7 @@ function logClass(t: string) {
 }
 
 function Dock() {
-  const task = useStore((s) => s.task);
+  const task = useStore((s) => s.task ?? s.auto);
   const progress = useStore((s) => s.progress);
   const logs = useStore((s) => s.logs);
   const [open, setOpen] = useState(false);

@@ -11,13 +11,14 @@ from pathlib import Path
 
 from . import core, dsp, neural, structure
 from .core import (
-    CONFIG_DIR, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress,
+    AUDIO_EXTENSIONS, CONFIG_DIR, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress,
     _path_key, _report, _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint,
     find_audio_files, get_library_dir, load_config, save_config,
 )
 from .media import REMUXED, VIDEO_EXTENSIONS, content_id, open_media, sound_hash
+from .safety import alone, reading
 from .undo import UndoLog, _save_undo
-from .loudness import measure_loudness
+from .loudness import measure_loudness, true_quality
 from .db import TRACKSENSE_CACHE_PREFIX, camelot_key, catalog, fold_bpm, save_catalog_cache, user_mood
 from .crate_manager import axis_crates_for
 from .genres import artist_country, split_country_genre
@@ -111,7 +112,8 @@ def _audio_fingerprint(filepath: Path) -> str:
             pass
     if filepath.suffix.lower() in VIDEO_EXTENSIONS | REMUXED:
         return sound_hash(filepath) or f"file-{content_id(filepath)}"
-    data = filepath.read_bytes()
+    with reading(filepath):
+        data = filepath.read_bytes()
     if data[:3] == b"ID3" and len(data) > 10:
         size = 0
         for b in data[6:10]:
@@ -218,10 +220,11 @@ def _undo_sections(a: dict) -> str | None:
 def _decode_mono(filepath: Path):
     import numpy as np
     try:
-        r = subprocess.run(
-            [_tool_path("ffmpeg"), "-v", "error", "-i", str(filepath), "-map", "0:a:0",
-             "-t", str(TRACKSENSE_MAX_SECS + 5), "-f", "f32le", "-ac", "1", "-ar", str(_TS_SR), "pipe:1"],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=300, **_SUBPROCESS_FLAGS)
+        with reading(filepath):
+            r = subprocess.run(
+                [_tool_path("ffmpeg"), "-v", "error", "-i", str(filepath), "-map", "0:a:0",
+                 "-t", str(TRACKSENSE_MAX_SECS + 5), "-f", "f32le", "-ac", "1", "-ar", str(_TS_SR), "pipe:1"],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=300, **_SUBPROCESS_FLAGS)
     except FileNotFoundError:
         raise ValueError(f"FFmpeg not found. {ffmpeg_install_hint()}") from None
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -464,14 +467,20 @@ def classify_sections(segs: list[dict], dance: bool) -> list[str]:
     return out
 
 
-def analyze_tracksense(filepath: str | Path, use_cache: bool = True, tick=None) -> dict:
+def analyze_tracksense(filepath: str | Path, use_cache: bool = True, tick=None, wait: bool = False) -> dict:
     """Beats, bars, sections, energy and vocal activity of one track, in the way chosen
     in Settings; the quick analysis on this PC when that isn't possible. ``tick(share, stage)`` hears how
     far it is and may raise to stop. Raises ValueError with a readable reason
-    when a track can't be analysed. Results are cached by the audio's hash in
+    when a track can't be analysed. ``wait``: rather leave it for later (HybridUnavailable)
+    than take the quick analysis while Gemini can't be used. Results are cached by the audio's hash in
     catalog.db.
     """
     filepath = Path(filepath)
+    with alone(f"sections:{filepath}"):  # it may be listened to already, ahead of its turn
+        return _analyze(filepath, use_cache, tick, wait)
+
+
+def _analyze(filepath: Path, use_cache: bool, tick, wait: bool) -> dict:
     key, cached = _tracksense_cached(filepath)
     mode, note = _usable_mode(), ""
     sound = key.rpartition(":")[2]
@@ -482,6 +491,8 @@ def analyze_tracksense(filepath: str | Path, use_cache: bool = True, tick=None) 
         try:
             ts = analyze_tracksense_hybrid(filepath, tick)
         except HybridUnavailable as e:
+            if wait:
+                raise
             mode, note = "offline", str(e)
             if cached and use_cache:
                 return {**json.loads(json.dumps(cached)), "note": note}
@@ -504,6 +515,47 @@ def analyze_tracksense(filepath: str | Path, use_cache: bool = True, tick=None) 
     return {**json.loads(json.dumps(_corrected(key, ts))), **({"note": note} if note else {})}
 
 
+def _listeners(mode: str) -> int:
+    """How many tracks at once. The models use the whole machine for one track; a second one is
+    prepared. Gemini takes many, while the tracks after them are being measured."""
+    return 2 if mode == "models" else HYBRID_WORKERS if mode == "hybrid" else max(1, min(4, (os.cpu_count() or 2) - 1))
+
+
+class ListenAhead:
+    """Listens to songs while something else still goes on with others, such as the search
+    for tags. What it finds is kept, so the later steps have it at once."""
+
+    def __init__(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self._stop = threading.Event()
+        hybrid_reset()
+        self._pool = ThreadPoolExecutor(_listeners(_usable_mode()), thread_name_prefix="cm-ahead")
+
+    def add(self, f: Path) -> None:
+        if f.suffix.lower() in AUDIO_EXTENSIONS and not self._stop.is_set():
+            self._pool.submit(self._listen, f)
+
+    def _listen(self, f: Path) -> None:
+        def tick(share: float = 0, stage: str = "") -> None:
+            core._hold()
+            if self._stop.is_set():
+                raise RuntimeError("stopped")
+        try:
+            tick()
+            measure_loudness(f)
+            true_quality(f)
+            if not hybrid_off() or _usable_mode() != "hybrid":
+                analyze_tracksense(f, tick=tick, wait=True)
+        except Exception:  # noqa: BLE001 — its own step says what is wrong with it
+            pass
+
+    def close(self, now: bool = False) -> None:
+        """Take on nothing new. ``now``: also stop what is running."""
+        if now:
+            self._stop.set()
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+
 def analyze_tracksense_hybrid(filepath: str | Path, tick=None) -> dict:
     """Gemini names the sections, vocals, energy and mood; the bars are measured here, and
     every section starts on one of them. Raises HybridUnavailable when Gemini can't be used."""
@@ -521,7 +573,7 @@ def analyze_tracksense_hybrid(filepath: str | Path, tick=None) -> dict:
             "vocal_segments": voices, "marks": merge_sections(heard["sections"], bars, len(downs))}
 
 
-_MEASURING = threading.Semaphore(max(1, min(3, (os.cpu_count() or 2) // 2)))
+_MEASURING = threading.Semaphore(max(1, min(6, (os.cpu_count() or 2) // 2)))
 
 
 def _check_length(dur: float) -> None:
@@ -568,11 +620,21 @@ def measure_track(filepath: Path, sung: bool = True, tick=None) -> dict:
 
     mel_db = dsp.db(dsp.mel(power))
     onset = dsp.onset(mel_db)
-    down_odds = None
+    bar_at = None
     if neural.beats_ready():
         say(0.1, "Finding downbeats")
-        beat_odds, down_odds = neural.beat_odds(y, _TS_SR)
-        beats, bpm, steady = structure.beat_grid(beat_odds, y, dur, _TS_SR)
+        quick = []
+
+        def enough(beat, down, spans) -> bool:
+            quick.append(structure.quick_grid(beat, down, spans, y, dur, _TS_SR))
+            return quick[0] is not None
+        beat_odds, down_odds = neural.beat_odds(y, _TS_SR, enough)
+        if quick and quick[0]:
+            beats, bpm, ones = quick[0]
+            steady, bar_at = True, beats[ones]
+        else:
+            beats, bpm, steady = structure.beat_grid(beat_odds, y, dur, _TS_SR)
+            bar_at = beats[structure.bar_starts(beats, down_odds)]
     else:
         beats = dsp.beat_track(onset, fps) / fps
         if len(beats) < 32:
@@ -612,8 +674,8 @@ def measure_track(filepath: Path, sung: bool = True, tick=None) -> dict:
 
     # ── bars: the downbeat is where the music changes ──
     change = _change_curve(features(fb), 8)
-    at = np.arange(_novelty_phase(change, 4), len(beats), 4) if down_odds is None \
-        else structure.bar_starts(beats, down_odds)
+    at = np.arange(_novelty_phase(change, 4), len(beats), 4) if bar_at is None \
+        else np.flatnonzero(np.isin(beats, bar_at))
     downbeats = beats[at]
     # Up to three beats before the first downbeat belong to an earlier bar.
     if len(downbeats) > 1 and len(beats) - at[-1] < 3:
@@ -1219,9 +1281,7 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
     flow: dict[str, dict] = {}
     plan: list[dict] = []
     crate_error = ""
-    # The models use the whole machine for one track; a second one is prepared. Gemini
-    # takes many at once, while the tracks after them are being measured.
-    workers = 2 if models else HYBRID_WORKERS if hybrid else max(1, min(4, (os.cpu_count() or 2) - 1))
+    workers = _listeners(mode)
     notes: dict[str, int] = {}
     stages: dict[int, str] = {}
     stop = threading.Event()

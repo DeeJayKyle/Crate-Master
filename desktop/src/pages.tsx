@@ -20,7 +20,7 @@ import {
   Undo2,
 } from "lucide-react";
 import { RunResults } from "./results";
-import { AppState, browse, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setKey, setLibrary, startAutopilot, useStore } from "./store";
+import { AppState, browse, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setKey, setLibrary, setLookAfter, startAutopilot, useStore } from "./store";
 import { Need, ToolDef } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
@@ -584,6 +584,7 @@ function KeyRow({ k, state }: { k: (typeof KEYS)[number]; state?: { set: boolean
 
 export function SettingsPage({ tab }: { tab: string }) {
   const app = useStore((s) => s.app);
+  const task = useStore((s) => s.task);
   const def = pageById(`settings/${tab}`)!;
   const [lib, setLib] = useState(app?.library_dir ?? "");
   useEffect(() => {
@@ -628,6 +629,21 @@ export function SettingsPage({ tab }: { tab: string }) {
         ))}
       </div>
 
+        <div className="card">
+          <div className="card-title">Upkeep</div>
+          <Option
+            title="Fix problems by itself"
+            help="When nothing else runs and Serato is closed: fills in missing tags and covers, repairs damaged files and finds songs your crates lost. What a file already says is never changed. Undo from History."
+            on={!!app?.look_after}
+            onChange={setLookAfter}
+          />
+          <div className="row" style={{ marginTop: 10 }}>
+            <button className="btn" disabled={!!task} onClick={() => runTask("look_after", { dry_run: true })} data-testid="look-after-preview">
+              Preview
+            </button>
+            <span className="small muted">Lists in the activity log what it would fix now.</span>
+          </div>
+        </div>
         <div className="card">
           <div className="card-title">Appearance</div>
           <div className="card-sub">“System” follows your Windows light/dark setting.</div>

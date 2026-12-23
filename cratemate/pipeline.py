@@ -22,7 +22,7 @@ from .loudness import tag_loudness
 from .importer import library_names, remove_duplicates
 from .healing import heal_tags
 from .drops import resolve_drop, update_playlist_file
-from .tracksense import _audio_fingerprint, auto_cue
+from .tracksense import ListenAhead, _audio_fingerprint, auto_cue
 from .exports import export_dj_software
 from .dj_export import _path_key, _write_atomic, find_serato_dirs, serato_running
 from .crates import get_smart_crates, refresh_smart_crates
@@ -383,7 +383,12 @@ def run_autopilot(targets, dry_run: bool = False, rekordbox: bool | None = None,
         files = state["files"]
         copied = {str(f) for f in files if _is_within(f, library)} if drop["copy"] else set()
         copied -= {str(f) for f in drop["stay"]}
-        got = heal_tags(library, files, names, copied, dry_run)
+        ahead, now = ListenAhead(), True  # the cues take longest: begin while tags are searched
+        try:
+            got = heal_tags(library, files, names, copied, dry_run, ready=ahead.add)
+            now = False
+        finally:
+            ahead.close(now)
         state.update(healed=got["healed"], failed=got["failed"])
         return f"{got['tagged']} tagged, {got['healed']} healed, {got['failed']} not found"
 

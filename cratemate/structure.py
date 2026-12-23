@@ -118,6 +118,36 @@ def beat_grid(beat_odds, mix, duration: float, rate: int = SR):
     return np.maximum(np.arange(first, duration, period), 0.0), round(bpm, 3), True
 
 
+def quick_grid(beat_odds, down_odds, spans, mix, duration: float, rate: int = SR):
+    """(beat times, bpm, indexes of bar starts) from a few stretches of a song, or None
+    unless they leave no doubt: nearly all beats of each stretch lie on one line, and
+    each stretch by itself says the same beat is the first of the bar."""
+    import numpy as np
+    peaks = _peaks(beat_odds, 50)
+    if len(peaks) < 32:
+        return None
+    first, period, share = _straight_line(peaks)
+    if share < 0.95:
+        return None
+    ones = set()
+    for lo, hi in spans:
+        here = peaks[(peaks >= lo / 50) & (peaks < hi / 50)]
+        i = np.round((here - first) / period)
+        if (np.abs(here - first - i * period) < 0.035).sum() < 0.8 * (hi - lo) / 50 / period:
+            return None  # a quiet part, or a tempo of its own
+        i = np.arange(np.ceil((lo / 50 + 0.1 - first) / period), np.floor((hi / 50 - 0.1 - first) / period) + 1).astype(int)
+        f = np.clip(np.round((first + i * period) * 50).astype(int), 2, len(down_odds) - 3)
+        odds = np.clip(np.stack([down_odds[f + d] for d in (-2, -1, 0, 1, 2)]).max(axis=0), -8, 8)
+        score = np.array([odds[i % 4 == c].mean() for c in range(4)])
+        ones.add(int(score.argmax()))
+        if len(ones) > 1 or np.sort(score)[-1] - np.sort(score)[-2] < 1.5:
+            return None
+    beats, bpm, steady = beat_grid(beat_odds, mix, duration, rate)
+    if not steady:
+        return None
+    return beats, bpm, np.flatnonzero(np.round((beats - first) / period).astype(int) % 4 == ones.pop())
+
+
 def bar_starts(beats, down_odds):
     """Indexes of the beats that start a bar: the best path through a count of
     four, which may skip (an extra half bar) only on strong evidence."""

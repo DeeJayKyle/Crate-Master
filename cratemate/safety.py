@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -31,7 +32,67 @@ def later(name: str):
 
 # ── writing ─────────────────────────────────────────────────────────────────
 
+_files = {"read": {}, "write": set()}
+_files_free = threading.Condition()
+
+
+@contextlib.contextmanager
+def reading(path: Path):
+    """While a file is read here, renaming or replacing it waits (Windows refuses it)."""
+    k = os.path.normcase(str(path))
+    with _files_free:
+        _files_free.wait_for(lambda: k not in _files["write"], 60)
+        _files["read"][k] = _files["read"].get(k, 0) + 1
+    try:
+        yield
+    finally:
+        with _files_free:
+            _files["read"][k] -= 1
+            if not _files["read"][k]:
+                del _files["read"][k]
+            _files_free.notify_all()
+
+
+@contextlib.contextmanager
+def changing(path: Path):
+    """Wait until nobody reads this file, and keep readers away meanwhile."""
+    k = os.path.normcase(str(path))
+    with _files_free:
+        _files_free.wait_for(lambda: k not in _files["read"] and k not in _files["write"], 60)
+        _files["write"].add(k)
+    try:
+        yield
+    finally:
+        with _files_free:
+            _files["write"].discard(k)
+            _files_free.notify_all()
+
+
+_doing: dict = {}
+
+
+@contextlib.contextmanager
+def alone(key: str):
+    """The same work isn't done twice at once: the second waits, then finds the result."""
+    with _files_free:
+        mine = _doing.setdefault(key, [threading.Lock(), 0])
+        mine[1] += 1
+    try:
+        with mine[0]:
+            yield
+    finally:
+        with _files_free:
+            mine[1] -= 1
+            if not mine[1]:
+                _doing.pop(key, None)
+
+
 def _swap_in(tmp: Path, path: Path) -> None:
+    with changing(path):
+        _replace(tmp, path)
+
+
+def _replace(tmp: Path, path: Path) -> None:
     for wait in (0.05, 0.15, 0.4, None):  # virus scanners hold new files for a moment
         try:
             os.replace(tmp, path)

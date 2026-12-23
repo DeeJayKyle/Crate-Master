@@ -432,7 +432,7 @@ jobs:
           $dir = Join-Path $env:LOCALAPPDATA "CrateMate"
           Get-ChildItem $dir
           foreach ($f in "CrateMate.exe","cratemate-engine.exe","ffmpeg.exe","ffprobe.exe",
-                         "models\htdemucs.onnx","models\beat_this.onnx","models\sections-0.onnx","models\filters.npz") {
+                         "models\htdemucs.onnx","models\beat_this.onnx","models\beat_this.int8.onnx","models\sections-0.onnx","models\filters.npz") {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "installed app is missing $f" }
           }
           # The installed engine must answer the app's protocol and find FFmpeg.

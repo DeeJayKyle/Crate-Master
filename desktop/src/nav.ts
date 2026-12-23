@@ -28,7 +28,7 @@ export const PAGES: PageDef[] = [
   },
   { id: "backups", title: "Serato backups", short: "Gig Snapshot, and every backup of your crates with one click to restore.", icon: DatabaseBackup, tasks: ["serato_backup", "serato_restore", "gig_backup"] },
   { id: "similar", title: "Sound-alikes", short: "Tracks that sound like one you pick, or fit a crate.", icon: AudioLines, tasks: ["sound"] },
-  { id: "history", title: "History & trash", short: "Undo any change, restore or empty the trash.", icon: History, tasks: ["undo", "empty_trash"] },
+  { id: "history", title: "History & trash", short: "Undo any change, restore or empty the trash.", icon: History, tasks: ["undo", "empty_trash", "look_after"] },
   { id: "settings/general", title: "General", short: "Where your music lives, the Gemini key and the look.", icon: Settings },
   { id: "settings/genres", title: "Global genres & countries", short: "Every genre with its country, other names, and how genre crates are grouped.", icon: Globe, tasks: ["link_countries"] },
   { id: "settings/cues", title: "Cues & tempo", short: "The tempo range and section colours.", icon: SwatchBook },

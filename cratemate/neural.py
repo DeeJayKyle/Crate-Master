@@ -4,6 +4,7 @@ and All-In-One (sections). They run through ONNX Runtime: on any graphics card
 
 packaging/export_models.py makes the model files from the original weights."""
 
+import contextlib
 import math
 import os
 import subprocess
@@ -17,6 +18,7 @@ from .core import _SCRIPT_DIR, _SUBPROCESS_FLAGS, _tool_path, ffmpeg_install_hin
 SR = 44100
 STEMS = ("drums", "bass", "other", "vocals")       # the order htdemucs gives them in
 _SPLIT_FILE, _BEAT_FILE, _FILTER_FILE = "htdemucs.onnx", "beat_this.onnx", "filters.npz"
+_BEAT_SMALL = "beat_this.int8.onnx"   # the same model with smaller numbers: faster on a processor
 _SECTION_FILES = "sections-*.onnx"
 SECTION_FPS, BEAT_FPS = 100, 50
 
@@ -97,6 +99,12 @@ def _load(name: str, providers: list):
     if "DmlExecutionProvider" in providers:   # DirectML's own requirements
         o.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     # The small section models have thousands of tiny steps: quicker on the CPU.
+    if name == "beat" and "Dml" not in providers[0] and "CUDA" not in providers[0]:
+        # One core for each piece of music, and as many pieces at once as there are cores:
+        # that gets more done than all cores on one piece.
+        o.intra_op_num_threads = 1
+        small = folder / _BEAT_SMALL
+        files = _BEAT_SMALL if small.is_file() else files
     open_ = lambda f, p: ort.InferenceSession(str(f), o, providers=p)  # noqa: E731
     if name == "sections":
         return [open_(f, ["CPUExecutionProvider"]) for f in sorted(folder.glob(_SECTION_FILES))]
@@ -108,29 +116,39 @@ def _run(name: str, feeds: dict) -> list:
     is given up for the processor, for the rest of the run."""
     import numpy as np
     while True:
-        if name not in _sessions:  # each model is loaded when it is first needed
-            for mode, providers in _providers():
-                if mode in _mode.get("failed", ()):
-                    continue
-                try:
-                    _sessions[name] = _load(name, providers)
-                    _mode["name"] = mode
-                    break
-                except ValueError:
-                    raise
-                except Exception:  # noqa: BLE001 — a driver problem: try the next
-                    if mode == "CPU":
-                        raise
+        with _lock:
+            _open_session(name)
+            session, mode = _sessions[name], _mode["name"]
         try:
-            out = _sessions[name].run(None, feeds)
+            # A graphics card does one thing at a time; the processor's beat pieces run side by side.
+            with contextlib.nullcontext() if name == "beat" and mode == "CPU" else _lock:
+                out = session.run(None, feeds)
             if all(np.isfinite(o).all() for o in out):
                 return out
             raise RuntimeError("the graphics card gave no usable result")
         except Exception:  # noqa: BLE001
-            if _mode["name"] == "CPU":
+            if mode == "CPU":
                 raise
-            _mode.setdefault("failed", set()).add(_mode["name"])
-            _sessions.clear()
+            with _lock:
+                if _mode["name"] == mode:
+                    _mode.setdefault("failed", set()).add(mode)
+                    _sessions.clear()
+
+
+def _open_session(name: str) -> None:
+    if name not in _sessions:  # each model is loaded when it is first needed
+        for mode, providers in _providers():
+            if mode in _mode.get("failed", ()):
+                continue
+            try:
+                _sessions[name] = _load(name, providers)
+                _mode["name"] = mode
+                break
+            except ValueError:
+                raise
+            except Exception:  # noqa: BLE001 — a driver problem: try the next
+                if mode == "CPU":
+                    raise
 
 
 def decode_stereo(filepath: str | Path, max_secs: float):
@@ -236,8 +254,26 @@ def _filters() -> dict:
     return _bank
 
 
-def beat_odds(sig, rate: int = SR):
-    """Beat and downbeat odds (logits, 50 per second) of a mono float signal."""
+_beat_pool: list = []
+
+
+def _side_by_side(fn, items) -> None:
+    """On the processor several at once, on a graphics card one after the other."""
+    import concurrent.futures
+    if hardware_mode() != "CPU":
+        for x in items:
+            fn(x)
+        return
+    with _lock:
+        if not _beat_pool:
+            _beat_pool.append(concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2, thread_name_prefix="cm-beat"))
+    list(_beat_pool[0].map(fn, items))
+
+
+def beat_odds(sig, rate: int = SR, enough=None):
+    """Beat and downbeat odds (logits, 50 per second) of a mono float signal. With
+    ``enough`` three half minutes are heard first; when ``enough(beat, down, spans)``
+    says they settle it, the rest stays at -1000."""
     import numpy as np
     import soxr
     from scipy import fft
@@ -246,22 +282,34 @@ def beat_odds(sig, rate: int = SR):
         x = soxr.resample(x, rate, 22050)
     x = np.pad(x, (512, 512), mode="reflect")
     frames = np.lib.stride_tricks.sliding_window_view(x, 1024)[::441]
-    mag = np.abs(fft.rfft(frames * _hann(1024), axis=-1, workers=-1)) / math.sqrt(1024)
-    spec = np.log1p(1000 * (mag @ _filters()["mel"])).astype(np.float32)
     size, edge = 1500, 6
-    n = len(spec)
+    n = len(frames)
     beat, down = np.full(n, -1000, np.float32), np.full(n, -1000, np.float32)
     starts = list(range(-edge, n - edge, size - 2 * edge))
     if n > size - 2 * edge:
         starts[-1] = n - (size - edge)
-    for a in reversed(starts):  # where pieces overlap, the earlier one counts
-        part = np.zeros((size, spec.shape[1]), np.float32)
+    # Where the last two pieces overlap, the earlier one counts.
+    ends = [min(a + size - edge, n) for a in starts]
+    spans = [(max(a + edge, 0, ends[k - 1] if k else 0), ends[k]) for k, a in enumerate(starts)]
+
+    def hear(k: int) -> None:
+        a = starts[k]
         lo, hi = max(a, 0), min(a + size, n)
-        part[lo - a:hi - a] = spec[lo:hi]
-        with _lock:
-            b, d = _run("beat", {"spec": part[None]})
-        lo2, hi2 = max(a + edge, 0), min(a + size - edge, n)
-        beat[lo2:hi2], down[lo2:hi2] = b[0][lo2 - a:hi2 - a], d[0][lo2 - a:hi2 - a]
+        mag = np.abs(fft.rfft(frames[lo:hi] * _hann(1024), axis=-1)) / math.sqrt(1024)
+        part = np.zeros((size, 128), np.float32)
+        part[lo - a:hi - a] = np.log1p(1000 * (mag @ _filters()["mel"]))
+        b, d = _run("beat", {"spec": part[None]})
+        lo, hi = spans[k]
+        beat[lo:hi], down[lo:hi] = b[0][lo - a:hi - a], d[0][lo - a:hi - a]
+
+    _filters()
+    first: list[int] = []
+    if enough and len(starts) > 3:
+        first = sorted({round((len(starts) - 1) * x) for x in (0.25, 0.5, 0.75)})
+        _side_by_side(hear, first)
+        if enough(beat, down, [spans[k] for k in first]):
+            return beat, down
+    _side_by_side(hear, [k for k in range(len(starts)) if k not in first])
     return beat, down
 
 

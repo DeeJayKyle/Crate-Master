@@ -372,3 +372,19 @@ def test_command_line(downloads, lib, capsys):  # noqa: F811
     assert list(lib.rglob("*.mp3"))
     with pytest.raises(SystemExit):
         cm.main(["/nowhere/at/all"])
+
+
+def test_songs_are_listened_to_while_tags_are_searched(downloads, lib, offline, monkeypatch):  # noqa: F811
+    offline.known[("DJ Someone", "Big Tune")] = {"genre": "House", "year": "2020"}
+    heard = []
+    real = cm.tracksense._analyze
+    monkeypatch.setattr(cm.tracksense, "_analyze", lambda f, *a: heard.append(f.name) or real(f, *a))
+    cm.run_autopilot([str(downloads)])
+    ahead = cm.tracksense.ListenAhead()
+    f = next(lib.glob("*.mp3"))
+    ahead.add(f)
+    ahead._pool.shutdown(wait=True)
+    assert set(heard) == {f.name}                          # under its final name only
+    ahead.close(now=True)
+    ahead.add(f)                                           # stopped: takes nothing on
+    assert ahead._stop.is_set()

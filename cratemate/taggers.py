@@ -12,6 +12,7 @@ from pathlib import Path
 
 
 from .core import (
+    HOOKS, OperationCancelled,
     requests,
     CONFIG_DIR, C_BOLD, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, GEMINI_API_KEY,
     GEMINI_BATCH_SIZE, GEMINI_MODEL, _DEDUP_FEAT, _DEDUP_MIX, _DEDUP_NORM, _SUBPROCESS_FLAGS,
@@ -565,6 +566,14 @@ Reply with only a JSON object, no other text:
 """
 
 
+# Several songs in one request: the same questions, one answer for each.
+GOOGLE_BATCH_PROMPT = "Search Google for each of these {count} music tracks. Search for every one " \
+    "separately, and report the details of each.\n{songs}\n\nReply with only a JSON array holding one object " \
+    "per track, no other text:\n[{{\"n\": 1, " + GOOGLE_SEARCH_PROMPT.split("no other text:\n{{", 1)[1].replace(
+        "}}\n", "}}, ...]\n- n: the number of the track in the list above.\n", 1).replace(
+        'reply {{"found": false}}', 'answer {{"n": 1, "found": false}} for it')
+GOOGLE_SONGS = 5          # songs in one request; more, and Gemini searches for only some of them
+
 # Google lookups run ahead of the file being processed, several at a time
 # (prefetch_google), so most files find their answer already waiting.
 GOOGLE_PARALLEL = int(os.environ.get("CRATEMATE_GOOGLE_PARALLEL", "4") or 4)
@@ -583,7 +592,9 @@ GOOGLE_DEEP_PROMPT = GOOGLE_SEARCH_PROMPT.replace(
     "accents removed).")
 
 # Waits (seconds) before retrying Google after "too many requests" or a server error.
-GOOGLE_RETRY_WAITS = (2, 6, 15)
+# Its limits count per minute, so after these there is room again.
+GOOGLE_RETRY_WAITS = (2, 6, 15, 30, 45)
+GOOGLE_PATIENCE = sum(GOOGLE_RETRY_WAITS)
 
 
 def _google_key(artist_q: str, title_q: str, deep: bool = False) -> str:
@@ -602,26 +613,30 @@ def _google_query(artist_q: str, title_q: str, deep: bool = False) -> list:
         return cached
     with _google_lock:
         fut = _google_inflight.get(cache_key)
+    if fut is None and _catalog_cache_get(cache_key) is not None:
+        return _catalog_cache_get(cache_key)  # it came in just now
     if fut is not None:  # already being looked up ahead: wait for that answer
         try:
-            return fut.result(timeout=60) or []
+            return fut.result(timeout=GOOGLE_PATIENCE + 60) or []
         except Exception:
             return []
-    return _google_fetch(artist_q, title_q, cache_key, deep)
+    return _google_fetch_inner(artist_q, title_q, cache_key, deep)
 
 
 def prefetch_google(pairs) -> None:
-    """Start Google lookups for upcoming (artist, title) pairs, GOOGLE_PARALLEL
-    at a time, so the answers are ready when each file is reached."""
+    """Start Google lookups for upcoming (artist, title) pairs, GOOGLE_SONGS in each
+    request and GOOGLE_PARALLEL requests at a time, so the answers are ready when
+    each file is reached."""
     if (not GEMINI_API_KEY or _catalog_state["google_disabled"]
             or "Google Search" not in [n for n, _ in _active_tag_sources()]):
         return
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import Future, ThreadPoolExecutor
     pool = _google_prefetch.get("pool")
     if pool is None:
         pool = ThreadPoolExecutor(max_workers=max(1, GOOGLE_PARALLEL),
                                   thread_name_prefix="cm-google-ahead")
         _google_prefetch["pool"] = pool
+    songs = []
     for artist, title in pairs:
         if not title:
             continue
@@ -633,7 +648,50 @@ def prefetch_google(pairs) -> None:
         with _google_lock:
             if key in _google_inflight:
                 continue
-            _google_inflight[key] = pool.submit(_google_fetch, a, title, key)
+            _google_inflight[key] = Future()
+        songs.append((a, title, key))
+    for i in range(0, len(songs), GOOGLE_SONGS):
+        pool.submit(_google_fetch_many, songs[i:i + GOOGLE_SONGS])
+
+
+def _google_fetch_many(songs: list[tuple[str, str, str]]) -> None:
+    """One request for several songs. What it doesn't answer clearly is asked on its own."""
+    got: dict[str, list] = {}
+    try:
+        if len(songs) > 1 and not _catalog_state["google_disabled"]:
+            prompt = GOOGLE_BATCH_PROMPT.format(
+                count=len(songs), genres=", ".join(get_genre_list()), styles=google_styles(),
+                moods=", ".join(MOODS), songs="\n".join(
+                    f"{n}. Artist: {a or '(unknown)'} | Title: {t}" for n, (a, t, _) in enumerate(songs, 1)))
+            rows = _google_ask(prompt, many=True)
+            for row in rows if isinstance(rows, list) else ():
+                n = row.get("n") if isinstance(row, dict) else None
+                if not str(n).isdigit() or not 0 < int(n) <= len(songs):
+                    continue
+                _, title, key = songs[int(n) - 1]
+                if row.get("found") and _title_similarity(strip_version_info(str(row.get("title") or "")),
+                                                          strip_version_info(title)) < 0.5:
+                    continue  # the numbers got mixed up
+                got[key] = _google_record(row)
+                _catalog_cache_put(key, got[key])
+    except Exception as e:  # noqa: BLE001 — each is asked on its own then
+        print(f"    Google Search (AI) failed: {str(e)[:120]}")
+    for _, _, key in songs:  # those that have an answer needn't wait for the rest
+        if key in got:
+            _google_answered(key, got[key])
+    for a, t, key in songs:
+        if key not in got:
+            try:
+                _google_answered(key, _google_fetch_inner(a, t, key))
+            except Exception:  # noqa: BLE001
+                _google_answered(key, [])
+
+
+def _google_answered(key: str, results: list) -> None:
+    with _google_lock:
+        fut = _google_inflight.pop(key, None)
+    if fut is not None and not fut.done():
+        fut.set_result(results)
 
 
 def stop_google_prefetch() -> None:
@@ -643,16 +701,11 @@ def stop_google_prefetch() -> None:
     if pool is not None:
         pool.shutdown(wait=False, cancel_futures=True)
     with _google_lock:
-        for k in [k for k, f in _google_inflight.items() if f.cancelled()]:
-            del _google_inflight[k]
-
-
-def _google_fetch(artist_q: str, title_q: str, cache_key: str, deep: bool = False) -> list:
-    try:
-        return _google_fetch_inner(artist_q, title_q, cache_key, deep)
-    finally:
-        with _google_lock:
-            _google_inflight.pop(cache_key, None)
+        left = list(_google_inflight.values())
+        _google_inflight.clear()
+    for fut in left:
+        if not fut.done():
+            fut.set_result([])
 
 
 # The strict answer format (structured output) for Google Search (AI).
@@ -673,109 +726,194 @@ GOOGLE_ANSWER_SCHEMA = {
 }
 
 
-def _google_post(prompt: str, structured: bool = True):
+class _Gate:
+    """All Google requests go through here: a few at a time and, once Google says
+    "too many requests", slower for everyone until it is content again."""
+
+    def __init__(self):
+        self.lock, self.slots = threading.Lock(), threading.BoundedSemaphore(max(1, GOOGLE_PARALLEL))
+        self.reset()
+
+    def reset(self) -> None:
+        self.until, self.gap, self.told = 0.0, 0.0, False
+
+    def turn(self) -> None:
+        while True:
+            with self.lock:
+                now = time.monotonic()
+                if now >= self.until:
+                    self.until = now + self.gap
+                    return
+                left = self.until - now
+            time.sleep(min(left, 0.5))
+            if _catalog_state["google_disabled"]:
+                return
+
+    def refused(self, wait: float) -> None:
+        with self.lock:
+            self.until = max(self.until, time.monotonic() + wait)
+            self.gap = min(6.0, max(0.5, self.gap * 2)) if wait else 0.0
+            told, self.told = self.told, True
+        if not told:
+            print("    Google Search (AI) is at its limit for the moment: going slower, no song is left out")
+
+    def answered(self) -> None:
+        with self.lock:
+            self.gap = self.gap * 0.85 if self.gap > 0.1 else 0.0
+
+
+_google_gate = _Gate()
+
+
+def _google_wait(resp, wait: float) -> float | None:
+    """How long Google wants us to wait; None when its limit for today is used up."""
+    try:
+        wait = max(wait, min(60, int(resp.headers.get("Retry-After", 0))))
+    except (TypeError, ValueError, AttributeError):
+        pass
+    try:
+        details = (resp.json().get("error") or {}).get("details") or []
+        if any("perday" in str(v.get("quotaId", "")).lower() for d in details for v in d.get("violations") or ()):
+            return None
+        asked = [float(str(d["retryDelay"]).rstrip("s")) for d in details if d.get("retryDelay")]
+        return max([wait, *(min(60.0, a) for a in asked)])
+    except (AttributeError, TypeError, ValueError):
+        return wait
+
+
+def _google_post(prompt: str, structured: bool = True, many: bool = False):
     """POST one grounded request; retries "too many requests" (429) and
-    server errors (5xx), honouring Retry-After. Returns the response.
+    server errors (5xx), as long as Google asks to wait. Returns the response.
     `structured` asks for the strict answer format (GOOGLE_ANSWER_SCHEMA)."""
     config = {"temperature": 0}
     if structured:
-        config.update(responseMimeType="application/json",
-                      responseSchema=GOOGLE_ANSWER_SCHEMA)
+        row = GOOGLE_ANSWER_SCHEMA
+        config.update(responseMimeType="application/json", responseSchema=row if not many else {
+            "type": "ARRAY", "items": {**row, "properties": {"n": {"type": "INTEGER"}, **row["properties"]},
+                                       "required": ["n", "found"]}})
     resp = None
-    for wait in (0,) + tuple(GOOGLE_RETRY_WAITS):
-        if wait:
-            if resp is not None:
-                try:
-                    wait = max(wait, min(30, int(resp.headers.get("Retry-After", 0))))
-                except (TypeError, ValueError, AttributeError):
-                    pass
-            time.sleep(wait)
+    for n, wait in enumerate((*GOOGLE_RETRY_WAITS, None)):
+        _google_gate.turn()
         if _catalog_state["google_disabled"]:
             return None
-        resp = requests.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{GEMINI_MODEL}:generateContent",
-            headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
-            json={"contents": [{"parts": [{"text": prompt}]}],
-                  "tools": [{"google_search": {}}],
-                  "generationConfig": config},
-            timeout=25,
-        )
-        if resp.status_code != 429 and resp.status_code < 500:
+        with _google_gate.slots:
+            resp = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{GEMINI_MODEL}:generateContent",
+                headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
+                json={"contents": [{"parts": [{"text": prompt}]}],
+                      "tools": [{"google_search": {}}],
+                      "generationConfig": config},
+                timeout=60 if many else 25,
+            )
+        if resp.status_code == 429:
+            wait = _google_wait(resp, wait) if wait is not None else None
+            if wait is None:
+                return resp
+            _google_gate.refused(wait)
+        elif resp.status_code >= 500:
+            if wait is None or n >= 3:
+                return resp
+            time.sleep(wait)
+        else:
+            _google_gate.answered()
             return resp
     return resp
 
 
-def _google_fetch_inner(artist_q: str, title_q: str, cache_key: str,
-                        deep: bool = False, prompt: str = "") -> list:
+def _google_ask(prompt: str, many: bool = False):
+    """Google's answer as JSON, {} or [] when it holds nothing usable, None when there is none."""
     if _catalog_state["google_disabled"]:
-        return []
-    prompt = prompt or (GOOGLE_DEEP_PROMPT if deep else GOOGLE_SEARCH_PROMPT).format(
-        artist=artist_q or "(unknown)", title=title_q,
-        genres=", ".join(get_genre_list()), styles=google_styles(), moods=", ".join(MOODS))
+        return None
     try:
-        resp = _google_post(prompt, structured=_catalog_state.get("google_structured", True))
+        resp = _google_post(prompt, _catalog_state.get("google_structured", True), many)
         if resp is not None and resp.status_code == 400 \
                 and _catalog_state.get("google_structured", True):
             # This model can't combine a strict answer format with Google
             # Search: ask for plain JSON text from now on.
             _catalog_state["google_structured"] = False
-            resp = _google_post(prompt, structured=False)
+            resp = _google_post(prompt, False, many)
         if resp is None:
-            return []
+            return None
         if resp.status_code == 429:
-            # Still refused after the retries: the quota is used up.
+            # Still refused after all the waiting, or today's limit is used up.
             if not _catalog_state["google_disabled"]:
-                _catalog_state["google_disabled"] = _catalog_state["google_quota"] = True
-                print("    Google Search (AI): Gemini quota reached — skipping it for the rest of this run")
-            return []
+                today = _google_wait(resp, 0) is None
+                _catalog_state["google_disabled"], _catalog_state["google_quota"] = True, "day" if today else True
+                if today:
+                    catalog()["google:rest"] = {"t": int(time.time())}
+                    catalog().save()
+                print("    Google Search (AI): Gemini's limit " + ("for today " if today else "") +
+                      "is reached. Songs without all their tags are searched again later")
+            return None
         if resp.status_code >= 500:
             print(f"    Google Search (AI) is having problems (HTTP {resp.status_code}) — "
-                  f"this track will be retried next time")
-            return []  # not cached: a later run asks again
+                  f"what is missing will be searched again")
+            return None  # not cached: a later run asks again
         resp.raise_for_status()
         cand = (resp.json().get("candidates") or [{}])[0]
     except requests.exceptions.HTTPError as e:
         # The key or model was refused: every request would fail the same way.
         if _catalog_state["google_disabled"]:
-            return []
+            return None
         _catalog_state["google_disabled"] = True
         print("    Google Search (AI) unavailable — skipping it for the rest of this run")
         _report_gemini_error(e)
-        return []
+        return None
     except (requests.ConnectionError, requests.Timeout):
         _catalog_state["net_errors"] += 1
         print("    Google Search (AI) didn't answer in time")
-        return []
+        return None
     except Exception as e:
         print(f"    Google Search (AI) failed: {str(e)[:120]}")
-        return []
+        return None
     text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts") or []
                    if isinstance(p, dict))
     grounding = cand.get("groundingMetadata") or {}
-    results: list = []
-    m = re.search(r"\{.*\}", text, re.DOTALL)
-    try:
-        data = json.loads(m.group(0)) if m else {}
-    except json.JSONDecodeError:
-        data = {}
+    empty: list | dict = [] if many else {}
     # Only answers that came from an actual Google search are used.
-    searched = bool(grounding.get("groundingChunks") or grounding.get("webSearchQueries"))
-    if isinstance(data, dict) and data.get("found") and searched and data.get("title"):
-        year = str(data.get("year") or "").strip()[:4]
-        if year.isdigit() and int(year) > time.localtime().tm_year:
-            year = ""  # a release year can't be in the future
-        said = google_genre(data)
-        results = [{
-            "trackName": str(data.get("title") or "").strip(),
-            "artistName": str(data.get("artist") or "").strip(),
-            # "Afrobeats / Afro-Pop" → "Afrobeats": always a genre from the list
-            "primaryGenreName": said["genre"],
-            "country": said["country"],
-            "mood": str(data.get("mood") or "").strip(),
-            "releaseDate": year if year.isdigit() else "",
-        }]
-    _catalog_cache_put(cache_key, results)
+    if not (grounding.get("groundingChunks") or grounding.get("webSearchQueries")):
+        return empty
+    m = re.search(r"\[.*\]" if many else r"\{.*\}", text, re.DOTALL)
+    try:
+        data = json.loads(m.group(0)) if m else empty
+    except json.JSONDecodeError:
+        data = empty
+    return data if isinstance(data, type(empty)) else empty
+
+
+def google_rests() -> bool:
+    """Today's searches were used up a short while ago."""
+    return time.time() - (catalog().get("google:rest") or {}).get("t", 0) < 3 * 3600
+
+
+def _google_record(data: dict) -> list:
+    """One song's answer in the form the other sources use."""
+    if not (data.get("found") and data.get("title")):
+        return []
+    year = str(data.get("year") or "").strip()[:4]
+    if year.isdigit() and int(year) > time.localtime().tm_year:
+        year = ""  # a release year can't be in the future
+    said = google_genre(data)
+    return [{
+        "trackName": str(data.get("title") or "").strip(),
+        "artistName": str(data.get("artist") or "").strip(),
+        # "Afrobeats / Afro-Pop" → "Afrobeats": always a genre from the list
+        "primaryGenreName": said["genre"],
+        "country": said["country"],
+        "mood": str(data.get("mood") or "").strip(),
+        "releaseDate": year if year.isdigit() else "",
+    }]
+
+
+def _google_fetch_inner(artist_q: str, title_q: str, cache_key: str,
+                        deep: bool = False, prompt: str = "") -> list:
+    data = _google_ask(prompt or (GOOGLE_DEEP_PROMPT if deep else GOOGLE_SEARCH_PROMPT).format(
+        artist=artist_q or "(unknown)", title=title_q,
+        genres=", ".join(get_genre_list()), styles=google_styles(), moods=", ".join(MOODS)))
+    if data is None:
+        return []
+    _catalog_cache_put(cache_key, _google_record(data))
     return _catalog_cache[cache_key]
 
 
@@ -949,14 +1087,14 @@ TAG_FIELDS = ("genre", "year", "artist", "title", "art_url")
 # a few files at once, and a slow source never builds up a backlog (unstarted
 # requests are cancelled).
 _source_pools: dict = {}
-_SOURCE_WORKERS = {"Google Search": max(1, GOOGLE_PARALLEL)}
+_SOURCE_WORKERS = {"Google Search": 12}  # most only wait for an answer that is on its way (see _Gate)
 
 
 def _source_pool(name: str):
     if name not in _source_pools:
         from concurrent.futures import ThreadPoolExecutor
         _source_pools[name] = ThreadPoolExecutor(
-            max_workers=_SOURCE_WORKERS.get(name, 3), thread_name_prefix=f"cm-{name.replace(' ', '')}")
+            max_workers=_SOURCE_WORKERS.get(name, 5), thread_name_prefix=f"cm-{name.replace(' ', '')}")
     return _source_pools[name]
 
 
@@ -972,6 +1110,7 @@ def reset_source_stats() -> None:
     for k in _catalog_state:
         if k.endswith("_disabled") or k in ("google_quota", "net_errors"):
             _catalog_state[k] = 0 if k == "net_errors" else False
+    _google_gate.reset()
 
 
 def _stat(name: str, **inc) -> None:
@@ -1163,34 +1302,56 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
 
 class LookupAhead:
     """Looks up the next files while earlier ones are being written, several
-    at a time. ``names(file)`` gives (artist, title), or None to skip a file."""
+    at a time, and has Google search for the ones after them in groups.
+    ``names(file)`` gives (artist, title), or None to skip a file."""
 
-    WORKERS = 8
+    WORKERS = 12
+    GOOGLE_AHEAD = GOOGLE_PARALLEL * GOOGLE_SONGS * 2
 
     def __init__(self, files, names):
         from concurrent.futures import ThreadPoolExecutor
         self._files, self._names, self._at = list(files), names, 0
         self._jobs: dict = {}
+        self._who: dict = {}
+        self._group: list = []
+        self._asked = 0
         self._pool = ThreadPoolExecutor(self.WORKERS, thread_name_prefix="cm-lookup")
 
     def _fill(self) -> None:
+        while self._asked < min(len(self._files), self._at + self.GOOGLE_AHEAD):
+            f = self._files[self._asked]
+            self._asked += 1
+            self._who[f] = who = self._names(f)
+            if who:
+                self._group.append(who)
+            if len(self._group) >= GOOGLE_SONGS or self._group and self._asked == len(self._files):
+                prefetch_google(self._group)
+                self._group = []
         while self._at < len(self._files) and len(self._jobs) < self.WORKERS * 2:
             f = self._files[self._at]
             self._at += 1
-            who = self._names(f)
+            who = self._who.pop(f, None)
             if who:
-                self._jobs[f] = (who, [], None)
-                lines = self._jobs[f][1]
+                lines: list = []
                 self._jobs[f] = (who, lines, self._pool.submit(
                     lookup_tags, *who, log=lambda n, r, to=lines: to.append((n, r))))
 
     def get(self, f, artist: str, title: str, log=None) -> dict | None:
         """The match for ``f``; looked up now if it wasn't searched ahead."""
+        from concurrent.futures import TimeoutError
         self._fill()
         who, lines, job = self._jobs.pop(f, (None, [], None))
         if who != (artist, title):
             return lookup_tags(artist, title, log=log)
-        found = job.result()
+        while True:
+            try:
+                found = job.result(timeout=0.3)
+                break
+            except TimeoutError:
+                if job.done():
+                    raise
+                if HOOKS.cancelled and HOOKS.cancelled():  # also while Google makes us wait
+                    raise OperationCancelled() from None
         for name, res in lines if log else ():
             log(name, res)
         return found

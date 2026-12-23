@@ -12,7 +12,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .safety import _write_atomic, later
+from .safety import _write_atomic, changing, later
 from dotenv import dotenv_values
 from dotenv import load_dotenv
 
@@ -413,12 +413,13 @@ def _safe_rename(old: Path, new_name: str) -> Path | None:
         return old
     if new.exists() and not old.samefile(new):
         return None  # a different file already has that name — refuse
-    if new.exists():  # same inode, case-only rename → two-step via temp
-        tmp = old.with_name(".__cmtmp__" + new_name)
-        old.rename(tmp)
-        tmp.rename(new)
-    else:
-        old.rename(new)
+    with changing(old):
+        if new.exists():  # same inode, case-only rename → two-step via temp
+            tmp = old.with_name(".__cmtmp__" + new_name)
+            old.rename(tmp)
+            tmp.rename(new)
+        else:
+            old.rename(new)
     return new
 
 

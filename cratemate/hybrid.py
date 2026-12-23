@@ -11,10 +11,11 @@ import time
 from pathlib import Path
 
 from . import core
+from .safety import reading
 from .core import _SUBPROCESS_FLAGS, _tool_path, ffmpeg_install_hint, requests
 from .moods import MOODS, mood_named
 
-HYBRID_WORKERS = 6              # tracks at once: each waits for the network most of the time
+HYBRID_WORKERS = 8              # tracks at once: each waits for the network most of the time
 HYBRID_MODEL = "gemini-2.5-flash"
 _WAITS = (2, 5, 12, 25)         # seconds between tries when Gemini is busy
 _ASKED = ("Intro", "Verse", "Pre-Chorus", "Chorus", "Post-Chorus", "Bridge", "Instrumental",
@@ -100,13 +101,14 @@ def _session():
 def audio_proxy(filepath: str | Path, max_secs: float) -> tuple[bytes, str]:
     """(sound, type): the track as 32 kbps mono Opus, about 1 MB for 4 minutes. Made in
     memory, without tags or cover. MP3 when this FFmpeg can't write Opus."""
-    for codec, rate, box, mime in (("libopus", "32k", "ogg", "audio/ogg"),
-                                   ("libmp3lame", "48k", "mp3", "audio/mp3")):
+    for codec, rate, box, mime in ((["libopus", "-compression_level", "2"], "32k", "ogg", "audio/ogg"),
+                                   (["libmp3lame"], "48k", "mp3", "audio/mp3")):
         try:
-            r = subprocess.run(
-                [_tool_path("ffmpeg"), "-v", "error", "-i", str(filepath), "-map", "0:a:0", "-map_metadata", "-1",
-                 "-t", str(max_secs), "-ac", "1", "-b:a", rate, "-c:a", codec, "-f", box, "pipe:1"],
-                stdin=subprocess.DEVNULL, capture_output=True, timeout=300, **_SUBPROCESS_FLAGS)
+            with reading(filepath):
+                r = subprocess.run(
+                    [_tool_path("ffmpeg"), "-v", "error", "-i", str(filepath), "-map", "0:a:0", "-map_metadata", "-1",
+                     "-t", str(max_secs), "-ac", "1", "-b:a", rate, "-c:a", *codec, "-f", box, "pipe:1"],
+                    stdin=subprocess.DEVNULL, capture_output=True, timeout=300, **_SUBPROCESS_FLAGS)
         except FileNotFoundError:
             raise ValueError(f"FFmpeg not found. {ffmpeg_install_hint()}") from None
         except (OSError, subprocess.TimeoutExpired) as e:

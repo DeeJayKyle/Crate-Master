@@ -14,7 +14,7 @@ from .core import (
 )
 from .media import open_media
 from .undo import UndoLog, _save_undo
-from .db import _catalog_cache_get, _db, catalog, edit_tags, library_query, save_catalog_cache
+from .db import _catalog_cache_get, _db, _music_files, catalog, edit_tags, library_query, save_catalog_cache
 from .genres import (
     artist_country, country_named, format_country_genre, normalize_country_genre, remember_country,
     split_country_genre,
@@ -207,18 +207,21 @@ def _pause(progress, i: int, seconds: float) -> None:
         time.sleep(min(0.5, left))
 
 
-def heal_tags(library_dir: str | Path, files: list[Path], names: dict | None = None, sync=(),
-              dry_run: bool = False) -> dict:
+def heal_tags(library_dir: str | Path, files: list[Path] | None = None, names: dict | None = None, sync=(),
+              dry_run: bool = False, fill: bool = False, ready=None) -> dict:
     """Fix tags, then keep trying what is still incomplete. What can't be found is
-    listed (failed_tags) for a later retry. Returns {"tagged", "healed", "failed"}."""
+    listed (failed_tags) for a later retry. ``files``: the whole library without it;
+    ``fill``: only what is empty; ``ready(path)`` hears of files nothing more is written to. Returns {"tagged", "healed", "failed"}."""
     names = dict(names or {})
-    before = {}
-    for f in files:
+    files = _music_files(Path(library_dir)) if files is None else list(files)
+
+    def complete(f: Path) -> None:
         try:
-            before[str(f)] = missing_tags(f)
-        except Exception:  # noqa: BLE001 — reported by fix_tags
-            before[str(f)] = []
-    found = fix_tags(library_dir, dry_run, files, names, sync)
+            if dry_run or not missing_tags(f):
+                ready(f)
+        except Exception:  # noqa: BLE001 — unreadable: handled below
+            pass
+    found = fix_tags(library_dir, dry_run, files, names, sync, fill, complete if ready else None)
     if dry_run:
         return {"tagged": sum(map(bool, found.values())), "healed": 0, "failed": 0}
     now = _where(files)
@@ -239,10 +242,17 @@ def heal_tags(library_dir: str | Path, files: list[Path], names: dict | None = N
         else:
             _forget_failed([f, path])
     if todo:
-        healed = _recover_all(todo)
+        healed = _recover_all(todo, fill)
     save_catalog_cache()
     failed = len({t["path"] for t in failed_tags()} & {str(p) for p in _where(files).values()})
     return {"tagged": sum(map(bool, found.values())), "healed": healed, "failed": failed}
+
+
+def fix_all_tags(library_dir: str | Path, dry_run: bool = False) -> dict:
+    """The tags of the whole library, as one step in History."""
+    from .undo import undo_batch
+    with undo_batch("Fix tags"):
+        return heal_tags(library_dir, dry_run=dry_run)
 
 
 def _where(files) -> dict[str, Path]:
@@ -258,7 +268,7 @@ def _where(files) -> dict[str, Path]:
     return {k: Path(v) for k, v in at.items()}
 
 
-def _recover_all(todo: list) -> int:
+def _recover_all(todo: list, fill: bool = False) -> int:
     """Pass C. Returns how many files got something they lacked."""
     from concurrent.futures import ThreadPoolExecutor
     print(f"\n  {len(todo)} track(s) are still incomplete: searching harder")
@@ -278,17 +288,26 @@ def _recover_all(todo: list) -> int:
     try:
         for round_, wait in enumerate((0, *QUOTA_WAITS), 1):
             if wait:
+                if _catalog_state.get("google_quota") == "day":
+                    break  # waiting a minute doesn't help
                 _pause(progress, 0, wait)
                 _catalog_state["google_disabled"] = _catalog_state["google_quota"] = False
             left = []
             jobs = [pool.submit(recover, p, n, need, count) for p, n, need in todo]
             for i, ((path, name, need), job) in enumerate(zip(todo, jobs), 1):
                 progress.set_message(f"Searching harder: {path.name[:40]}")
-                match = job.result()
+                while True:
+                    try:
+                        match = job.result(timeout=0.5)
+                        break
+                    except TimeoutError:
+                        if job.done():
+                            raise
+                        progress.set_message(f"Searching harder: {path.name[:40]}")  # Cancel works here
                 if match:
                     print(f"\n  {path.name}")
                     at = len(undo)
-                    if _apply_tags(path, name, match, False, undo) == "updated":
+                    if _apply_tags(path, name, match, False, undo, fill=fill) == "updated":
                         healed.add(str(path))
                     path = next((Path(a["dest"]) for a in undo[at:] if a["type"] == "rename"), path)
                 need = missing_tags(path)
@@ -311,7 +330,7 @@ def _recover_all(todo: list) -> int:
                     print(f"\n  {path.name}")
                     match = {"genre": genre, "confidence": 0.6,
                              "from": {"names": "Gemini", "genre": "Gemini"}}
-                    if _apply_tags(path, name, match, False, undo) == "updated":
+                    if _apply_tags(path, name, match, False, undo, fill=fill) == "updated":
                         healed.add(str(path))
                         need.remove("genre")
         offline = _catalog_state["net_errors"] and not any(s["matched"] for s in source_stats())
@@ -319,7 +338,7 @@ def _recover_all(todo: list) -> int:
             lacks = [n for n in need if n != "cover"]
             if lacks:
                 _remember_failed(path, lacks, "Google's limit was reached" if
-                                 _catalog_state.get("google_quota") else "no source knows it"
+                                 _catalog_state.get("google_quota") else NOT_KNOWN
                                  if not offline else "the sources could not be reached")
             else:
                 _forget_failed([path])
@@ -335,10 +354,12 @@ def _recover_all(todo: list) -> int:
 
 # ── WHAT COULDN'T BE FOUND ──────────────────────────────────────────────────
 
-def _remember_failed(path: Path, missing: list[str], reason: str) -> None:
-    print(f"  {C_YELLOW}{path.name}: no {', '.join(missing)} found ({reason}){C_RESET}")
+def _remember_failed(path: Path, missing: list[str], reason: str, quiet: bool = False) -> None:
+    if not quiet:
+        print(f"  {C_YELLOW}{path.name}: no {', '.join(missing)} found ({reason}){C_RESET}")
     catalog().run("INSERT INTO failed_tags VALUES(?,?,?,1,?) ON CONFLICT(path) DO UPDATE SET "
-                  "missing=excluded.missing, reason=excluded.reason, tries=tries+1, t=excluded.t",
+                  "missing=excluded.missing, tries=CASE WHEN reason=excluded.reason THEN tries+1 ELSE 1 END, "
+                  "reason=excluded.reason, t=excluded.t",
                   (str(path), ",".join(missing), reason, int(time.time())))
 
 
@@ -365,6 +386,32 @@ def failed_tags() -> list[dict]:
     return out
 
 
+NOT_KNOWN = "no source knows it"
+# Hours before a search is repeated by itself. A new release is often known a few days later;
+# a limit or a lost connection passes sooner.
+_AGAIN = {True: (24, 7 * 24, 30 * 24), False: (0.5, 2, 6, 24, 24, 72)}
+
+
+def retry_due() -> list[dict]:
+    """Tracks of failed_tags() whose time has come to be searched again."""
+    out = []
+    for t in failed_tags():
+        if "everything" in t["missing"]:
+            continue
+        waits = _AGAIN[t["reason"] == NOT_KNOWN]
+        if t["tries"] <= len(waits) and time.time() - t["t"] >= waits[t["tries"] - 1] * 3600:
+            out.append(t)
+    return out
+
+
+def _forget_empty_answers() -> None:
+    """What was not found before is asked anew, not read from the cache."""
+    from .db import _catalog_cache
+    for k in [k for k, v in _catalog_cache.items() if not v]:
+        del _catalog_cache[k]
+    catalog().run("DELETE FROM cache WHERE data LIKE '%\"r\":[]%'")
+
+
 def retry_failed(dry_run: bool = False) -> dict:
     """Search again for every track on the list."""
     from .core import get_library_dir
@@ -373,12 +420,8 @@ def retry_failed(dry_run: bool = False) -> dict:
     if not files:
         print("  Every track has its tags")
         return {"tagged": 0, "healed": 0, "failed": 0}
-    # What was not found before is asked anew, not read from the cache.
-    from .db import _catalog_cache
-    for k in [k for k, v in _catalog_cache.items() if not v]:
-        del _catalog_cache[k]
     if not dry_run:
-        catalog().run("DELETE FROM cache WHERE data LIKE '%\"r\":[]%'")
+        _forget_empty_answers()
     with undo_batch("Retry missing tags"):
         return heal_tags(get_library_dir(), files, dry_run=dry_run)
 

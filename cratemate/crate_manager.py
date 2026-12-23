@@ -3,12 +3,14 @@ turning folders into crates and back."""
 
 import concurrent.futures
 import hashlib
+import json
 import os
 import re
 import shutil
 import threading
 from pathlib import Path
 
+from . import core
 from .core import (
     C_DIM, C_GREEN, C_RESET, C_YELLOW, TRASH_DIRNAME, _clean_path_input,
     _end_progress, _is_junk_file, _is_within, _path_key, _report, _start_progress,
@@ -20,6 +22,7 @@ from .names import parse_filename, safe_component
 from .undo import UndoLog, _save_undo
 from .db import _db, _music_files, catalog, decade_of, library_query
 from .genres import FAMILIES, UNKNOWN_COUNTRY, get_genre_world
+from .taggers import _gemini_json
 from .loudness import PRINT_KEY, SAME_SOUND, sound_similarity, version_words
 from .dj_export import (
     AUTO_REFRESH, _crate_track, _drive_root, _relink_chunks, _serato_chunk, _serato_chunks,
@@ -448,6 +451,44 @@ class _Finder:
                     out[f] = max(out.get(f, 0), r)
         return sorted(((s, f) for f, s in out.items()), key=lambda y: -y[0])
 
+    def candidates(self, x: dict, most: int = 5) -> list[Path]:
+        """Files of the same length and version whose name shares words with a missing song:
+        for Gemini to choose from. None when the length isn't known, since it is the proof."""
+        import difflib
+        if not x.get("duration"):
+            return []
+        self.songs
+        name = Path(x["path"]).name
+        text = " ".join(_song_key(name)).strip()
+        if x.get("artist") and x.get("title"):
+            text = " ".join(dict.fromkeys(f"{text} {' '.join(_song_key(x['artist'] + ' - ' + x['title'] + '.mp3'))}".split()))
+        words, near = {w for w in text.split() if len(w) > 2 and w in self.words}, {}
+        for w in sorted(words, key=lambda w: len(self.words[w]))[:8]:
+            for i in self.words[w][:3000]:
+                near[i] = near.get(i, 0) + 1
+        out, versions = [], version_words(name)
+        for i in sorted(near, key=near.get, reverse=True)[:60]:
+            other, f, _ = self.plain[i]
+            if version_words(f.name) == versions and self._fits({**x, "size": None}, f, must_know=True):
+                out.append((difflib.SequenceMatcher(None, " ".join(sorted(text.split())), " ".join(sorted(other.split()))).ratio(), f))
+        return [f for r, f in sorted(out, key=lambda y: -y[0])[:most] if r >= 0.35]
+
+    def find_all(self, missing: list[dict], step) -> list[tuple[Path | None, str, Path | None]]:
+        """find() for each; Gemini decides where names alone leave a doubt."""
+        out, unsure = [], []
+        for i, x in enumerate(missing):
+            step(i, Path(x["path"]).name[:40])
+            out.append(self.find(x))
+            if out[-1][0] is None and core.GEMINI_API_KEY and (files := self.candidates(x)):
+                unsure.append((i, x, files))
+        for at in range(0, len(unsure), 40):
+            step(len(missing) - 1, "Gemini compares the names")
+            some = unsure[at:at + 40]
+            for n, k in _same_songs([(x, files) for _, x, files in some]).items():
+                i, _, files = some[n]
+                out[i] = (files[k], "gemini", None)
+        return out
+
     def _by_sound(self, x: dict, versions) -> Path | None:
         """By the fingerprint of the sound, when both were compared before."""
         mine = (catalog().get(f"{PRINT_KEY}{x['path']}") or {}).get("fp")
@@ -465,6 +506,29 @@ class _Finder:
                     if abs(p["duration"] - mine["duration"]) <= 3 and version_words(f.name) == versions),
                    default=(0, None), key=lambda y: y[0])
         return best[1] if best[0] >= SAME_SOUND else None
+
+
+def _same_songs(asked: list[tuple[dict, list[Path]]]) -> dict[int, int]:
+    """Which file is which song, by Gemini: {number of the song: number of its file}.
+    The files have the right length already, so a name is all there is to judge."""
+    songs = [{"n": n, "song": Path(x["path"]).stem, "artist": x.get("artist") or "", "title": x.get("title") or "",
+              "files": [f.stem for f in files]} for n, (x, files) in enumerate(asked)]
+    try:
+        got = _gemini_json(
+            "A DJ's software lost these songs. For each, which of the files is the same recording: the same artist, "
+            "song and version (remix, edit, clean or dirty, live)? Names may be misspelled, shortened, in another "
+            "order, or hold track numbers and website names. A different song by the same artist is NOT it. When "
+            'unsure, say -1. Answer with a JSON list: [{"n": number of the song, "file": index in files from 0, or -1}]\n'
+            + json.dumps(songs, ensure_ascii=False))
+    except ValueError as e:
+        print(f"  {C_YELLOW}Unclear names weren't compared: {e}{C_RESET}")
+        return {}
+    out = {}
+    for r in got if isinstance(got, list) else ():
+        n, k = (r.get("n"), r.get("file")) if isinstance(r, dict) else (None, None)
+        if type(n) is int and type(k) is int and 0 <= n < len(asked) and 0 <= k < len(asked[n][1]):
+            out[n] = k
+    return out
 
 
 def copy_file(src: Path, dest: Path) -> dict:
@@ -489,7 +553,7 @@ def copy_file(src: Path, dest: Path) -> dict:
 
 
 _HOW = {"name": "same file name", "song": "same artist and title", "similar": "similar name, same length",
-        "sound": "same sound"}
+        "sound": "same sound", "gemini": "matched by Gemini, same length"}
 
 
 @after_serato("Fix missing songs")
@@ -521,12 +585,13 @@ def repair_missing_crate_tracks(crates: list[str] | None = None, search_dirs: li
             if not r.is_dir():
                 raise ValueError(f"Folder not found: {r}")
         finder = _Finder(_find_music(roots or get_scan_roots()))
-        bar = _start_progress(len(missing), "Matching songs" if dry_run or relink else "Restoring songs")
+        bar = _start_progress(len(missing), "Matching songs")
         try:
+            hits = finder.find_all(missing, bar.update)
             for i, x in enumerate(missing, 1):
                 want = Path(x["path"])
                 bar.update(i - 1, want.name[:40])
-                f, how, maybe = finder.find(x)
+                f, how, maybe = hits[i - 1]
                 row = {"path": x["path"], "name": want.name, "how": _HOW.get(how, ""),
                        "found": str(f or ""), "maybe": str(maybe or ""), "state": "missing",
                        "crates": [c.stem.replace("%%", " › ") for c in x["crates"]]}

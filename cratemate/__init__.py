@@ -10,7 +10,7 @@ import types
 
 _MODULES = ("safety", "core", "media", "names", "jobs", "undo", "db", "genres", "moods", "taggers", "audio_quality", "loudness", "importer", "dj_export",
             "serato_db", "crates", "crate_manager", "crate_command", "hybrid", "tracksense", "exports", "playlists", "assistant",
-            "drops", "healing", "pipeline", "player", "cli")
+            "drops", "healing", "pipeline", "caretaker", "player", "cli")
 
 
 class _Package(types.ModuleType):
