@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { engine, EngineMessage, isTauri } from "./engine";
 
-export type KeyName = "GEMINI_API_KEY";
+export type KeyName = "GEMINI_API_KEY" | "ACOUSTID_API_KEY" | "DISCOGS_TOKEN";
 export type GoogleMode = "race" | "save";
 
 export interface CueRule {
@@ -18,7 +18,9 @@ export interface AppState {
   track_count: number;
   config_dir: string;
   keys: Record<KeyName, { set: boolean; masked: string; builtin?: boolean }>;
-  tag_sources: { disabled: string[]; google_mode: GoogleMode };
+  tag_sources: { disabled: string[]; google_mode: GoogleMode; fingerprint_all?: boolean };
+  fingerprint?: { fpcalc: boolean; on: boolean };
+  neural?: { ready: boolean; hardware: string };
   genres: { list: string[]; default: boolean };
   ffmpeg: boolean;
   ffmpeg_hint: string;
@@ -329,6 +331,15 @@ export async function setTagSourcesDisabled(disabled: string[]) {
 export async function setGoogleMode(google_mode: GoogleMode) {
   try {
     await engine.call("set_tag_sources", { google_mode });
+    await refresh();
+  } catch (e) {
+    toast({ tone: "error", title: "Couldn't save that", body: (e as Error).message });
+  }
+}
+
+export async function setFingerprintAll(fingerprint_all: boolean) {
+  try {
+    await engine.call("set_tag_sources", { fingerprint_all });
     await refresh();
   } catch (e) {
     toast({ tone: "error", title: "Couldn't save that", body: (e as Error).message });

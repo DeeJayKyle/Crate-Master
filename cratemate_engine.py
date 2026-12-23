@@ -281,6 +281,8 @@ class Engine:
             "ffmpeg_hint": cm.ffmpeg_install_hint(),
             "numpy": cm._check_numpy() is not None,
             "librosa": importlib.util.find_spec("librosa") is not None,
+            "neural": {"ready": cm.neural.neural_ready(), "hardware": cm.neural.hardware_mode()},
+            "fingerprint": {"fpcalc": cm.fpcalc_ready(), "on": cm.fingerprint_on()},
             "cue_presets": {"builtin": cm.CUE_PRESETS, "custom": cm.custom_cue_presets()},
             "section_colors": cm.section_colors(),
             "section_defaults": cm.SECTION_COLORS,
@@ -315,12 +317,14 @@ class Engine:
 
     def m_set_tag_sources(self, p):
         """Switch tag sources on or off and choose how Google is used:
-        {"disabled": [names...], "google_mode": "race" | "save"} (either)."""
+        {"disabled": [names...], "google_mode": "race" | "save",
+        "fingerprint_all": bool} (any of them)."""
         disabled = p.get("disabled")
         if disabled is not None and not (
                 isinstance(disabled, list) and all(isinstance(x, str) for x in disabled)):
             raise ValueError("disabled must be a list of source names")
-        return cm.set_tag_source_settings(disabled=disabled, google_mode=p.get("google_mode"))
+        return cm.set_tag_source_settings(disabled=disabled, google_mode=p.get("google_mode"),
+                                          fingerprint_all=p.get("fingerprint_all"))
 
     def m_set_genres(self, p):
         """Save the genre list: {"genres": [names...]}; an empty list or
@@ -630,6 +634,26 @@ def serve() -> None:
         time.sleep(0.05)
 
 
+def _check_models() -> None:
+    """Half a minute of made-up music through the whole analysis."""
+    import numpy as np
+    from cratemate import neural, structure
+    sr, bpm = neural.SR, 120
+    t = np.arange(sr * 40) / sr
+    beat = (t * bpm / 60) % 1
+    kick = np.sin(2 * np.pi * 55 * t) * np.exp(-beat * 9)
+    hat = np.random.default_rng(1).normal(size=len(t)) * np.exp(-((beat + 0.5) % 1) * 30) * 0.2
+    pad = 0.15 * sum(np.sin(2 * np.pi * f * t) for f in (220, 277.2, 329.6))
+    y = np.stack([0.6 * kick + hat + pad] * 2).astype(np.float32)
+    start = time.time()
+    heard = neural.listen(y)
+    ts = structure.analyse(heard, y.mean(axis=0))
+    if abs(ts["bpm"] - bpm) > 0.1:
+        raise SystemExit(f"wrong tempo: {ts['bpm']}")
+    print(f"models OK on {neural.hardware_mode()}: {ts['bpm']} BPM, "
+          f"{len(ts['downbeats'])} bars, {time.time() - start:.0f}s")
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     if "--version" in argv:
@@ -644,6 +668,9 @@ def main(argv: list[str] | None = None) -> None:
         _, beats = librosa.beat.beat_track(onset_envelope=onset, sr=22050)
         cm._vocal_activity(librosa, np.abs(librosa.stft(y)), librosa.fft_frequencies(sr=22050))
         print(f"audio OK, {len(beats)} beats")
+        return
+    if "--check-models" in argv:  # packaging test: the listening models really run
+        _check_models()
         return
     if "--serve" in argv:
         serve()

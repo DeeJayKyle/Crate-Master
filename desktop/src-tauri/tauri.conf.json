@@ -48,8 +48,12 @@
     "externalBin": [
       "binaries/cratemate-engine",
       "binaries/ffmpeg",
-      "binaries/ffprobe"
+      "binaries/ffprobe",
+      "binaries/fpcalc"
     ],
+    "resources": {
+      "models/": "models/"
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"

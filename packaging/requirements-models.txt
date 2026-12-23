@@ -1,0 +1,9 @@
+# Only for packaging/export_models.py (torch: the CPU build is enough)
+torch>=2.8
+torchaudio>=2.8
+onnx>=1.17
+onnxscript>=0.5
+onnxruntime>=1.20
+demucs-infer==4.4.0
+beat-this==1.1.0
+all-in-one-infer==3.1.0

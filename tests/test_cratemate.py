@@ -860,7 +860,8 @@ def test_switched_off_sources_are_not_asked(cm, monkeypatch):
     finished = _racers(cm, monkeypatch, {"YouTube": _src("YouTube", genre="House")},
                        order=["YouTube"])
     st = cm.set_tag_source_settings(disabled=["Google Search", "Spotify"])
-    assert st == {"disabled": ["Google Search"], "google_mode": "race"}   # unknown names dropped
+    assert st == {"disabled": ["Google Search"], "google_mode": "race",
+                  "fingerprint_all": False}   # unknown names dropped
     cm.lookup_tags("A", "B")
     import time
     time.sleep(0.5)

@@ -27,7 +27,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { RunResults } from "./results";
-import { AppState, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setGenres, setGoogleMode, setKey, setLibrary, setTagSourcesDisabled, useStore } from "./store";
+import { AppState, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setGenres, setFingerprintAll, setGoogleMode, setKey, setLibrary, setTagSourcesDisabled, useStore } from "./store";
 import { Need, ToolDef, TOOLS } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
@@ -511,6 +511,8 @@ export function HistoryPage() {
 
 const KEYS: { name: KeyName; label: string; help: string; url: string }[] = [
   { name: "GEMINI_API_KEY", label: "Gemini API key", help: "Powers Google Search (AI) tags, AI name fixing, batch rename and genre tagging.", url: "https://aistudio.google.com/apikey" },
+  { name: "ACOUSTID_API_KEY", label: "AcoustID key", help: "Identifies songs by their sound, for files with no usable name. Free: register an application.", url: "https://acoustid.org/new-application" },
+  { name: "DISCOGS_TOKEN", label: "Discogs token", help: "Release years and styles for vinyl-era, club and white-label music. Free with a Discogs account.", url: "https://www.discogs.com/settings/developers" },
 ];
 
 function KeyRow({ k, state }: { k: (typeof KEYS)[number]; state?: { set: boolean; masked: string; builtin?: boolean } }) {
@@ -667,9 +669,14 @@ export const TAG_SOURCES: { name: string; short: string; help: string; needs?: K
   { name: "Google Search", short: "Google", help: "Google Search (AI): Gemini searches Google for each track, like AI Mode. Genre, year, artist and title for almost anything — searched a few tracks ahead, several at once.", needs: ["GEMINI_API_KEY"] },
   { name: "YouTube Music", short: "YT Music", help: "No key needed. Official artist and title, the album's release year and cover art." },
   { name: "YouTube", short: "YouTube", help: "No key needed. Genre from the words in video tags; names and year from official videos only." },
+  { name: "Deezer", short: "Deezer", help: "No key needed. Release year, album genre and large cover art." },
+  { name: "MusicBrainz", short: "MusicBrainz", help: "No key needed. The most reliable original release years; one question a second." },
+  { name: "Discogs", short: "Discogs", help: "Years and styles for club music, vinyl and white labels.", needs: ["DISCOGS_TOKEN"] },
+  { name: "AcoustID", short: "AcoustID", help: "Listens to a file that has no usable name, or that nothing else could tag, and recognises the song.", needs: ["ACOUSTID_API_KEY"] },
 ];
 
 function sourceReady(app: AppState, s: (typeof TAG_SOURCES)[number]) {
+  if (s.name === "AcoustID" && !app.fingerprint?.fpcalc) return false;
   return !s.needs || s.needs.every((k) => app.keys[k]?.set);
 }
 
@@ -698,9 +705,12 @@ function TagSourcesCard() {
               on={on}
               disabled={!ready}
               onChange={(v) => toggle(s.name, v)}
-              badge={!ready ? <span className="badge amber">Needs a key</span> : on ? <span className="badge green">On</span> : <span className="badge">Off</span>}
+              badge={!ready ? <span className="badge amber">{s.name === "AcoustID" && !app.fingerprint?.fpcalc ? "fpcalc missing" : "Needs a key"}</span> : on ? <span className="badge green">On</span> : <span className="badge">Off</span>}
             />
             {s.name === "Google Search" && on && <GoogleModePicker mode={app.tag_sources.google_mode ?? "race"} />}
+            {s.name === "AcoustID" && on && (
+              <Option title="Listen to every file" help="Also checks files that already have a good name. Slower, but catches wrong ones." on={!!app.tag_sources.fingerprint_all} onChange={setFingerprintAll} />
+            )}
           </div>
         );
       })}

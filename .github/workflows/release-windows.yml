@@ -57,9 +57,35 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test --trace off
 
+  models:
+    name: Listening models
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: models-${{ hashFiles('packaging/export_models.py', 'packaging/requirements-models.txt') }}
+      - uses: actions/setup-python@v5
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          python-version: "3.12"
+      - name: Convert the original weights (each result is checked)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu -r packaging/requirements-models.txt
+          python packaging/export_models.py models
+      - uses: actions/upload-artifact@v4
+        with:
+          name: listening-models
+          path: models
+          compression-level: 0
+          retention-days: 3
+
   build:
     name: Build CrateMate.exe
-    needs: test
+    needs: [test, models]
     runs-on: windows-latest
     env:
       # Optional code signing: add these repository secrets to sign the .exe
@@ -84,15 +110,18 @@ jobs:
           fi
 
       - name: Built-in API keys (release builds only, from repository secrets)
-        # Repository secret GEMINI_API_KEY, if set, is sealed into the app so
-        # Google Search (AI) tags and the AI tools work without setup. Users
-        # can still use their own key.
+        # Repository secrets, if set, are sealed into the app so these services
+        # work without setup: GEMINI_API_KEY (Google Search tags, AI tools),
+        # ACOUSTID_API_KEY (songs identified by sound), DISCOGS_TOKEN. Users
+        # can still use their own keys.
         if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           K_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          K_ACOUSTID_API_KEY: ${{ secrets.ACOUSTID_API_KEY }}
+          K_DISCOGS_TOKEN: ${{ secrets.DISCOGS_TOKEN }}
         run: |
-          $lines = foreach ($n in @('GEMINI_API_KEY')) {
+          $lines = foreach ($n in @('GEMINI_API_KEY', 'ACOUSTID_API_KEY', 'DISCOGS_TOKEN')) {
             $v = [Environment]::GetEnvironmentVariable("K_$n")
             if ($v) { "$n=$($v.Trim())" }
           }
@@ -101,6 +130,21 @@ jobs:
             Write-Host "Built-in keys: $(($lines | ForEach-Object { $_.Split('=')[0] }) -join ', ')"
           } else { Write-Host "No API key secrets set — users add their own in Settings." }
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: listening-models
+          path: models
+      - name: Fetch fpcalc (Chromaprint, identifies songs by their sound)
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "fpcalc.zip"
+          Invoke-WebRequest https://github.com/acoustid/chromaprint/releases/download/v1.6.0/chromaprint-fpcalc-1.6.0-windows-x86_64.zip -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne "30179d3d0dc4cc92f1a0995c1a2e523fb4867724c2ee6a6ceae474f8e4d6937a") { throw "fpcalc download is not the expected file" }
+          Expand-Archive $zip -DestinationPath fpcalc-dl
+          New-Item -ItemType Directory -Force tools | Out-Null
+          Copy-Item (Get-ChildItem fpcalc-dl -Recurse -Filter fpcalc.exe)[0].FullName tools\fpcalc.exe
+          & tools\fpcalc.exe -version
+          if ($LASTEXITCODE -ne 0) { throw "fpcalc doesn't run" }
       - name: Build
         run: python packaging/build_windows.py build
 
@@ -148,8 +192,8 @@ jobs:
         shell: pwsh
         run: |
           $ff = "${{ steps.ffmpeg.outputs.dir }}"
-          if ($ff) { python packaging/build_windows.py package --ffmpeg-dir $ff }
-          else     { python packaging/build_windows.py package }
+          if ($ff) { python packaging/build_windows.py package --ffmpeg-dir $ff --models-dir models --fpcalc-path tools\fpcalc.exe }
+          else     { python packaging/build_windows.py package --models-dir models --fpcalc-path tools\fpcalc.exe }
           if ($LASTEXITCODE -ne 0) { throw "packaging failed" }
 
       - name: Smoke test the .exe
@@ -240,7 +284,7 @@ jobs:
 
   desktop:
     name: Build desktop app (installer)
-    needs: [test, ui-test]
+    needs: [test, ui-test, models]
     runs-on: windows-latest
     env:
       HAS_CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
@@ -259,15 +303,18 @@ jobs:
           conf=$(python -c "import json;print(json.load(open('desktop/src-tauri/tauri.conf.json'))['version'])")
           if [ "$app" != "$conf" ]; then echo "::error::tauri.conf.json $conf != cratemate/core.py $app"; exit 1; fi
       - name: Built-in API keys (release builds only, from repository secrets)
-        # Repository secret GEMINI_API_KEY, if set, is sealed into the app so
-        # Google Search (AI) tags and the AI tools work without setup. Users
-        # can still use their own key.
+        # Repository secrets, if set, are sealed into the app so these services
+        # work without setup: GEMINI_API_KEY (Google Search tags, AI tools),
+        # ACOUSTID_API_KEY (songs identified by sound), DISCOGS_TOKEN. Users
+        # can still use their own keys.
         if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           K_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          K_ACOUSTID_API_KEY: ${{ secrets.ACOUSTID_API_KEY }}
+          K_DISCOGS_TOKEN: ${{ secrets.DISCOGS_TOKEN }}
         run: |
-          $lines = foreach ($n in @('GEMINI_API_KEY')) {
+          $lines = foreach ($n in @('GEMINI_API_KEY', 'ACOUSTID_API_KEY', 'DISCOGS_TOKEN')) {
             $v = [Environment]::GetEnvironmentVariable("K_$n")
             if ($v) { "$n=$($v.Trim())" }
           }
@@ -276,8 +323,23 @@ jobs:
             Write-Host "Built-in keys: $(($lines | ForEach-Object { $_.Split('=')[0] }) -join ', ')"
           } else { Write-Host "No API key secrets set — users add their own in Settings." }
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: listening-models
+          path: models
+      - name: Fetch fpcalc (Chromaprint, identifies songs by their sound)
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "fpcalc.zip"
+          Invoke-WebRequest https://github.com/acoustid/chromaprint/releases/download/v1.6.0/chromaprint-fpcalc-1.6.0-windows-x86_64.zip -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne "30179d3d0dc4cc92f1a0995c1a2e523fb4867724c2ee6a6ceae474f8e4d6937a") { throw "fpcalc download is not the expected file" }
+          Expand-Archive $zip -DestinationPath fpcalc-dl
+          New-Item -ItemType Directory -Force tools | Out-Null
+          Copy-Item (Get-ChildItem fpcalc-dl -Recurse -Filter fpcalc.exe)[0].FullName tools\fpcalc.exe
+          & tools\fpcalc.exe -version
+          if ($LASTEXITCODE -ne 0) { throw "fpcalc doesn't run" }
       - name: Build the engine
-        run: python packaging/build_windows.py engine
+        run: python packaging/build_windows.py engine --models-dir models
       - name: Fetch LGPL FFmpeg for the bundled download
         id: ffmpeg
         shell: pwsh
@@ -309,7 +371,9 @@ jobs:
           $ff = "${{ steps.ffmpeg.outputs.dir }}"
           Copy-Item "$ff\bin\ffmpeg.exe"  "$bin\ffmpeg-$t.exe"
           Copy-Item "$ff\bin\ffprobe.exe" "$bin\ffprobe-$t.exe"
-          Get-ChildItem $bin
+          Copy-Item tools\fpcalc.exe "$bin\fpcalc-$t.exe"
+          Copy-Item models\* desktop\src-tauri\models\
+          Get-ChildItem $bin, desktop\src-tauri\models
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -386,7 +450,8 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "installer exited with $($p.ExitCode)" }
           $dir = Join-Path $env:LOCALAPPDATA "CrateMate"
           Get-ChildItem $dir
-          foreach ($f in "CrateMate.exe","cratemate-engine.exe","ffmpeg.exe","ffprobe.exe") {
+          foreach ($f in "CrateMate.exe","cratemate-engine.exe","ffmpeg.exe","ffprobe.exe","fpcalc.exe",
+                         "models\htdemucs.onnx","models\beat_this.onnx","models\sections-0.onnx","models\filters.npz") {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "installed app is missing $f" }
           }
           # The installed engine must answer the app's protocol and find FFmpeg.
@@ -397,6 +462,8 @@ jobs:
           $out = '{"id":2,"method":"library_facets"}' | & (Join-Path $dir "cratemate-engine.exe") --serve
           $lib = ($out | Where-Object { $_ -match '"id": 2' } | ConvertFrom-Json).result
           if (-not $lib) { throw "installed engine can't open the track database: $out" }
+          if (-not $state.fingerprint.fpcalc) { throw "installed engine can't find fpcalc" }
+          if (-not $state.neural.ready) { throw "installed engine can't find the listening models" }
           Write-Host "Engine $($state.version) OK; ffmpeg=$($state.ffmpeg) numpy=$($state.numpy)"
           # Launch the app itself for a few seconds: it must start and stay up.
           $app = Start-Process (Join-Path $dir "CrateMate.exe") -PassThru

@@ -1,0 +1,5 @@
+fpcalc is part of Chromaprint (https://acoustid.org/chromaprint), which
+CrateMate runs as a separate program to identify songs by their sound.
+Chromaprint is licensed under the MIT License; the fpcalc program also contains
+FFmpeg code licensed under the GNU Lesser General Public License 2.1 or later.
+Source code: https://github.com/acoustid/chromaprint

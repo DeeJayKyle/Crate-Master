@@ -868,11 +868,13 @@ def get_tag_source_settings() -> dict:
     mode = cfg.get("google_mode")
     return {"disabled": [n for n in cfg.get("tag_sources_disabled") or []
                          if n in TAG_SOURCE_NAMES],
-            "google_mode": mode if mode in GOOGLE_MODES else "race"}
+            "google_mode": mode if mode in GOOGLE_MODES else "race",
+            "fingerprint_all": bool(cfg.get("fingerprint_all"))}
 
 
-def set_tag_source_settings(disabled=None, google_mode=None) -> dict:
-    """Switch tag sources off (or back on) and choose the Google mode;
+def set_tag_source_settings(disabled=None, google_mode=None, fingerprint_all=None) -> dict:
+    """Switch tag sources off (or back on), choose the Google mode and whether
+    every file is identified by its sound (else only the unclear ones);
     returns the settings now in force."""
     cfg = load_config()
     if disabled is not None:
@@ -882,6 +884,8 @@ def set_tag_source_settings(disabled=None, google_mode=None) -> dict:
         if google_mode not in GOOGLE_MODES:
             raise ValueError(f"google_mode must be one of {', '.join(GOOGLE_MODES)}")
         cfg["google_mode"] = google_mode
+    if fingerprint_all is not None:
+        cfg["fingerprint_all"] = bool(fingerprint_all)
     save_config(cfg)
     return get_tag_source_settings()
 
@@ -1067,7 +1071,8 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None,
                     merged["from"][f] = src
                     break
 
-    if filepath and (fingerprint or _catalog_state.get("fingerprint_all") or not artist or merged is None
+    if filepath and (fingerprint or _catalog_state.get("fingerprint_all")
+                     or load_config().get("fingerprint_all") or not artist or merged is None
                      or any(not merged.get(f) for f in primary)):
         merged = _fingerprint_rescue(artist, title, want, merged, filepath, log)
         if (merged or {}).get("sound_artist"):  # search on with the real names

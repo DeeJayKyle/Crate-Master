@@ -5,9 +5,11 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 
+from . import neural, structure
 from .core import (
     CONFIG_DIR, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress,
     _path_key, _report, _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint,
@@ -35,9 +37,11 @@ SECTION_COLORS = {  # the 14 section types and their default colours
     "Break": "#F97316", "Trim": "#334155",
 }
 SECTION_LABELS = tuple(SECTION_COLORS)
-TRACKSENSE_VERSION = 1          # raise to re-analyse everything
+TRACKSENSE_VERSION = 2          # raise to re-analyse everything
+_SIMPLE_VERSION = 1             # the same for the analysis without the models
 TRACKSENSE_MIN_SECS = 30
 TRACKSENSE_MAX_SECS = 20 * 60    # longer files are mixes, not songs
+VOCAL_SHARE = 0.2               # of a section's bars, to call it vocal
 _TS_SR = 22050
 _TS_HOP = 512
 
@@ -119,9 +123,10 @@ def _tracksense_cached(filepath: Path) -> tuple[str, dict | None]:
     st = Path(filepath).stat()
     known = cache.get(f"{TRACKSENSE_CACHE_PREFIX}file:{filepath}") or {}
     key = str(known.get("key", ""))
+    version = TRACKSENSE_VERSION if neural.neural_ready() else _SIMPLE_VERSION
     if known.get("stamp") != [st.st_size, st.st_mtime_ns] or \
-            not key.startswith(f"{TRACKSENSE_CACHE_PREFIX}{TRACKSENSE_VERSION}:"):
-        key = f"{TRACKSENSE_CACHE_PREFIX}{TRACKSENSE_VERSION}:{_audio_fingerprint(filepath)}"
+            not key.startswith(f"{TRACKSENSE_CACHE_PREFIX}{version}:"):
+        key = f"{TRACKSENSE_CACHE_PREFIX}{version}:{_audio_fingerprint(filepath)}"
         _remember_audio(filepath, key)
     entry = cache.get(key)
     data = entry.get("ts") if isinstance(entry, dict) else None
@@ -381,26 +386,48 @@ def classify_sections(segs: list[dict], dance: bool) -> list[str]:
     return out
 
 
-def analyze_tracksense(filepath: str | Path, use_cache: bool = True) -> dict:
+def analyze_tracksense(filepath: str | Path, use_cache: bool = True, tick=None) -> dict:
     """Beats, bars, sections, energy and vocal activity of one track.
 
-    Raises ValueError with a readable reason when it can't be analysed.
-    Results are cached by the audio's hash in catalog.db.
+    Four stems, downbeats and sections come from the models in neural.py;
+    without them a simpler analysis is used. ``tick(share, stage)`` hears how
+    far it is and may raise to stop. Raises ValueError with a readable reason
+    when a track can't be analysed. Results are cached by the audio's hash in
+    catalog.db.
     """
     filepath = Path(filepath)
     key, cached = _tracksense_cached(filepath)
     if cached and use_cache:
         return json.loads(json.dumps(cached))
+    if neural.neural_ready():
+        y = neural.decode_stereo(filepath, TRACKSENSE_MAX_SECS + 5)
+        _check_length(y.shape[1] / neural.SR)
+        if float(abs(y).max()) < 1e-3:
+            raise ValueError("silent file")
+        heard = neural.listen(y, tick)
+        ts = {"version": TRACKSENSE_VERSION, **structure.analyse(heard, y.mean(axis=0))}
+    else:
+        ts = _simple_analysis(filepath)
+    catalog()[key] = {"t": int(time.time()), "ts": ts}
+    return json.loads(json.dumps(ts))
+
+
+def _check_length(dur: float) -> None:
+    if dur < TRACKSENSE_MIN_SECS:
+        raise ValueError(f"too short ({dur:.0f}s)")
+    if dur > TRACKSENSE_MAX_SECS:
+        raise ValueError("longer than 20 minutes — looks like a mix, not a song")
+
+
+def _simple_analysis(filepath: Path) -> dict:
+    """The analysis without the listening models: from the full mix alone."""
     librosa = _tracksense_libs()
     import numpy as np
     from scipy.signal import find_peaks
 
     y = _decode_mono(filepath)
     dur = len(y) / _TS_SR
-    if dur < TRACKSENSE_MIN_SECS:
-        raise ValueError(f"too short ({dur:.0f}s)")
-    if dur > TRACKSENSE_MAX_SECS:
-        raise ValueError("longer than 20 minutes — looks like a mix, not a song")
+    _check_length(dur)
     fps = _TS_SR / _TS_HOP
     mag = np.abs(librosa.stft(y, n_fft=2048, hop_length=_TS_HOP)).astype(np.float32)
     freqs = librosa.fft_frequencies(sr=_TS_SR, n_fft=2048)
@@ -515,7 +542,7 @@ def analyze_tracksense(filepath: str | Path, use_cache: bool = True) -> dict:
 
     end = float(edges_t[-1]) if t1 < edges_t[-1] + bar_len else float(t1)
     ts = {
-        "version": TRACKSENSE_VERSION, "bpm": bpm, "steady": steady, "dance": dance,
+        "version": _SIMPLE_VERSION, "bpm": bpm, "steady": steady, "dance": dance,
         "duration": round(dur, 2),
         "downbeats": [round(float(d), 3) for d in downbeats],
         "bar_energy": [round(float(e), 3) for e in energy],
@@ -528,9 +555,7 @@ def analyze_tracksense(filepath: str | Path, use_cache: bool = True) -> dict:
     # Neighbours with the same name are one section.
     ts["marks"] = [m for i, m in enumerate(ts["marks"])
                    if not i or m["label"] != ts["marks"][i - 1]["label"]]
-    data = catalog()
-    data[key] = {"t": int(time.time()), "ts": ts}
-    return json.loads(json.dumps(ts))
+    return ts
 
 
 def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
@@ -556,10 +581,14 @@ def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
     vocals = ts["vocal_segments"]
 
     def section(label, start, end, bar, bars, energy):
-        sung = sum(max(0.0, min(end, b) - max(start, a)) for a, b in vocals)
+        # Sung bars: at least a quarter of the bar has a voice in it.
+        lines = [*downs[bar:bar + bars], end] if bars else [start, end]
+        sung = sum(sum(max(0.0, min(z, b) - max(y, a)) for a, b in vocals) >= 0.25 * (z - y)
+                   for y, z in zip(lines, lines[1:]))
         return {"label": label, "start_sec": round(start, 3), "end_sec": round(end, 3),
                 "start_bar": bar, "bar_count": bars, "energy_1_to_10": energy,
-                "has_vocals": sung >= 0.3 * max(0.1, end - start), "color": colors[label]}
+                "has_vocals": sung > 0 and sung >= VOCAL_SHARE * max(1, len(lines) - 1),
+                "color": colors[label]}
 
     out = []
     if trim_a > 0:
@@ -894,9 +923,17 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
     if not files:
         print("  No audio files found")
         return
-    _tracksense_libs()
+    models = neural.neural_ready()
+    if not models:
+        _tracksense_libs()
+    mode = neural.hardware_mode() if models else ""
     print(f"\n  Finding song sections in {len(files)} track(s)"
-          f"  {C_DIM}· cue preset: {CUE_PRESETS.get(preset, preset)}{C_RESET}")
+          f"  {C_DIM}· cue preset: {CUE_PRESETS.get(preset, preset)}"
+          f"{f' · {mode}' if mode else ''}{C_RESET}")
+    if not models:
+        print(f"  {C_YELLOW}The listening models are not installed: using the simpler, "
+              f"less accurate analysis{C_RESET}")
+    _report("tracksense_mode", hardware=mode, neural=models)
     if dry_run:
         print("  DRY RUN — no files will be changed\n")
 
@@ -905,16 +942,27 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
     members: dict[str, list[Path]] = {}
     plan: list[dict] = []
     crate_error = ""
-    workers = max(1, min(4, (os.cpu_count() or 2) - 1))
+    # The models use the whole machine for one track; a second one is prepared.
+    workers = 2 if models else max(1, min(4, (os.cpu_count() or 2) - 1))
+    stages: dict[int, str] = {}
+    stop = threading.Event()
+
+    def listen(j: int) -> dict:
+        def tick(share: float, stage: str) -> None:
+            if stop.is_set():
+                raise RuntimeError("cancelled")
+            stages[j] = f"{stage}... {share:.0%}"
+        return analyze_tracksense(files[j], tick=tick)
+
     pool = concurrent.futures.ThreadPoolExecutor(workers)
     pending: dict[int, "concurrent.futures.Future"] = {}
     progress = _start_progress(len(files), "Finding sections")
     try:
         for i, f in enumerate(files):
             # A few tracks are analysed ahead, on other processor cores.
-            for j in range(i, min(len(files), i + workers + 1)):
+            for j in range(i, min(len(files), i + workers + (not models))):
                 if j not in pending:
-                    pending[j] = pool.submit(analyze_tracksense, files[j])
+                    pending[j] = pool.submit(listen, j)
             progress.file = f.name
             progress.update(i, f"Listening to {f.name[:40]}")
             job = pending.pop(i)
@@ -925,7 +973,7 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
                 except concurrent.futures.TimeoutError:
                     if job.done():
                         raise
-                    progress.update(i)
+                    progress.update(i, stages.get(i))
                 except Exception as e:  # noqa: BLE001 — one bad file must not stop the run
                     ts = None
                     reason = str(e) or e.__class__.__name__
@@ -999,6 +1047,7 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
                 print(f"    {c['crate']}: {c['added']} track(s) "
                       f"{'to add' if dry_run else 'added'}, {c['total']} in total")
     finally:
+        stop.set()
         pool.shutdown(wait=False, cancel_futures=True)
         _end_progress(progress)
         save_catalog_cache()

@@ -28,6 +28,9 @@ dependencies = [
     "numpy>=1.23",
     "scipy>=1.10",
     "librosa>=0.10.2",
+    "soxr>=0.3",
+    "onnxruntime-directml>=1.20; sys_platform == 'win32'",
+    "onnxruntime>=1.20; sys_platform != 'win32'",
 ]
 
 [project.urls]

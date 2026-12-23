@@ -4,7 +4,7 @@ import { formatBytes, Report, Run, runTask, useStore } from "./store";
 import { Bars, Callout, Empty, Stat } from "./ui";
 
 const COVER_SOURCES: [string, string][] = [
-  ["youtube", "YouTube"],
+  ["youtube", "Found"],
 ];
 
 const LIMIT = 500; // rows rendered per table; the log has everything

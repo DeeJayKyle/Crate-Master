@@ -21,7 +21,10 @@ class _Package(types.ModuleType):
                     setattr(m, name, value)
 
 
-for _m in _MODULES:  # importlib.reload(cratemate) starts every module afresh
+# Used as cratemate.neural.x and cratemate.structure.x; their names aren't shared.
+_PLAIN = ("neural", "structure")
+
+for _m in (*_PLAIN, *_MODULES):  # importlib.reload(cratemate) starts every module afresh
     sys.modules.pop(f"{__name__}.{_m}", None)
 _loaded = [importlib.import_module(f"{__name__}.{_m}") for _m in _MODULES]
 for _m in _loaded:
@@ -29,5 +32,5 @@ for _m in _loaded:
         _m._link()
 for _m in reversed(_loaded):
     globals().update({k: v for k, v in vars(_m).items()
-                      if not k.startswith("__") and k not in _MODULES and k != "_link"})
+                      if not k.startswith("__") and k not in (*_MODULES, *_PLAIN) and k != "_link"})
 sys.modules[__name__].__class__ = _Package

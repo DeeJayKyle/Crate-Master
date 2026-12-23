@@ -1,0 +1,470 @@
+"""From what the models hear (neural.py) to a track's grid, bars, sections,
+energy and vocal strip. Everything here is plain arithmetic on their output."""
+
+SR = 44100
+FPS = 100                 # the resolution loudness is measured at
+VOCAL_GATE_DB = -38       # quieter than this under the loudest moment: no vocal
+SILENCE_DB = -60
+
+
+def _rms(x, hop: int = SR // FPS):
+    """Power per hundredth of a second of an int16 or float signal."""
+    import numpy as np
+    n = len(x) // hop
+    scale = 32768.0 if x.dtype.kind == "i" else 1.0
+    out = np.empty(n, np.float64)
+    for a in range(0, n, 8192):  # in parts, to keep memory low
+        part = x[a * hop:min(n, a + 8192) * hop].astype(np.float32) / scale
+        out[a:a + 8192] = (part.reshape(-1, hop) ** 2).mean(axis=1)
+    return out
+
+
+def _db(power):
+    import numpy as np
+    return 10 * np.log10(np.asarray(power) + 1e-12)
+
+
+def _peaks(odds, fps: float, floor: float = 0.0):
+    """Times of the clear peaks of a beat curve, between frames."""
+    import numpy as np
+    from scipy.ndimage import maximum_filter1d
+    top = maximum_filter1d(odds, 7)
+    idx = np.flatnonzero((odds == top) & (odds > floor))
+    idx = idx[np.diff(idx, prepend=-9) > 1]
+    k = np.clip(idx, 1, len(odds) - 2)
+    a, b, c = odds[k - 1], odds[k], odds[k + 1]
+    bend = a - 2 * b + c
+    shift = np.where(bend < -1e-6, 0.5 * (a - c) / np.where(bend < -1e-6, bend, 1), 0)
+    return (idx + np.clip(shift, -0.5, 0.5)) / fps
+
+
+def _straight_line(beats):
+    """The one tempo most beats agree on: (first, period, share that agree)."""
+    import numpy as np
+    gaps = np.diff(beats)
+    p = float(np.median(gaps))
+    best = (float(beats[0]), p, 0.0)
+    # Start from a good stretch in several places; keep the best agreement.
+    for s in np.linspace(0, max(0, len(beats) - 33), 9).astype(int):
+        part = beats[s:s + 32]
+        i = np.round(np.cumsum(np.append(0, np.round(np.diff(part) / p))))
+        if len(np.unique(i)) < 8:
+            continue
+        per, first = np.polyfit(i, part, 1)
+        for tol in (0.07, 0.05, 0.04, 0.035):
+            i = np.round((beats - first) / per)
+            ok = np.abs(beats - first - i * per) < tol
+            if ok.sum() < 16 or len(np.unique(i[ok])) < 8:
+                break
+            per, first = np.polyfit(i[ok], beats[ok], 1)
+        i = np.round((beats - first) / per)
+        share = float((np.abs(beats - first - i * per) < 0.035).mean())
+        if share > best[2]:
+            best = (float(first), float(per), share)
+    return best
+
+
+def beat_grid(beat_odds, mix, duration: float):
+    """(beat times, bpm, steady). A steady track gets one exact grid, like the
+    grids DJ software uses; a drifting one keeps its beats as heard."""
+    import numpy as np
+    beats = _peaks(beat_odds, 50)
+    if len(beats) < 32:
+        raise ValueError("no steady beat found")
+    first, period, share = _straight_line(beats)
+    if share < 0.8:
+        # Fill the holes, so that bars can be counted.
+        gap = float(np.median(np.diff(beats)))
+        full = [beats[0]]
+        for b in beats[1:]:
+            step = b - full[-1]
+            k = max(1, round(step / gap)) if step < gap * 24 else 1
+            if step < gap * 0.6:
+                continue
+            full += [full[-1] + step * j / k for j in range(1, k + 1)]
+        return np.asarray(full), round(60 / gap, 2), False
+    bpm = 60 / period
+    span = float(beats[-1] - beats[0])
+    if abs(bpm - round(bpm * 2) / 2) < 1.2 / span:  # producers use round tempos
+        middle = first + period * round((beats.mean() - first) / period)
+        bpm = round(bpm * 2) / 2
+        period = 60 / bpm
+        first = middle - period * round((middle - first) / period)
+    # The beat curve has 20 ms steps. The sound itself says exactly where hits start.
+    hop = 128
+    x = mix.astype(np.float32) / (32768.0 if mix.dtype.kind == "i" else 1.0)
+    n = len(x) // hop
+    level = np.log10((np.diff(x[:n * hop], prepend=0).reshape(n, hop) ** 2).mean(axis=1) + 1e-7)
+    jump = np.maximum(np.diff(level, prepend=level[0]), 0)
+    at = (np.arange(n) + 0.5) * hop / SR
+    phase = (at - first + period / 2) % period - period / 2
+    near = np.abs(phase) < 0.04
+    bins = np.round((phase[near] + 0.04) / 0.002).astype(int)
+    curve = np.bincount(bins, jump[near], 41) / np.maximum(np.bincount(bins, minlength=41), 1)
+    curve = np.convolve(curve, [0.25, 0.5, 0.25], "same")
+    if curve.max() > 2.5 * np.median(curve):
+        first += (int(np.argmax(curve)) * 0.002 - 0.04)
+    first = first % period
+    if period - first < 0.03:
+        first -= period
+    return np.maximum(np.arange(first, duration, period), 0.0), round(bpm, 3), True
+
+
+def bar_starts(beats, down_odds):
+    """Indexes of the beats that start a bar: the best path through a count of
+    four, which may skip (an extra half bar) only on strong evidence."""
+    import numpy as np
+    f = np.clip(np.round(beats * 50).astype(int), 0, len(down_odds) - 1)
+    around = np.stack([down_odds[np.clip(f + d, 0, len(down_odds) - 1)] for d in (-2, -1, 0, 1, 2)])
+    p = 1 / (1 + np.exp(-np.clip(around.max(axis=0), -8, 8)))
+    p = np.clip(p, 0.02, 0.98)
+    yes, no = np.log(p), np.log(1 - p)
+    n = len(beats)
+    score = np.where(np.arange(4) == 0, yes[0], no[0]).astype(float)
+    back = np.zeros((n, 4), int)
+    for i in range(1, n):
+        come = np.roll(score, 1)          # beat 4 -> beat 1 -> beat 2 ...
+        jump = int(np.argmax(score))
+        skip = come < score[jump] - 9.0
+        back[i] = np.where(skip, jump, (np.arange(4) - 1) % 4)
+        score = np.where(skip, score[jump] - 9.0, come) + np.where(np.arange(4) == 0, yes[i], no[i])
+    s = int(np.argmax(score))
+    count = np.zeros(n, int)
+    for i in range(n - 1, -1, -1):
+        count[i] = s
+        s = back[i, s]
+    downs = np.flatnonzero(count == 0)
+    keep = [int(downs[0])] if len(downs) else []
+    for d in downs[1:]:
+        if d - keep[-1] >= 2:
+            keep.append(int(d))
+    return np.asarray(keep, int)
+
+
+def measure(stems, downbeats, end: float):
+    """What each bar holds: loudness per stem, on a scale where 0 dB is the
+    track's loudest passage; drum hits; and how much of it is sung."""
+    import numpy as np
+    from scipy.ndimage import maximum_filter1d, minimum_filter1d, uniform_filter1d
+    power = np.stack([_rms(s) for s in stems])
+    n = power.shape[1]
+    edge = np.clip(np.round(np.append(downbeats, end) * FPS).astype(int), 0, n)
+    edge = np.maximum.accumulate(edge)
+
+    def per(row):
+        total = np.concatenate([[0], np.cumsum(row)])
+        return (total[edge[1:]] - total[edge[:-1]]) / np.maximum(np.diff(edge), 1)
+
+    smooth = uniform_filter1d(power, 20, axis=1)
+    peak = float(smooth.sum(axis=0).max()) + 1e-12
+    voice = smooth[3]
+    # Sung: above the gate, and not just a trace of the other instruments.
+    rest = uniform_filter1d(power[:3].sum(axis=0), 100)
+    long_voice = uniform_filter1d(power[3], 100)
+    sung = (voice > peak * 10 ** (VOCAL_GATE_DB / 10)) & (long_voice > rest * 10 ** (-17 / 10))
+    sung = minimum_filter1d(maximum_filter1d(sung.astype(np.uint8), 81), 81)  # breaths
+    sung = maximum_filter1d(minimum_filter1d(sung, 41), 41).astype(bool)      # blips
+    hits = np.maximum(np.diff(np.log10(uniform_filter1d(power[0], 3) + peak * 1e-4), prepend=-9), 0)
+    hits[0] = 0
+    bars = {name: _db(per(power[i]) / peak) for i, name in
+            enumerate(("drums", "bass", "other", "vocals"))}
+    bars["low"] = _db((per(power[0]) + per(power[1])) / peak)
+    bars["all"] = _db(per(power.sum(axis=0)) / peak)
+    bars["hits"] = per(hits)
+    bars["sung"] = per(sung.astype(float))
+    return bars, sung
+
+
+def _scaled(db, top: float, depth: float):
+    import numpy as np
+    return np.clip(1 + (db - top) / depth, 0, 1)
+
+
+def _shift(row, width: int):
+    """How much a row changes at each bar line: the bars after, less those before."""
+    import numpy as np
+    row = np.atleast_2d(row)
+    n = row.shape[1]
+    total = np.concatenate([np.zeros((len(row), 1)), np.cumsum(row, axis=1)], axis=1)
+    out = np.zeros((len(row), n))
+    for i in range(1, n):
+        w = min(width, i, n - i)
+        out[:, i] = (total[:, i + w] - 2 * total[:, i] + total[:, i - w]) / w
+    return out
+
+
+def boundaries(cut, labels, bars: dict, downbeats) -> list[int]:
+    """The bars where a new section starts, always at a bar line."""
+    import numpy as np
+    n = len(downbeats)
+    gap = float(np.median(np.diff(downbeats)))
+    reach = max(1, int(gap * FPS / 2))
+    at = np.round(np.asarray(downbeats) * FPS).astype(int)
+    heard = np.array([cut[max(0, a - reach):a + reach + 1].max(initial=0) for a in at])
+    levels = np.stack([_scaled(bars[k], np.percentile(bars[k], 95), 24)
+                       for k in ("drums", "bass", "other")] + [bars["sung"]])
+    change = np.abs(_shift(levels, 4)).sum(axis=0)
+    turn = np.abs(_shift(labels, 4)).sum(axis=0) / 2
+    score = heard + 0.16 * change + 0.12 * turn
+    # Sections last 8 or 16 bars far more often than not: of two bar lines that
+    # are about as likely, take the one in step with the clear boundaries.
+    strong = np.flatnonzero(heard > 0.25)
+    if len(strong) > 2:
+        fit = np.bincount(strong % 4, minlength=4) / len(strong)
+        score = score * (0.8 + 0.4 * fit[np.arange(n) % 4])
+    cuts = [0]
+    for i in np.argsort(-score, kind="stable"):
+        i = int(i)
+        if score[i] < 0.22:
+            break
+        if heard[i] < 0.03 and change[i] < 1.0:
+            continue
+        room = 4 if heard[i] < 0.5 else 2
+        if room <= i <= n - 2 and all(abs(i - c) >= room for c in cuts):
+            cuts.append(i)
+    return sorted(cuts)
+
+
+def riser_start(bars: dict, a: int, b: int, low_top: float) -> int | None:
+    """Where a build-up starts within the quiet bars a..b before a drop: hits
+    and tones rise while the bass stays away. None when nothing builds."""
+    import numpy as np
+    best, found = 0.0, None
+    for size in (4, 8, 16):
+        s = b - size
+        if s < a or (s > a and s - a < 4):
+            continue
+        t = np.linspace(-1, 1, size)
+        slope = lambda v: float((v[s:b] * t).sum() / (t * t).sum())  # noqa: E731
+        hits = slope(bars["hits"]) / (np.percentile(bars["hits"], 90) + 1e-9)
+        tone = slope(_scaled(bars["other"], np.percentile(bars["other"], 95), 24))
+        bass = float(np.mean(bars["bass"][s:b]))
+        rise = 0.7 * max(hits, -0.5) + max(tone, -0.5)
+        if bass < low_top - 6 and rise > 0.12 and rise * size ** 0.25 > best:
+            best, found = rise * size ** 0.25, s
+    return found
+
+
+POP = {"intro": "Intro", "outro": "Outro", "break": "Breakdown", "bridge": "Bridge",
+       "inst": "Instrumental", "solo": "Instrumental", "verse": "Verse", "chorus": "Chorus"}
+# "buildup" and "cooldown" there mean the groove before the first drop and
+# after the last one, not a riser.
+CLUB = {"altintro": "Intro", "intro": "Intro", "altoutro": "Outro", "outro": "Outro",
+        "breakdown": "Breakdown", "buildup": "Groove", "cooldown": "Groove", "drop": "Drop",
+        "bridge": "Breakdown"}
+
+
+def name_sections(cuts: list[int], pop, club, is_club: float, bars: dict) -> list[dict]:
+    """[{label, bar}] for each section, from the models' odds per bar and from
+    what the stems do. ``pop`` / ``club``: {label: odds per bar}."""
+    import numpy as np
+    n = len(bars["low"])
+    low, sung = bars["low"], bars["sung"]
+    p35, p70 = np.percentile(low, 35), np.percentile(low, 70)
+    top = np.percentile(low, 95)
+    # Percentiles say little when the drums and bass never change much.
+    quiet, loud = min(p35, top - 5), max(min(p70, top - 1), top - 3.5)
+    segs = [{"a": a, "b": b} for a, b in zip(cuts, [*cuts[1:], n])]
+    club_like = is_club >= 0.5
+
+    def fill(s):
+        a, b = s["a"], s["b"]
+        mean = lambda row: float(np.mean(row[a:b]))  # noqa: E731
+        s.update(low=float(_db((10 ** (low[a:b] / 10)).mean())), sung=mean(sung), bars=b - a,
+                 bass=float(_db((10 ** (bars["bass"][a:b] / 10)).mean())),
+                 drums=float(_db((10 ** (bars["drums"][a:b] / 10)).mean())),
+                 all=float(_db((10 ** (bars["all"][a:b] / 10)).mean())),
+                 pop={k: mean(v) for k, v in pop.items()},
+                 club={k: mean(v) for k, v in club.items()})
+        odds: dict = {}
+        for table, names in ((s["club"], CLUB),) if club_like else ((s["pop"], POP),):
+            for k, label in names.items():
+                odds[label] = odds.get(label, 0) + table.get(k, 0)
+        s["odds"] = odds
+        s["label"] = max(odds, key=odds.get)
+        return s
+
+    for s in segs:
+        fill(s)
+
+    main = "Drop" if club_like else "Chorus"
+    if club_like:
+        _name_club(segs, quiet, loud, top)
+    else:
+        _name_pop(segs, quiet, loud, top)
+
+    # A riser at the end of the quiet part before a drop is its own section.
+    out: list[dict] = []
+    for i, s in enumerate(segs):
+        nxt = segs[i + 1] if i + 1 < len(segs) else None
+        before_main = nxt is not None and nxt["label"] in ("Drop", main) and nxt["low"] > s["low"] + 3
+        if before_main and s["label"] in ("Breakdown", "Break", "Groove", "Instrumental", "Bridge") \
+                and (club_like or s["sung"] < 0.5):
+            r = riser_start(bars, s["a"], s["b"], top)
+            if r == s["a"] and i and s["bars"] <= 16:
+                s["label"] = "Buildup"
+            elif r is not None and r > s["a"]:
+                out.append(s)
+                s = {**s, "a": r, "label": "Buildup"}
+        out.append(s)
+    # What drops after a build-up or a gap is the drop, whatever its name was.
+    for i, s in enumerate(out[1:], 1):
+        if s["low"] >= loud and out[i - 1]["label"] in ("Buildup", "Break") and \
+                (s["label"] == "Groove" or club_like and s["label"] not in ("Outro", "Drop")
+                 or s["label"] == "Instrumental" and is_club > 0.2):
+            s["label"] = "Drop"
+    return [{"label": s["label"], "bar": int(s["a"])} for s in out]
+
+
+def _name_club(segs: list[dict], quiet: float, loud: float, top: float) -> None:
+    last_drop = max((i for i, s in enumerate(segs) if s["label"] == "Drop"), default=-1)
+    first_drop = next((i for i, s in enumerate(segs) if s["label"] == "Drop"), len(segs))
+    for i, s in enumerate(segs):
+        odds, label = s["odds"], s["label"]
+        if label == "Intro" and i and any(x["label"] != "Intro" for x in segs[:i]):
+            label = "Groove" if s["low"] > quiet else "Breakdown"
+        if label == "Outro" and i < last_drop:
+            label = "Groove" if s["low"] > quiet else "Breakdown"
+        if label in ("Drop", "Groove") and s["low"] < quiet - 2:
+            label = "Breakdown"
+        if i == 0 and len(segs) > 1 and label != "Drop" and first_drop > 0:
+            label = "Intro"
+        if label == "Drop" and s["low"] < loud - 3:
+            label = "Groove"
+        if i == len(segs) - 1 and len(segs) > 2 and label in ("Groove", "Breakdown"):
+            label = "Outro"
+        if label == "Breakdown" and s["bars"] <= 4 and 0 < i < len(segs) - 1:
+            label = "Break"
+        if label == "Drop" and s["sung"] > 0.6 and s["pop"].get("chorus", 0) > 0.6 \
+                and odds["Drop"] < 0.6:
+            label = "Chorus"
+        elif label in ("Groove", "Breakdown") and s["sung"] >= 0.5 and \
+                max(s["pop"].get("verse", 0), s["pop"].get("chorus", 0)) > 0.6 and \
+                odds[label] < 0.7:
+            label = "Verse" if s["pop"].get("verse", 0) >= s["pop"].get("chorus", 0) else "Chorus"
+        s["label"] = label
+
+
+def _name_pop(segs: list[dict], quiet: float, loud: float, top: float) -> None:
+    for i, s in enumerate(segs):
+        label = s["label"]
+        if label == "Intro" and i and any(x["label"] != "Intro" for x in segs[:i]):
+            rest = {k: v for k, v in s["odds"].items() if k not in ("Intro", "Outro")}
+            label = max(rest, key=rest.get)
+        if label == "Outro" and any(x["label"] in ("Chorus", "Verse") for x in segs[i + 1:]):
+            rest = {k: v for k, v in s["odds"].items() if k not in ("Intro", "Outro")}
+            label = max(rest, key=rest.get)
+        # Sung parts need a voice; without one they are instrumental.
+        if label in ("Verse", "Chorus", "Bridge") and s["sung"] < 0.2:
+            before = segs[i - 1]["label"] if i else ""
+            if i == 0:
+                label = "Intro"
+            elif label == "Chorus" and before == "Chorus" and s["bars"] <= 8:
+                label = "Post-Chorus"
+            else:
+                label = "Instrumental"
+        elif label == "Instrumental" and s["sung"] > 0.7:
+            rest = {k: s["odds"].get(k, 0) for k in ("Verse", "Chorus", "Bridge")}
+            if max(rest.values()) > 0.6 * s["odds"]["Instrumental"]:
+                label = max(rest, key=rest.get)
+        if label == "Breakdown":
+            if s["sung"] >= 0.5:
+                rest = {k: s["odds"].get(k, 0) for k in ("Verse", "Chorus", "Bridge")}
+                label = max(rest, key=rest.get)
+            elif i == 0:
+                label = "Intro"
+            elif s["bars"] <= 4:
+                label = "Break"
+            elif s["low"] > quiet:
+                label = "Instrumental"
+        s["label"] = label
+    # The short verse that leads up into a chorus.
+    for i, s in enumerate(segs[:-1]):
+        if s["label"] == "Verse" and segs[i + 1]["label"] == "Chorus" and s["bars"] <= 8 and i \
+                and segs[i - 1]["label"] == "Verse" and segs[i + 1]["all"] > s["all"] + 0.5 \
+                and s["pop"].get("chorus", 0) > segs[i - 1]["pop"].get("chorus", 0):
+            s["label"] = "Pre-Chorus"
+
+
+def bar_energy(bars: dict, loudness: float):
+    """0-1 per bar: drums, bass and vocals against the track's own loudest
+    part, and the whole track by how loud it is."""
+    import numpy as np
+    drums = _scaled(bars["drums"], np.percentile(bars["drums"], 95), 24)
+    bass = _scaled(bars["bass"], np.percentile(bars["bass"], 95), 24)
+    voice = _scaled(bars["vocals"], np.percentile(bars["all"], 95), 30)
+    other = _scaled(bars["other"], np.percentile(bars["all"], 95), 30)
+    hits = np.clip(bars["hits"] / (np.percentile(bars["hits"], 90) + 1e-9), 0, 1.2)
+    inside = 0.32 * drums + 0.26 * bass + 0.14 * voice + 0.14 * other + 0.14 * hits
+    whole = float(np.clip((loudness + 30) / 22, 0.25, 1.05))
+    return np.clip(inside * whole, 0, 1)
+
+
+def vocal_segments(sung, start: float, end: float) -> list[list[float]]:
+    import numpy as np
+    edge = np.flatnonzero(np.diff(np.concatenate([[0], sung.astype(int), [0]])))
+    out: list[list[float]] = []
+    for a, b in zip(edge[::2] / FPS, edge[1::2] / FPS):
+        a, b = max(start, float(a)), min(end, float(b))
+        if b - a >= 0.8:
+            out.append([round(a, 2), round(b, 2)])
+    return out
+
+
+def analyse(heard: dict, mix) -> dict:
+    """The analysis tracksense.py stores. ``heard``: see neural.listen;
+    ``mix``: the track, mono, at 44.1 kHz."""
+    import numpy as np
+    from .neural import CLUB_LABELS, POP_LABELS
+    stems = heard["stems"]
+    dur = len(mix) / SR
+    whole = _db(_rms(mix))
+    if len(whole) < 100 or np.percentile(whole, 95) < -65:
+        raise ValueError("silent file")
+    alive = np.flatnonzero(np.max([_db(_rms(s)) for s in stems], axis=0) > SILENCE_DB)
+    if not len(alive):
+        raise ValueError("silent file")
+    t0, t1 = alive[0] / FPS, min(dur, (alive[-1] + 1) / FPS)
+
+    beats, bpm, steady = beat_grid(heard["beat"], mix, dur)
+    beat_len = 60 / bpm
+    beats = beats[(beats >= t0 - 0.06) & (beats < t1 - beat_len * 0.5)]
+    if len(beats) < 32:
+        raise ValueError("no steady beat found")
+    first_beats = bar_starts(beats, heard["down"])
+    downs = beats[first_beats]
+    if len(downs) > 1 and len(beats) - first_beats[-1] < 3:
+        downs = downs[:-1]
+    n = len(downs)
+    if n < 8:
+        raise ValueError("too short to find sections")
+    bar_len = 4 * beat_len
+    end = float(min(downs[-1] + bar_len, dur))
+    bars, sung = measure(stems, downs, end)
+
+    edge = np.clip(np.round(np.append(downs, end) * FPS).astype(int), 0, len(heard["cut"]))
+
+    def per_bar(odds):
+        total = np.concatenate([np.zeros((len(odds), 1)), np.cumsum(odds, axis=1)], axis=1)
+        return (total[:, edge[1:]] - total[:, edge[:-1]]) / np.maximum(np.diff(edge), 1)
+
+    pop, club = per_bar(heard["pop"]), per_bar(heard["club"])
+    cuts = boundaries(heard["cut"], club if heard["is_club"] >= 0.5 else pop, bars, downs)
+    marks = name_sections(cuts, dict(zip(POP_LABELS, pop)), dict(zip(CLUB_LABELS, club)),
+                          heard["is_club"], bars)
+    kicks = bars["drums"] > np.percentile(bars["drums"], 95) - 8
+    if t1 >= downs[-1] + bar_len:
+        end = float(t1)
+    return {
+        "bpm": bpm, "steady": steady,
+        "dance": bool(steady and heard["is_club"] >= 0.5 and kicks.mean() > 0.3),
+        "duration": round(dur, 2),
+        "downbeats": [round(float(d), 3) for d in downs],
+        "bar_energy": [round(float(e), 3) for e in
+                       bar_energy(bars, float(np.percentile(whole, 90)))],
+        "trim": [round(float(t0), 3) if t0 > beat_len else 0.0,
+                 round(max(end, float(t1)), 3) if dur - max(end, t1) > beat_len else round(dur, 2)],
+        "vocal_segments": vocal_segments(sung, t0, t1),
+        "marks": [m for i, m in enumerate(marks)
+                  if not i or m["label"] != marks[i - 1]["label"]],
+    }
