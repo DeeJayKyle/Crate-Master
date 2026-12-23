@@ -10,12 +10,9 @@ import {
   Loader2,
   Monitor,
   Moon,
-  Zap,
-  PiggyBank,
   Gauge,
   Sun,
   Music2,
-  Tags,
   Play,
   RotateCcw,
   ShieldCheck,
@@ -23,7 +20,7 @@ import {
   Undo2,
 } from "lucide-react";
 import { RunResults } from "./results";
-import { AppState, browse, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setGoogleMode, setKey, setLibrary, setTagSourcesDisabled, TrackSenseMode, useStore } from "./store";
+import { AppState, browse, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setKey, setLibrary, startAutopilot, useStore } from "./store";
 import { Need, ToolDef } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
@@ -31,7 +28,7 @@ import { SectionColorsCard } from "./autocue";
 import { DropHere } from "./autopilot";
 import { pageOfTask, pageById } from "./nav";
 import { GenresPage } from "./genres";
-import { ISSUE_TOOL, MusicFoldersCard } from "./library";
+import { MusicFoldersCard } from "./library";
 import { ask, useEngine } from "./tracks";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
 
@@ -39,8 +36,6 @@ export type Nav = (page: string) => void;
 
 const NEED_TEXT: Record<Need, string> = {
   ffmpeg: "FFmpeg",
-  gemini: "a Gemini API key",
-  numpy: "the numpy audio library",
   library: "a library folder",
 };
 
@@ -48,8 +43,6 @@ function missing(needs: Need[] | undefined, app: AppState | null): Need[] {
   if (!needs || !app) return [];
   return needs.filter((n) => {
     if (n === "ffmpeg") return !app.ffmpeg;
-    if (n === "gemini") return !app.keys.GEMINI_API_KEY.set;
-    if (n === "numpy") return !app.numpy;
     if (n === "library") return !app.library_exists || app.track_count === 0;
     return false;
   });
@@ -150,18 +143,18 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
         <Callout
           action={
             blockers.includes("library") ? (
-              <button className="btn sm" onClick={() => nav("import")}>
-                Import music
+              <button className="btn sm" onClick={() => nav("dashboard")}>
+                Add music
               </button>
             ) : (
-              <button className="btn sm" onClick={() => nav(blockers.includes("gemini") ? "settings/tags" : "settings/about")}>
+              <button className="btn sm" onClick={() => nav("settings/about")}>
                 Open settings
               </button>
             )
           }
         >
           {blockers.includes("library") ? (
-            <>Your library is empty — import some music first.</>
+            <>Your library is empty — add some music first.</>
           ) : (
             <>
               This needs {listJoin(blockers.map((b) => NEED_TEXT[b]))}. {blockers.includes("ffmpeg") && app?.ffmpeg_hint}
@@ -200,8 +193,8 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
                 onChange={(v) => setOpts({ ...opts, [o.key]: v })}
                 badge={
                   miss.length > 0 ? (
-                    <button className="badge amber" style={{ border: 0, cursor: "pointer" }} onClick={() => nav(miss.includes("gemini") ? "settings/tags" : "settings/about")}>
-                      Needs {miss.map((m) => (m === "gemini" ? "Gemini key" : NEED_TEXT[m])).join(", ")}
+                    <button className="badge amber" style={{ border: 0, cursor: "pointer" }} onClick={() => nav("settings/about")}>
+                      Needs {miss.map((m) => NEED_TEXT[m]).join(", ")}
                     </button>
                   ) : undefined
                 }
@@ -301,19 +294,17 @@ export function RunStatus({ run }: { run: Run }) {
 export function Dashboard({ nav }: { nav: Nav }) {
   const app = useStore((s) => s.app);
   const runs = useStore((s) => s.runs);
+  const task = useStore((s) => s.task);
   const recent = Object.values(runs)
     .sort((a, b) => b.startedAt - a.startedAt)
     .slice(0, 5);
   const keys = app?.keys;
-  const active = app ? TAG_SOURCES.filter((s) => sourceReady(app, s) && !app.tag_sources.disabled.includes(s.name)) : [];
-  const sources = active.length;
-  const missing = app ? TAG_SOURCES.filter((s) => !sourceReady(app, s)).map((s) => s.name).join(" & ") : "";
 
   const checklist: { ok: boolean; title: string; help: string; go: string; action: string }[] = [
-    { ok: !!app?.library_exists, title: "Library folder", help: app?.library_dir ?? "", go: "settings/library", action: "Choose" },
-    { ok: (app?.track_count ?? 0) > 0, title: "Import your first tracks", help: "Bring in a folder of downloads.", go: "import", action: "Import" },
-    { ok: !!keys?.GEMINI_API_KEY.set, title: "Gemini key", help: "Google Search (AI) tags, AI name fixing, batch rename and genre tagging.", go: "settings/tags", action: "Add key" },
-    { ok: !!app?.ffmpeg, title: "FFmpeg", help: "FLAC conversion and fake-bitrate detection.", go: "settings/about", action: "Details" },
+    { ok: !!app?.library_exists, title: "Library folder", help: app?.library_dir ?? "", go: "settings/general", action: "Choose" },
+    { ok: (app?.track_count ?? 0) > 0, title: "Your first tracks", help: "Drop a folder of downloads above.", go: "autopilot", action: "Autopilot" },
+    { ok: !!keys?.GEMINI_API_KEY.set, title: "Gemini key", help: "Better tags, sections and moods, and the Assistant.", go: "settings/general", action: "Add key" },
+    { ok: !!app?.ffmpeg, title: "FFmpeg", help: "Reads the sound: cues, quality and conversion.", go: "settings/about", action: "Details" },
   ];
   const health = useEngine<{ total: number; issues: { id: string; title: string; count: number }[] }>("library_health", {}).data;
   const todo = (health?.issues ?? []).filter((i) => i.count > 0).slice(0, 6);
@@ -322,11 +313,10 @@ export function Dashboard({ nav }: { nav: Nav }) {
   return (
     <div className="page">
       <DropHere />
-      <div className="grid grid-4" style={{ margin: "16px 0" }}>
+      <div className="grid grid-3" style={{ margin: "16px 0" }}>
         <Stat label="Tracks in library" value={app ? app.track_count.toLocaleString() : "…"} tone="accent" go={() => nav("library")} testId="stat-tracks" icon={<Music2 size={14} />} />
         <Stat label="In the trash" value={app ? formatBytes(app.trash.bytes) : "…"} foot={app ? `${app.trash.files} file(s) — restorable` : ""} go={() => nav("history")} icon={<Trash2 size={14} />} />
         <Stat label="Undo steps" value={app ? app.history.length : "…"} foot={app?.history[0] ? `Last: ${app.history[0].operation}` : "Nothing to undo"} go={() => nav("history")} icon={<Undo2 size={14} />} />
-        <Stat label="Tag sources" value={`${sources}/${TAG_SOURCES.length}`} foot={missing ? `Add keys for ${missing} in Settings` : active.map((s) => s.short).join(" · ")} go={() => nav("settings/tags")} icon={<KeyRound size={14} />} />
       </div>
 
       <div className="cols">
@@ -339,6 +329,11 @@ export function Dashboard({ nav }: { nav: Nav }) {
             <button className="btn ghost sm" onClick={() => nav("health")}>
               Library health <ArrowRight size={13} />
             </button>
+            {todo.length > 0 && (
+              <button className="btn primary sm" disabled={!!task || !app} onClick={() => app && startAutopilot([app.library_dir])} title="Autopilot on the whole library. One undo takes it all back." data-testid="home-fix-all">
+                Fix all now
+              </button>
+            )}
           </div>
           {!health ? (
             <p className="small muted">Checked after your library was scanned.</p>
@@ -358,11 +353,6 @@ export function Dashboard({ nav }: { nav: Nav }) {
                 >
                   Show
                 </button>
-                {ISSUE_TOOL[i.id] && (
-                  <button className="btn sm" onClick={() => nav(ISSUE_TOOL[i.id][0])}>
-                    {ISSUE_TOOL[i.id][1]}
-                  </button>
-                )}
               </div>
             ))
           ) : (
@@ -524,7 +514,7 @@ export function HistoryPage() {
 // ── settings ────────────────────────────────────────────────────────────────
 
 const KEYS: { name: KeyName; label: string; help: string; url: string }[] = [
-  { name: "GEMINI_API_KEY", label: "Gemini API key", help: "Powers Google Search (AI) tags, Auto-Cue, AI name fixing, batch rename and genre tagging.", url: "https://aistudio.google.com/apikey" },
+  { name: "GEMINI_API_KEY", label: "Gemini API key", help: "Tags, sections and moods from Gemini, and the Assistant. Auto-Cue sends it a small mono copy of each track, once.", url: "https://aistudio.google.com/apikey" },
 ];
 
 function KeyRow({ k, state }: { k: (typeof KEYS)[number]; state?: { set: boolean; masked: string; builtin?: boolean } }) {
@@ -609,7 +599,7 @@ export function SettingsPage({ tab }: { tab: string }) {
     <div className="page">
       <PageHead icon={<def.icon size={22} />} title={def.title} sub={def.short} />
 
-      {tab === "library" && (
+      {tab === "general" && (
         <>
       <div className="card">
         <div className="card-title">Library folder</div>
@@ -628,21 +618,21 @@ export function SettingsPage({ tab }: { tab: string }) {
       </div>
 
       <MusicFoldersCard />
-        </>
-      )}
-      {tab === "tags" && (
-        <>
       <div className="card">
         <div className="card-title">
-          <KeyRound size={16} /> Online services
+          <KeyRound size={16} /> Gemini
         </div>
-        <div className="card-sub">The Gemini key runs Google Search (AI) and the AI tools. YouTube Music and YouTube need no key. Keys are stored only on this PC, in {app?.config_dir ?? "your profile"}.</div>
+        <div className="card-sub">Tags come from Google Search, YouTube Music and YouTube, all asked at once. Google needs this key; it is stored only on this PC.</div>
         {KEYS.map((k) => (
           <KeyRow key={k.name} k={k} state={app?.keys[k.name]} />
         ))}
       </div>
 
-      <TagSourcesCard />
+        <div className="card">
+          <div className="card-title">Appearance</div>
+          <div className="card-sub">“System” follows your Windows light/dark setting.</div>
+          <ThemePicker />
+        </div>
         </>
       )}
       {tab === "cues" && (
@@ -650,13 +640,6 @@ export function SettingsPage({ tab }: { tab: string }) {
           <TempoCard />
           <SectionColorsCard />
         </>
-      )}
-      {tab === "look" && (
-        <div className="card">
-          <div className="card-title">Appearance</div>
-          <div className="card-sub">“System” follows your Windows light/dark setting.</div>
-          <ThemePicker />
-        </div>
       )}
       {tab === "about" && (
         <div className="grid grid-2">
@@ -684,13 +667,6 @@ export function SettingsPage({ tab }: { tab: string }) {
               <div className="small muted">{app?.ffmpeg ? "Ready — FLAC conversion and quality analysis are available." : app?.ffmpeg_hint}</div>
             </div>
           </div>
-          <div className="checklist-item">
-            <div className={`check ${app?.numpy ? "ok" : "todo"}`}>{app?.numpy ? <Check size={14} /> : "!"}</div>
-            <div style={{ flex: 1 }}>
-              <div style={{ fontWeight: 600 }}>Spectrum analysis</div>
-              <div className="small muted">{app?.numpy ? "Ready." : "numpy is missing from this build."}</div>
-            </div>
-          </div>
         </div>
         </div>
       )}
@@ -698,79 +674,7 @@ export function SettingsPage({ tab }: { tab: string }) {
   );
 }
 
-export const TAG_SOURCES: { name: string; short: string; help: string; needs?: KeyName[] }[] = [
-  { name: "Google Search", short: "Google", help: "Google Search (AI): Gemini searches Google for each track, like AI Mode. Genre, year, artist and title for almost anything — searched a few tracks ahead, several at once.", needs: ["GEMINI_API_KEY"] },
-  { name: "YouTube Music", short: "YT Music", help: "No key needed. Official artist and title, the album's release year and cover art." },
-  { name: "YouTube", short: "YouTube", help: "No key needed. Genre from the words in video tags; names and year from official videos only." },
-];
-
-function sourceReady(app: AppState, s: (typeof TAG_SOURCES)[number]) {
-  return !s.needs || s.needs.every((k) => app.keys[k]?.set);
-}
-
-function TagSourcesCard() {
-  const app = useStore((s) => s.app);
-  if (!app) return null;
-  const disabled = app.tag_sources?.disabled ?? [];
-  const toggle = (name: string, on: boolean) =>
-    setTagSourcesDisabled(on ? disabled.filter((n) => n !== name) : [...disabled, name]);
-  return (
-    <div className="card" data-testid="tag-sources">
-      <div className="card-title">
-        <Tags size={16} /> Tag sources
-      </div>
-      <div className="card-sub">
-        Every switched-on source works on each track at the same time, as a team. The first to answer with both <strong>genre and year</strong> tags the file — with <strong>artist and title</strong> fixed when it's sure — and the others move on to the next file. BPM, key and cues are left to Serato or Rekordbox.
-      </div>
-      {TAG_SOURCES.map((s) => {
-        const ready = sourceReady(app, s);
-        const on = ready && !disabled.includes(s.name);
-        return (
-          <div key={s.name}>
-            <Option
-              title={s.name}
-              help={s.help}
-              on={on}
-              disabled={!ready}
-              onChange={(v) => toggle(s.name, v)}
-              badge={!ready ? <span className="badge amber">Needs a key</span> : on ? <span className="badge green">On</span> : <span className="badge">Off</span>}
-            />
-            {s.name === "Google Search" && on && <GoogleModePicker mode={app.tag_sources.google_mode ?? "race"} />}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function GoogleModePicker({ mode }: { mode: "race" | "save" }) {
-  const opts: ["race" | "save", string, React.ReactNode, string][] = [
-    ["race", "Every track — fastest", <Zap size={14} key="z" />, "Google joins the race on every track and searches a few tracks ahead."],
-    ["save", "Only when YouTube falls short", <PiggyBank size={14} key="p" />, "YouTube goes first; Google is asked only for genres and years YouTube can't find. Far fewer Google searches."],
-  ];
-  return (
-    <div className="google-mode" data-testid="google-mode">
-      <div className="segmented" role="radiogroup" aria-label="When to use Google">
-        {opts.map(([v, label, icon]) => (
-          <button key={v} role="radio" aria-checked={mode === v} className={mode === v ? "on" : ""} data-testid={`google-mode-${v}`} onClick={() => setGoogleMode(v)}>
-            {icon} {label}
-          </button>
-        ))}
-      </div>
-      <div className="muted small">
-        {opts.find(([v]) => v === mode)?.[3]} Tracks still missing tags always get a second, deeper Google search.
-      </div>
-    </div>
-  );
-}
-
-const LISTENING: { id: TrackSenseMode; label: string; help: string }[] = [
-  { id: "hybrid", label: "Gemini (recommended)", help: "Gemini names the sections, vocals, energy and mood; this PC puts every cue on beat 1. Sends a small mono copy of each track to Google, once." },
-  { id: "models", label: "This PC, thorough", help: "Models on this PC find the sections. Nothing is sent. Takes minutes per track without a graphics card." },
-  { id: "offline", label: "This PC, quick", help: "Takes seconds and sends nothing, but section names are often wrong." },
-];
-
-/** How Auto-Cue listens to tracks, and the range measured tempos are brought into. */
+/** Half or double time: the range measured tempos are brought into. */
 function TempoCard() {
   const range = useStore((s) => s.app?.bpm_range);
   const [low, setLow] = useState("");
@@ -778,47 +682,14 @@ function TempoCard() {
   useEffect(() => {
     if (range) setLow(String(range[0])), setHigh(String(range[1]));
   }, [range?.[0], range?.[1]]);
-  const ts = useStore((s) => s.app?.tracksense);
-  if (!range || !ts) return null;
+  if (!range) return null;
   const changed = low !== String(range[0]) || high !== String(range[1]);
   const box = (v: string, set: (x: string) => void, label: string) => <input className="input" style={{ width: 80 }} inputMode="numeric" aria-label={label} value={v} onChange={(e) => set(e.target.value.replace(/\D/g, ""))} />;
   return (
     <div className="card" data-testid="tempo">
       <div className="card-title">
-        <Gauge size={16} /> Listening & tempo
+        <Gauge size={16} /> Tempo range
       </div>
-      <label className="field-label">How Auto-Cue listens</label>
-      <div className="segmented" role="radiogroup" aria-label="How Auto-Cue listens">
-        {LISTENING.map((m) => (
-          <button
-            key={m.id}
-            role="radio"
-            aria-checked={ts.mode === m.id}
-            className={ts.mode === m.id ? "on" : ""}
-            disabled={m.id === "models" && !ts.models}
-            title={m.id === "models" && !ts.models ? "Not installed" : undefined}
-            onClick={async () => (await ask("set_tracksense_mode", { mode: m.id })) && refresh()}
-            data-testid={`mode-${m.id}`}
-          >
-            {m.label}
-          </button>
-        ))}
-      </div>
-      <div className="field-help" style={{ margin: "8px 0 18px" }} data-testid="mode-status">
-        {LISTENING.find((m) => m.id === ts.mode)?.help}{" "}
-        {ts.mode === "hybrid" &&
-          (ts.hybrid_off ? (
-            <>
-              Not active ({ts.hybrid_off}), so “{LISTENING.find((m) => m.id === ts.using)?.label}” is used.{" "}
-              <a className="link" href="#/settings/tags">
-                Add a Gemini key
-              </a>
-            </>
-          ) : (
-            `Uses ${ts.model}; Google may charge your key.`
-          ))}
-      </div>
-      <label className="field-label">Tempo range</label>
       <div className="card-sub">A beat can be counted at half or double speed. Tempos CrateMate measures are brought into this range; Drum & Bass, Hardcore and Singeli keep theirs, and so does a BPM from Serato.</div>
       <div className="row wrap">
         {box(low, setLow, "Lowest BPM")}

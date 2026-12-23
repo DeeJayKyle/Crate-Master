@@ -1,18 +1,11 @@
 import {
-  AudioWaveform,
-  Copy,
   FileAudio,
-  FolderInput,
   FolderX,
-  Image,
   ListStart,
   LucideIcon,
-  PencilLine,
-  Sparkles,
-  Tags,
 } from "lucide-react";
 
-export type Need = "ffmpeg" | "gemini" | "numpy" | "library";
+export type Need = "ffmpeg" | "library";
 
 export interface ToolOption {
   key: string;
@@ -38,29 +31,8 @@ export interface ToolDef {
   safety?: string;
 }
 
+/** Autopilot does names, tags, covers, quality and duplicates; these are the jobs it can't decide by itself. */
 export const TOOLS: ToolDef[] = [
-  {
-    id: "import",
-    task: "import",
-    title: "Import music",
-    short: "Clean names, tags, cover art and genres — copied into your library.",
-    description:
-      "Point CrateMate at a folder of downloads. Each track gets a clean “Artist - Title (Mix)” name, full tags, the best cover art and a genre, then is copied into your library. Your originals are never touched.",
-    icon: FolderInput,
-    folder: { label: "Folder to import", help: "Subfolders are kept as they are.", placeholder: "C:\\Users\\you\\Downloads\\New tracks", option: "folder" },
-    options: [
-      { key: "gemini", title: "Fix messy filenames with AI", help: "Gemini reads names like “01_artist-track_(ext.mix)_320” and works out the artist, title and mix.", needs: ["gemini"] },
-      { key: "mp3", title: "Convert FLAC to 320 kbps MP3", help: "Saves around 70% of the space. The original FLAC in the source folder is kept.", needs: ["ffmpeg"] },
-    ],
-    preview: true,
-    action: "Import to library",
-    steps: [
-      "Reads the artist, title and mix from each filename (and existing tags).",
-      "Asks Google Search (AI), YouTube Music and YouTube at once; the first to answer tags the file with genre and year, and fixes artist and title when it's sure.",
-      "Copies it into the library with a clean name — files already there are skipped.",
-    ],
-    safety: "Originals stay untouched. The whole import can be undone from History.",
-  },
   {
     id: "clean-source",
     task: "clean_source",
@@ -75,46 +47,6 @@ export const TOOLS: ToolDef[] = [
     action: "Find & clean up",
     steps: ["Compares every file in the folder with your library.", "Shows you each match before anything moves.", "Moves the matches to a trash folder you can restore from."],
     safety: "You confirm before anything moves, and it can be undone.",
-  },
-  {
-    id: "fix-tags",
-    task: "fix_tags",
-    title: "Fix tags",
-    short: "Fill in genre, year, artist and title.",
-    description:
-      "Updates genre, year, artist and title (and adds missing artwork) from Google Search (AI), YouTube Music and YouTube — all asked at once, the first to answer tags the track. Preview first to tick exactly the changes you want. Album, BPM, key and cue data are never touched.",
-    icon: Tags,
-    needs: ["library"],
-    preview: true,
-    action: "Fix tags",
-    steps: ["Asks all sources at once for every library track.", "The first to answer supplies genre and year; artist and title only on a sure match.", "Writes only fields that actually change."],
-    safety: "Every change is recorded — undo restores the old tags and names.",
-  },
-  {
-    id: "fix-covers",
-    task: "fix_covers",
-    title: "Find missing covers",
-    short: "Find artwork on YouTube Music for tracks with none.",
-    description: "Scans the library for tracks without embedded artwork and searches YouTube Music and YouTube for the release cover.",
-    icon: Image,
-    needs: ["library"],
-    preview: true,
-    action: "Find covers",
-    steps: ["Finds tracks with no embedded artwork.", "Asks the sources at once.", "Embeds the first cover found."],
-  },
-  {
-    id: "duplicates",
-    task: "dedup",
-    title: "Remove duplicates",
-    short: "Keep the best copy of each track; move the rest to the trash.",
-    description:
-      "Groups copies of the same track (including near-identical spellings) and keeps the best one: FLAC over MP3, organized folders over loose files, then the largest file. Named remixes and “Part 1 / Part 2” are treated as different tracks.",
-    icon: Copy,
-    needs: ["library"],
-    preview: true,
-    action: "Find duplicates",
-    steps: ["Matches tracks by artist and title, then by fuzzy spelling.", "Shows which copy is kept and which are removed.", "Moves the extras to the CrateMate trash after you confirm."],
-    safety: "Nothing is deleted — duplicates go to the trash and can be restored.",
   },
   {
     id: "convert",
@@ -143,50 +75,6 @@ export const TOOLS: ToolDef[] = [
     preview: true,
     action: "Write cues & tags",
     steps: [],
-  },
-  {
-    id: "rename",
-    task: "batch_rename",
-    title: "Batch rename",
-    short: "Let AI clean up every filename in the library at once.",
-    description: "Sends your library's filenames to Gemini to get clean “Artist - Title (Mix)” names, shows the plan, and renames after you confirm. Title and artist tags are updated to match.",
-    icon: PencilLine,
-    needs: ["library", "gemini"],
-    preview: true,
-    action: "Rename files",
-    steps: ["Gemini proposes a clean name for every file.", "Unchanged names and conflicts are skipped.", "You review the list, then confirm."],
-    safety: "Undo renames everything back.",
-  },
-  {
-    id: "genres",
-    task: "ai_genres",
-    title: "AI genre tagging",
-    short: "Classify every track into a DJ-friendly electronic genre.",
-    description:
-      "Collects genre words from YouTube video tags, then Gemini picks one genre per track from a DJ-focused list (Tech House, Deep House, Liquid DnB…). Optionally sorts the files into genre folders.",
-    icon: Sparkles,
-    needs: ["library", "gemini"],
-    options: [{ key: "organize", title: "Organize into genre folders", help: "Move each track into a folder named after its genre, e.g. Library\\Tech House\\." }],
-    preview: true,
-    action: "Tag genres",
-    steps: ["Gathers genre words from YouTube video tags.", "Gemini classifies tracks in batches.", "Writes the genre tag (and moves files if you chose to)."],
-    safety: "Tracks Gemini can't classify are left alone. Undo restores genres and folders.",
-  },
-  {
-    id: "fakes",
-    task: "detect_fakes",
-    title: "Detect fake bitrates",
-    short: "Spot “320 kbps” files that were really upscaled from low quality.",
-    description:
-      "Analyzes the audio spectrum of each file. A real 320 kbps MP3 has content up to ~20 kHz; one transcoded from 128 kbps stops near 16 kHz. Results are rated OK, Suspect or Likely fake, with the estimated true quality.",
-    icon: AudioWaveform,
-    needs: ["ffmpeg", "numpy"],
-    folder: { label: "Scan a specific folder (optional)", help: "Leave empty to scan the whole library.", placeholder: "Whole library", optional: true, option: "paths" },
-    options: [{ key: "lossless", title: "Also check lossless files", help: "Include FLAC, WAV and AIFF — catches “lossless” files made from MP3s." }],
-    preview: false,
-    action: "Analyze quality",
-    steps: ["Decodes three short samples of each track.", "Finds where the high frequencies cut off.", "Compares that with the claimed bitrate."],
-    safety: "Read-only — nothing is changed. A report is saved in the library folder.",
   },
 ];
 

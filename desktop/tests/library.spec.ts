@@ -284,18 +284,14 @@ test("watch folder settings", async ({ page }) => {
     await expect(page.getByTestId("watch-folders")).toContainText(path.join(root, f));
   }
   await expect(page.getByRole("switch", { name: "Watch for new songs" })).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByTestId("watch-new")).toContainText("0"); // old downloads aren't new
   await page.getByRole("switch", { name: "Watch for new songs" }).click();
-  await expect(page.getByRole("switch", { name: "Autopilot" })).toBeDisabled();
   await page.getByTestId("watch-folders").getByRole("button", { name: "Remove" }).last().click();
   await expect(page.getByTestId("watch-folders")).not.toContainText("More");
 });
 
 test("AI pages explain what they need", async ({ page }) => {
-  for (const id of ["assistant", "mood"]) {
-    await open(page, id);
-    await expect(page.locator(".callout")).toContainText("Gemini API key");
-  }
+  await open(page, "assistant");
+  await expect(page.locator(".callout")).toContainText("Gemini API key");
   await open(page, "similar");
   await page.getByTestId("similar-search").fill("skrillex");
   await page.locator(".picker-list button").first().click();

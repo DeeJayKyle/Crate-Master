@@ -614,7 +614,6 @@ def prefetch_google(pairs) -> None:
     """Start Google lookups for upcoming (artist, title) pairs, GOOGLE_PARALLEL
     at a time, so the answers are ready when each file is reached."""
     if (not GEMINI_API_KEY or _catalog_state["google_disabled"]
-            or get_tag_source_settings()["google_mode"] == "save"
             or "Google Search" not in [n for n, _ in _active_tag_sources()]):
         return
     from concurrent.futures import ThreadPoolExecutor
@@ -926,36 +925,6 @@ TAG_SOURCES = (("Google Search", "google_search"),
 TAG_SOURCE_NAMES = tuple(n for n, _ in TAG_SOURCES)
 
 
-# How Google Search (AI) is used: "race" — on every track, alongside YouTube,
-# searched ahead (fastest); "save" — only for tracks YouTube Music and
-# YouTube can't finish (far fewer Google searches).
-GOOGLE_MODES = ("race", "save")
-
-
-def get_tag_source_settings() -> dict:
-    """{"disabled": [switched-off sources], "google_mode": "race" | "save"}."""
-    cfg = load_config()
-    mode = cfg.get("google_mode")
-    return {"disabled": [n for n in cfg.get("tag_sources_disabled") or []
-                         if n in TAG_SOURCE_NAMES],
-            "google_mode": mode if mode in GOOGLE_MODES else "race"}
-
-
-def set_tag_source_settings(disabled=None, google_mode=None) -> dict:
-    """Switch tag sources off (or back on) and choose the Google mode;
-    returns the settings now in force."""
-    cfg = load_config()
-    if disabled is not None:
-        cfg["tag_sources_disabled"] = list(dict.fromkeys(
-            n for n in disabled if n in TAG_SOURCE_NAMES))
-    if google_mode is not None:
-        if google_mode not in GOOGLE_MODES:
-            raise ValueError(f"google_mode must be one of {', '.join(GOOGLE_MODES)}")
-        cfg["google_mode"] = google_mode
-    save_config(cfg)
-    return get_tag_source_settings()
-
-
 def tag_source_ready(name: str) -> bool:
     """False for a source that needs a key the user hasn't set."""
     if name == "Google Search":
@@ -964,9 +933,10 @@ def tag_source_ready(name: str) -> bool:
 
 
 def _active_tag_sources() -> list[tuple[str, str]]:
-    """Switched on, and with their keys set."""
-    off = get_tag_source_settings()["disabled"]
-    return [(n, fn) for n, fn in TAG_SOURCES if n not in off and tag_source_ready(n)]
+    """All of them; Google needs its key. None in tests that mustn't go online."""
+    if os.environ.get("CRATEMATE_OFFLINE"):
+        return []
+    return [(n, fn) for n, fn in TAG_SOURCES if tag_source_ready(n)]
 
 
 # Fields the online sources supply. Genre and year are written as tags;
@@ -1080,9 +1050,6 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None) -> dict | No
     primary = [f for f in want if f not in ("art_url", "artist", "title")] or list(want)
     sources = _active_tag_sources()
     google_on = "Google Search" in [n for n, _ in sources]
-    if get_tag_source_settings()["google_mode"] == "save":
-        # Saving searches: Google only for what YouTube can't find (below).
-        sources = [(n, fn) for n, fn in sources if n != "Google Search"]
     order = [n for n, _ in sources]
 
     def run(name, fn):

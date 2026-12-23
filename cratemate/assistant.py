@@ -11,13 +11,13 @@ from .crates import crate_filename, smart_crate_tracks
 # ── ASSISTANT ───────────────────────────────────────────────────────────────
 
 ASSISTANT_TOOLS = {
-    "fix-tags": "Fix tags (genre, year, names)", "fix-covers": "Find missing covers",
-    "duplicates": "Remove duplicates", "convert": "Convert FLAC to MP3",
-    "auto-cue": "Auto-Cue & Energy Crates", "rename": "Batch rename", "genres": "AI genre tagging",
-    "fakes": "Detect fake bitrates", "health": "Library health", "library": "Library",
+    "autopilot": "Autopilot (names, tags, covers, sound quality, duplicates, cues, moods and crates)",
+    "health": "Library health, with one button that fixes everything", "library": "Library",
+    "auto-cue": "Auto-Cue & Energy Crates", "convert": "Convert FLAC to MP3",
+    "clean-source": "Clean up downloads that are in the library already",
     "crates": "Crate Studio (crates, smart crates, missing songs)", "songs": "Compare a song list",
-    "playlists": "Playlist links", "watch": "Watch folder", "similar": "Sound-alikes",
-    "mood": "Mood", "backups": "Serato backups", "import": "Import music"}
+    "playlists": "Playlist links", "watch": "Watch folders", "similar": "Sound-alikes",
+    "backups": "Serato backups"}
 
 _ASSISTANT_PROMPT = """You are the assistant inside CrateMate, a DJ's music library app.
 You can search the library and SUGGEST actions. You never change anything yourself: each action

@@ -40,8 +40,7 @@ const n = (x: number, one: string) => `${x.toLocaleString()} ${x === 1 ? one : o
 const pace = (r: number) => (r >= 10 ? Math.round(r) : r >= 1 ? r.toFixed(1) : r.toFixed(2)) + " tracks/s";
 
 function lastRun(runs: Record<string, Run>): Run | undefined {
-  const [a, b] = [runs["autopilot"], runs["autopilot:preview"]];
-  return !a || (b && b.startedAt > a.startedAt) ? b : a;
+  return [runs["autopilot"], runs["autopilot:preview"], runs["watch_import"]].filter((r) => r?.reports.length).sort((a, b) => b.startedAt - a.startedAt)[0];
 }
 const find = (reports: Report[], kind: string) => reports.findLast((r) => r.kind === kind)?.data;
 
@@ -285,7 +284,7 @@ export function DropHere() {
   const run = useStore((s) => lastRun(s.runs));
   const preview = useStore((s) => !!s.app?.autopilot?.preview);
   const [path, setPath] = useState("");
-  const working = task?.name === "autopilot";
+  const working = task?.name === "autopilot" || task?.name === "watch_import";
   return (
     <div className="ap-drop" data-testid="drop-here">
       <div className="ap-mark">
@@ -340,8 +339,7 @@ export function AutopilotPage({ nav }: { nav: Nav }) {
   return (
     <div className="page">
       <PageHead icon={<WandSparkles size={22} />} title="Autopilot" sub="Drop music and it comes out ready to play: seven stages, no questions, one undo." />
-      <DropHere />
-      <div className="cols" style={{ marginTop: 16 }}>
+      <div className="cols">
         <div className="card">
           <div className="card-title">What it does</div>
           <ol className="steps">

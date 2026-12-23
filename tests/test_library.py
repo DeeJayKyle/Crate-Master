@@ -543,7 +543,6 @@ def test_autopilot_runs_and_stops_after_a_failure(watch, lib, monkeypatch):
     f = mp3(watch / "Fay - Seven.mp3")
     os.utime(f, (time.time() - 60,) * 2)
     e.background_step()
-    assert {"event": "watch", "new": 1, "more": True} in ch.out and e.task is None
 
     def finish():
         for _ in range(200):
@@ -551,16 +550,18 @@ def test_autopilot_runs_and_stops_after_a_failure(watch, lib, monkeypatch):
                 return
             time.sleep(0.05)
         raise AssertionError("still running")
-    cm.set_watch_settings(autopilot=True)
-    e.background_step()
     finish()
+    started = next(m for m in ch.out if m.get("event") == "task_started")
+    assert started["name"] == "watch_import"
+    stages = [m["data"]["title"] for m in ch.out if m.get("kind") == "autopilot_stage" and m["data"]["status"] == "running"]
+    assert stages == list(cm.pipeline.STAGES)                           # all seven, not only the import
     assert (lib.dir / "Fay - Seven.mp3").exists() and e.watch_new == 0
     f = mp3(watch / "Gus - Eight.mp3")
     os.utime(f, (time.time() - 60,) * 2)
-    monkeypatch.setattr(cm, "process_folder", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(cm, "run_autopilot", lambda *a, **k: 1 / 0)
     e.background_step()
     finish()
-    assert not cm.get_watch_settings()["autopilot"]
+    assert not cm.get_watch_settings()["on"]
 
 
 def test_waiting_changes_go_out_when_serato_closes(lib, monkeypatch):
@@ -630,7 +631,7 @@ def test_assistant_only_suggests(lib, monkeypatch):
             {"type": "crate", "name": "Warm up", "tracks": [1, 2, 99]},
             {"type": "show", "filters": {"genre": "House"}},
             {"type": "smart", "name": "Fast", "rules": [{"field": "bpm", "op": "at_least", "value": "128"}]},
-            {"type": "open", "page": "duplicates"}, {"type": "delete", "path": "/"}]}]
+            {"type": "open", "page": "autopilot"}, {"type": "delete", "path": "/"}]}]
     prompts = []
 
     def ask(p, *a, **k):

@@ -29,7 +29,7 @@ CrateMate takes a messy downloads folder and turns it into a clean, tagged, cove
 1. From the [latest release](https://github.com/deejaykyle/crate-master/releases/latest), download **`CrateMate-<version>-Setup.exe`** (or the `.msi` for managed/IT installs).
 2. Run it. It installs for your user only — no admin rights needed — and adds CrateMate to the Start menu.
 
-Everything is included: FFmpeg, the listening models that find song sections, and the tool that finds duplicates by sound. Nothing else needs installing, and the listening happens on your PC. Every tool has a **Preview** button that shows exactly what would change, destructive steps show the exact files in a confirmation dialog, progress is live with a Cancel button, and **History & trash** undoes any operation. Drop music anywhere on the window to start Autopilot. Light and dark themes follow Windows.
+Everything is included: FFmpeg, the listening models that find song sections, and the tool that finds duplicates by sound. Nothing else needs installing, and without a Gemini key all listening happens on your PC. Every tool has a **Preview** button that shows exactly what would change, destructive steps show the exact files in a confirmation dialog, progress is live with a Cancel button, and **History & trash** undoes any operation. Drop music anywhere on the window to start Autopilot. Light and dark themes follow Windows.
 
 **Automatic updates:** CrateMate checks for a new version shortly after it starts and every few hours. When one is ready, a banner shows what's new; click **Install & restart** and it updates in place, keeping your library and settings. Each update is verified with a signature built into the app before it's installed. You can turn off automatic checks, or check now, in **Settings → Updates**.
 
@@ -90,6 +90,8 @@ Lookup results are cached on disk (`catalog.db`, 60 days), so re-runs and later 
 
 ## Features
 
+In the desktop app, Autopilot does all of this by itself, on what you drop, on your watch folders, or on the whole library with **Fix all now**. The command line also has each step on its own.
+
 ### Import pipeline
 Import on its own copies songs into the library with clean names and full tags (`--import-only`). These tag sources work together, here and in Autopilot:
 
@@ -99,11 +101,11 @@ Import on its own copies songs into the library with clean names and full tags (
 | **YouTube Music** | none | Official artist and title, the album's release year, cover art |
 | **YouTube** | none | Genre from the words in video tags ("tech house", "afrobeats"…); names and year from official videos only |
 
-The first source to answer with both **genre and year** tags the file; the others don't hold it up and move on to the next one. If no source has both, the first answer with either one wins and the others fill the gap. Google is also searched a few tracks **ahead**, several at once (`CRATEMATE_GOOGLE_PARALLEL`, default 4), so its answer is often ready before the file comes up; files already in the library are never searched. Every answer is cached. Each source can be switched off in Settings, and after each run a **Tag sources** summary shows how often each source tagged a file first and how fast it answered.
+The first source to answer with both **genre and year** tags the file; the others don't hold it up and move on to the next one. If no source has both, the first answer with either one wins and the others fill the gap. Google is also searched a few tracks **ahead**, several at once (`CRATEMATE_GOOGLE_PARALLEL`, default 4), so its answer is often ready before the file comes up; files already in the library are never searched. Every answer is cached. After each run a **Tag sources** summary shows how often each source tagged a file first and how fast it answered.
 
-**When to use Google** (Settings → Tags & AI → Tag sources): *Every track — fastest* (the race above), or *Only when YouTube falls short*. In the second mode, YouTube goes first and Google is asked only for what it can't find, which means far fewer Google searches. In both modes, a track still missing genre or year gets a second, deeper Google search, and Google's "too many requests" and server errors are retried.
+A track still missing genre or year gets a second, deeper Google search, and Google's "too many requests" and server errors are retried.
 
-**Genres** (Settings → Tags & AI → Genres): tracks are only tagged with a genre from your list. Every source and AI genre tagging pick from it, and other spellings are mapped onto it (dnb → Drum & Bass, Afro-Pop → Afrobeats). Google answers in a strict format (found, artist, title, genre, year), and a future year is never written.
+**Genres** (Settings → Genres & countries): tracks are only tagged with a genre from your list. Every source and AI genre tagging pick from it, and other spellings are mapped onto it (dnb → Drum & Bass, Afro-Pop → Afrobeats). Google answers in a strict format (found, artist, title, genre, year), and a future year is never written.
 
 **Artist and title** change only on a sure match: the source must agree with the filename (≥ 80%), the change must be a close variant (casing, punctuation, full collaboration credits), and it may never drop a co-artist or a subtitle. Names from someone else's YouTube upload are never used. The **mix** (Extended Mix, a remixer's name…) always comes from the filename. A match counts only when both artist and title agree with the filename, so a same-titled track by someone else never tags your file.
 
@@ -113,7 +115,7 @@ The first source to answer with both **genre and year** tags the file; the other
 Re-scans the library and fetches album art for any files missing cover images, from YouTube Music and YouTube art tracks.
 
 ### Fix tags
-Updates **genre and year** (and adds cover art where it's missing) for existing library files. Tracks that stay incomplete are searched again with other spellings and deeper Google searches; what still can't be found is kept in a list you can retry (`--retry-tags`). **Artist and title** change only on a sure match (see above), and the file is then renamed to match. Duration, BPM and key are never changed. In the desktop app, the preview has a tick box for every change, so you write only what you want. Changes are undoable.
+Updates **genre and year** (and adds cover art where it's missing) for existing library files. Tracks that stay incomplete are searched again with other spellings and deeper Google searches; what still can't be found is kept in a list you can retry (`--retry-tags`). **Artist and title** change only on a sure match (see above), and the file is then renamed to match. Duration, BPM and key are never changed. `--dry-run` shows every change first. Changes are undoable.
 
 ### Which files can be tagged
 Import, Autopilot, Fix tags, Fix covers, AI genres and the tag editor work on all of these:
@@ -152,11 +154,8 @@ Finds each track's tempo, bars and sections, scores its energy 1–10, and write
 
 - **Cues you already have are kept** unless you turn on overwriting. Loops, track colour and existing beatgrids are always kept.
 - **Presets:** `automatic`, `mix_points` (with warnings 16 and 8 bars before mixing out), `vocal_sections`, or one learned from tracks you cued yourself.
-- **How it listens** is set in Settings › Cues & tempo:
-  - **Gemini** (recommended, needs a Gemini key): Gemini listens to the whole track and names its sections, vocals, energy and mood, while your PC finds the beats. Every section and cue then starts on beat 1 of a real bar. A small mono copy of each track (about 1 MB) is sent to Google, once. Set `GEMINI_MODEL` to choose the model.
-  - **This PC, thorough:** nothing leaves your PC, but it takes a few minutes per song without a graphics card.
-  - **This PC, quick:** seconds per song, from loudness and bass alone; names are often wrong. It also steps in when Gemini can't be reached, and those tracks are listened to again next time.
-- **The offline models:** [Demucs](https://github.com/facebookresearch/demucs) separates drums, bass, vocals and the rest, [Beat This!](https://github.com/CPJKU/beat_this) finds beats and bars, and [All-In-One](https://github.com/mir-aidj/all-in-one) names the sections.
+- **How it listens:** Gemini hears the whole track and names its sections, vocals, energy and mood, while your PC finds the beats. Every section and cue then starts on beat 1 of a real bar. A small mono copy of each track (about 1 MB for 4 minutes) is sent to Google, once. `GEMINI_MODEL` chooses the model. Without a key, the models below do it on your PC; when Gemini can't be reached, a quick and less accurate analysis steps in and those tracks are listened to again next time.
+- **The models on your PC:** [Demucs](https://github.com/facebookresearch/demucs) separates drums, bass, vocals and the rest, [Beat This!](https://github.com/CPJKU/beat_this) finds beats and bars, and [All-In-One](https://github.com/mir-aidj/all-in-one) names the sections.
 - **Sections:** Intro, Verse, Pre-Chorus, Chorus, Post-Chorus, Bridge, Instrumental, Breakdown, Buildup, Drop, Groove, Break and Outro, with the silence around them as Trim. The offline models also tell apart Main Drop, Solo, Vocal Break and Fade Out. Each starts on a downbeat and has its length in bars, the energy of its drums, bass, vocals and other sounds, and a vocal flag.
 - **Track view:** play a song, see its waveform, sections and vocals, watch the section meter count the bars to the next change, jump to any section or cue, and correct names or cues before saving. Corrected sections are remembered, even when the file is renamed, moved or analysed again.
 - Section names are an estimate made by listening. The desktop app shows them on a timeline where you can correct them before anything is written.
@@ -207,25 +206,25 @@ Paste a chart or open a CSV to see which songs you have, which are unclear, and 
 - **Spotify:** create an app on [Spotify's developer page](https://developer.spotify.com/dashboard) (Spotify asks for a Premium account) with the redirect address `http://127.0.0.1:8898/callback`, paste its Client ID in **Playlist links** and sign in. CrateMate asks only for permission to read playlists. Without this, export the playlist as CSV and use **Compare a song list**.
 
 ### Watch folders and Autopilot
-While the app is open, folders such as Downloads are checked every 20 seconds and new songs are offered for import. With **Autopilot** on, they are imported and tagged by themselves, and added to your playlist and smart crates. Autopilot switches itself off if an import fails.
+While the app is open, folders such as Downloads are checked every 20 seconds, and new songs go through all seven stages of Autopilot by themselves. Your downloads stay where they are. Watching switches itself off if a run fails.
 
 ### Mood, sound-alikes and the assistant
 <p align="center">
   <img src="docs/screenshot-assistant.png" alt="Assistant" width="860">
 </p>
 
-- **Mood:** each track gets one of five DJ moods from its energy, key, drums and vocals. Gemini can listen to a 25-second clip for the rest.
+- **Mood:** each track gets one of five DJ moods from its energy, key, drums and vocals. It comes with the cues; there is nothing to start.
 - **Compatible next tracks**, under the track view, lists what mixes well after the current song, and why.
 - **Sound-alikes** compares tracks by sound, key, tempo and energy on your own PC.
 - **The assistant** (Gemini) answers questions about your library and suggests crates, searches and tools. It can't change anything itself.
 
 ### Getting around
-Eight sections in the sidebar hold related pages as tabs. Click a section to open it where you left it, or its arrow to see its pages. Right-click a track or crate for everything you can do with it. **F1** shows all shortcuts; the most useful:
+Five sections in the sidebar hold related pages as tabs. Click a section to open it where you left it, or its arrow to see its pages. Right-click a track or crate for everything you can do with it. **F1** shows all shortcuts; the most useful:
 
 | Keys | What they do |
 |------|--------------|
 | `Ctrl+K` or `/` | Find a track, a page or something to do |
-| `Ctrl+1` … `Ctrl+8`, `Ctrl+Tab` | Go to a section, or its next tab |
+| `Ctrl+1` … `Ctrl+5`, `Ctrl+Tab` | Go to a section, or its next tab |
 | `Alt+←` `Alt+→`, mouse side buttons | Back and forward |
 | `Ctrl+Enter`, `Ctrl+Shift+Enter` | Preview, or run the tool |
 | `Ctrl+Z` | Undo the last change (asks first) |
@@ -237,7 +236,8 @@ Eight sections in the sidebar hold related pages as tabs. Click a section to ope
 |---------|------|
 | Tags, filename fixing, AI genres | Artist, title and file name |
 | Unclear song matches | The song names and the closest file names |
-| Mood | A 25-second clip, without the track's name or tags |
+| Auto-Cue, for tracks not listened to yet | The whole track as a small mono copy, without its name or tags |
+| `--moods` on the command line | A 25-second clip, without the track's name or tags |
 | Assistant | Your question, library totals, crate names, and names and tags of the tracks it looks up. No audio or file locations |
 
 ### Fake bitrate detection (experimental)
@@ -334,7 +334,7 @@ cratemate --serato-backups                     # list backups; --restore-serato 
 # New music
 cratemate --compare wishlist.csv               # which songs you have
 cratemate --playlist "https://music.youtube.com/playlist?list=..."
-cratemate --import-new                         # import what's new in the watch folder
+cratemate --import-new                         # Autopilot on what's new in the watch folders
 
 # Mood and sound-alikes
 cratemate --moods                              # Gemini listens to 25 seconds of each track

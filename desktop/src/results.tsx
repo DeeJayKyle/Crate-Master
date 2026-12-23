@@ -1,11 +1,8 @@
-import { ReactNode, useEffect, useMemo, useState } from "react";
-import { ArrowRight, CheckCircle2, ImageOff, ListChecks } from "lucide-react";
+import { ReactNode, useEffect, useState } from "react";
+import { ArrowRight, ListChecks } from "lucide-react";
 import { formatBytes, Report, Run, runTask, useStore } from "./store";
-import { Bars, Callout, Empty, Stat } from "./ui";
+import { Callout, Empty, Stat } from "./ui";
 
-const COVER_SOURCES: [string, string][] = [
-  ["youtube", "Found"],
-];
 
 const LIMIT = 500; // rows rendered per table; the log has everything
 
@@ -56,100 +53,6 @@ const STATUS: Record<string, [string, string]> = {
 function StatusBadge({ s }: { s: string }) {
   const [label, tone] = STATUS[s] ?? [s, ""];
   return <span className={`badge ${tone}`}>{label}</span>;
-}
-
-function trackName(d: any) {
-  if (!d.title) return <span className="muted">—</span>;
-  return (
-    <>
-      {d.artist ? <span>{d.artist} — </span> : null}
-      <strong style={{ fontWeight: 600 }}>{d.title}</strong>
-      {d.mix ? <span className="muted"> ({d.mix})</span> : null}
-    </>
-  );
-}
-
-function ImportResults({ run }: { run: Run }) {
-  const files = of(run, "import_file");
-  const sum = last(run, "import_summary");
-  const genres = useMemo(
-    () => (sum ? (Object.entries(sum.genres) as [string, number][]).sort((a, b) => b[1] - a[1]).slice(0, 12) : []),
-    [sum],
-  );
-  return (
-    <>
-      {sum && (
-        <div className="grid grid-4" style={{ marginBottom: 16 }}>
-          <Stat label={sum.dry_run ? "Would import" : "Imported"} value={sum.imported} tone="green" testId="stat-imported" />
-          <Stat label="Already in library" value={sum.existing} />
-          <Stat label="Couldn't read" value={sum.unparsed + sum.errors} tone={sum.unparsed + sum.errors ? "amber" : undefined} />
-          <Stat
-            label="Cover art found"
-            value={COVER_SOURCES.reduce((n, [k]) => n + (sum.covers[k] ?? 0), 0)}
-            foot={COVER_SOURCES.filter(([k]) => sum.covers[k]).map(([k, label]) => `${label} ${sum.covers[k]}`).join(" · ") || "None found"}
-          />
-        </div>
-      )}
-      {genres.length > 0 && (
-        <div className="card" style={{ marginBottom: 16 }}>
-          <div className="card-title">Genres</div>
-          <div className="card-sub">How the imported tracks were classified.</div>
-          <Bars data={genres} />
-        </div>
-      )}
-      {files.length > 0 && (
-        <Table head={["Status", "File", "Result", "Genre", "Year", "Tagged by", "Art"]} count={files.length}>
-          {files.slice(0, LIMIT).map((d, i) => (
-            <tr key={i}>
-              <td>
-                <StatusBadge s={d.status} />
-              </td>
-              <td className="ellipsis" style={{ maxWidth: 260 }} title={d.file}>
-                {d.file}
-              </td>
-              <td>{d.status === "error" ? <span className="muted">{d.error}</span> : trackName(d)}</td>
-              <td className="muted">{d.genre ?? ""}</td>
-              <td className="muted">{d.year ?? ""}</td>
-              <td>{d.sources?.names ? <span className="badge accent" title={sourceTitle(d.sources)}>{d.sources.names}</span> : ""}</td>
-              <td>{d.art === undefined ? "" : d.art ? <CheckCircle2 size={15} color="var(--green)" /> : <ImageOff size={15} color="var(--muted)" />}</td>
-            </tr>
-          ))}
-        </Table>
-      )}
-    </>
-  );
-}
-
-function CoverResults({ run }: { run: Run }) {
-  const rows = of(run, "cover");
-  if (!rows.length) return null;
-  const found = rows.filter((r) => r.source).length;
-  return (
-    <>
-      <div className="grid grid-3" style={{ marginBottom: 16 }}>
-        <Stat label="Tracks without art" value={rows.length} />
-        <Stat label="Covers found" value={found} tone="green" />
-        <Stat label="Still missing" value={rows.length - found} tone={rows.length - found ? "amber" : undefined} />
-      </div>
-      <Table head={["Status", "Track", "Source"]} count={rows.length}>
-        {rows.slice(0, LIMIT).map((d, i) => (
-          <tr key={i}>
-            <td>
-              <StatusBadge s={d.status === "preview" ? "preview_cover" : d.status} />
-            </td>
-            <td>{d.file}</td>
-            <td className="muted">{d.source ?? "—"}</td>
-          </tr>
-        ))}
-      </Table>
-    </>
-  );
-}
-STATUS.preview_cover = ["Cover found", "accent"];
-
-function sourceTitle(src: Record<string, string>) {
-  const parts = [src.genre && `genre: ${src.genre}`, src.year && `year: ${src.year}`, src.art_url && `art: ${src.art_url}`];
-  return parts.filter(Boolean).join(" · ");
 }
 
 function topSource(rows: any[]) {
@@ -358,96 +261,14 @@ STATUS.cued = ["Has cues, kept", "amber"];
 STATUS.mp3_exists = ["MP3 exists", ""];
 STATUS.preview_convert = ["Would convert", "accent"];
 
-function GenreResults({ run }: { run: Run }) {
-  const g = last(run, "genres");
-  if (!g) return null;
-  const counts = (Object.entries(g.counts) as [string, number][]).sort((a, b) => b[1] - a[1]);
-  const unclassified = (g.tracks as any[]).filter((t) => !t.genre).length;
-  return (
-    <>
-      <div className="grid grid-3" style={{ marginBottom: 16 }}>
-        <Stat label="Tracks classified" value={g.tracks.length - unclassified} tone="green" />
-        <Stat label="Genres" value={counts.length} />
-        <Stat label="Left unchanged" value={unclassified} tone={unclassified ? "amber" : undefined} />
-      </div>
-      <div className="cols">
-        <div className="card">
-          <div className="card-title">Genre breakdown</div>
-          <div className="card-sub">{g.dry_run ? "Preview — no tags written." : "Tags written to your files."}</div>
-          <Bars data={counts} />
-        </div>
-        <Table head={["Track", "Genre"]} count={g.tracks.length}>
-          {(g.tracks as any[]).slice(0, LIMIT).map((t, i) => (
-            <tr key={i}>
-              <td className="ellipsis" style={{ maxWidth: 240 }} title={t.file}>
-                {t.file}
-              </td>
-              <td>{t.genre ? <span className="badge accent">{t.genre}</span> : <span className="muted">—</span>}</td>
-            </tr>
-          ))}
-        </Table>
-      </div>
-    </>
-  );
-}
-
-const VERDICT: Record<string, [string, string]> = {
-  OK: ["OK", "green"],
-  SUSPECT: ["Suspect", "amber"],
-  "LIKELY FAKE": ["Likely fake", "red"],
-  SKIPPED: ["Skipped", ""],
-};
-
-function BitrateResults({ run }: { run: Run }) {
-  const rows = of(run, "bitrate");
-  const sum = last(run, "bitrate_summary");
-  if (!rows.length) return null;
-  const order: Record<string, number> = { "LIKELY FAKE": 0, SUSPECT: 1, OK: 2, SKIPPED: 3 };
-  const sorted = [...rows].sort((a, b) => (order[a.verdict] ?? 9) - (order[b.verdict] ?? 9));
-  const count = (v: string) => rows.filter((r) => r.verdict === v).length;
-  return (
-    <>
-      <div className="grid grid-4" style={{ marginBottom: 16 }}>
-        <Stat label="OK" value={sum?.ok ?? count("OK")} tone="green" />
-        <Stat label="Suspect" value={sum?.suspect ?? count("SUSPECT")} tone="amber" foot="Review in a spectrogram" />
-        <Stat label="Likely fake" value={sum?.fake ?? count("LIKELY FAKE")} tone="red" foot="Upscaled from lower quality" />
-        <Stat label="Skipped" value={sum?.skipped ?? count("SKIPPED")} foot="Too short or unreadable" />
-      </div>
-      <Table head={["Verdict", "Track", "Claimed", "Cutoff", "Real quality", "Confidence"]} count={rows.length}>
-        {sorted.slice(0, LIMIT).map((d, i) => {
-          const [label, tone] = VERDICT[d.verdict] ?? [d.verdict, ""];
-          return (
-            <tr key={i}>
-              <td>
-                <span className={`badge ${tone}`}>{label}</span>
-              </td>
-              <td className="ellipsis" style={{ maxWidth: 300 }} title={d.path}>
-                {d.file}
-              </td>
-              <td className="muted">{d.claimed}</td>
-              <td className="num">{d.cutoff_khz ? `${d.cutoff_khz.toFixed(1)} kHz` : "—"}</td>
-              <td>{d.verdict === "OK" || !d.true_bitrate ? <span className="muted">—</span> : `~${d.true_bitrate}`}</td>
-              <td className="num muted">{d.confidence ?? "—"}</td>
-            </tr>
-          );
-        })}
-      </Table>
-    </>
-  );
-}
-
 export function RunResults({ run }: { run: Run }) {
   const has = (k: string) => run.reports.some((r: Report) => r.kind === k);
   let body: ReactNode = null;
-  if (has("import_file") || has("import_summary")) body = <ImportResults run={run} />;
-  else if (has("cover")) body = <CoverResults run={run} />;
-  else if (has("tag_change")) body = <TagResults run={run} />;
+  if (has("tag_change")) body = <TagResults run={run} />;
   else if (has("dedup_plan")) body = <DedupPlan plan={last(run, "dedup_plan")} />;
   else if (has("clean_plan")) body = <CleanPlan plan={last(run, "clean_plan")} />;
   else if (has("rename_plan")) body = <RenamePlan plan={last(run, "rename_plan")} />;
   else if (has("convert")) body = <ConvertResults run={run} />;
-  else if (has("genres")) body = <GenreResults run={run} />;
-  else if (has("bitrate")) body = <BitrateResults run={run} />;
 
   if (!body) {
     if (run.status === "running") return null;

@@ -31,13 +31,13 @@ import { AutopilotPage, AutopilotWindow, DropOverlay } from "./autopilot";
 import { Dashboard, HistoryPage, SettingsPage, ToolPage, usePersisted } from "./pages";
 import { AutoCuePage } from "./autocue";
 import { toolById } from "./tools";
-import { AssistantPage, MoodPage, SimilarPage } from "./ai";
+import { AssistantPage, SimilarPage } from "./ai";
 import { BackupsPage } from "./crates";
 import { CratesPage } from "./studio";
 import { HealthPage, LibraryPage } from "./library";
 import { ShortcutsDialog, say, useSaid, useShortcuts } from "./keys";
 import { MenuHost, openMenu } from "./menu";
-import { FOOT, Hub, hubOf, HUBS, pageById, pageOfTask, RELATED, tabName } from "./nav";
+import { FOOT, Hub, hubOf, HUBS, pageAt, pageById, pageOfTask, RELATED, tabName, tabsOf } from "./nav";
 import { PlaylistsPage, SongsPage, WatchPage } from "./newmusic";
 import { Palette } from "./palette";
 import { closeWindow, minimise, toggleFullScreen, useFullScreen } from "./window";
@@ -46,7 +46,7 @@ import { dismissUpdate, installUpdate, useUpdate } from "./updater";
 function usePage(): [string, (p: string) => void] {
   const read = () => {
     const p = window.location.hash.replace(/^#\/?/, "") || "dashboard";
-    return p === "settings" ? "settings/library" : p === "smart" ? "crates" : pageById(p) ? p : "dashboard";
+    return pageAt(p);
   };
   const [page, setPage] = useState(read);
   useEffect(() => {
@@ -192,20 +192,21 @@ function Tabs({ page, nav }: { page: string; nav: (p: string) => void }) {
   useEffect(() => {
     box.current?.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [page]);
-  if (hub.pages.length < 2) return null;
+  const pages = tabsOf(page);
+  if (pages.length < 2) return null;
   const keys = (e: React.KeyboardEvent) => {
-    const n = hub.pages.length;
-    const i = hub.pages.indexOf(page);
+    const n = pages.length;
+    const i = pages.indexOf(page);
     const to = e.key === "ArrowRight" ? (i + 1) % n : e.key === "ArrowLeft" ? (i + n - 1) % n : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
     if (to < 0 || e.altKey || e.ctrlKey) return;
     e.preventDefault();
     e.stopPropagation(); // the player uses these keys too
-    nav(hub.pages[to]);
+    nav(pages[to]);
     box.current?.querySelectorAll<HTMLElement>("[role=tab]")[to].focus();
   };
   return (
     <div className="tabs" role="tablist" aria-label={hub.title} ref={box} onKeyDown={keys} data-testid="tabs">
-      {hub.pages.map((id) => {
+      {pages.map((id) => {
         const Icon = pageById(id)!.icon;
         return (
           <button key={id} role="tab" aria-selected={page === id} tabIndex={page === id ? 0 : -1} title={pageById(id)!.short} className={page === id ? "on" : ""} onClick={() => nav(id)} data-testid={`tab-${id}`}>
@@ -261,7 +262,7 @@ function TopBar({ page, nav }: { page: string; nav: (p: string) => void }) {
       { label: "Look for new and changed files", icon: RefreshCw, disabled: !!task, go: () => runTask("scan") },
       { label: "Check library health", icon: HeartPulse, go: () => nav("health") },
       "-",
-      { label: "Change library folder…", icon: Settings, go: () => nav("settings/library") },
+      { label: "Change library folder…", icon: Settings, go: () => nav("settings/general") },
     ]);
   return (
     <header className="topbar">
@@ -593,7 +594,6 @@ const PAGE_VIEWS: Record<string, (nav: (p: string) => void) => React.ReactNode> 
   crates: (nav) => <CratesPage nav={nav} />,
   backups: () => <BackupsPage />,
   similar: () => <SimilarPage />,
-  mood: (nav) => <MoodPage nav={nav} />,
 };
 
 export default function App() {

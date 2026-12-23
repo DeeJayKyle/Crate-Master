@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, AudioLines, Bot, Disc3, Library, ListFilter, Loader2, Play, Send, Smile, Sparkles } from "lucide-react";
+import { ArrowRight, AudioLines, Bot, Disc3, Library, ListFilter, Loader2, Send, Sparkles } from "lucide-react";
 import { NeedScan } from "./library";
 import { Nav, PageHead } from "./pages";
 import { browse, runTask, useStore } from "./store";
 import { ask, Field, Filters, Track, TrackTable, useEngine } from "./tracks";
-import { Bars, Callout, Empty, Option } from "./ui";
+import { Callout } from "./ui";
 
 function NeedKey({ nav }: { nav: Nav }) {
   const set = useStore((s) => s.app?.keys.GEMINI_API_KEY.set);
@@ -12,7 +12,7 @@ function NeedKey({ nav }: { nav: Nav }) {
   return (
     <Callout
       action={
-        <button className="btn sm" onClick={() => nav("settings/tags")}>
+        <button className="btn sm" onClick={() => nav("settings/general")}>
           Open settings
         </button>
       }
@@ -125,69 +125,6 @@ export function SimilarPage() {
               )}
             </div>
           )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function MoodPage({ nav }: { nav: Nav }) {
-  const app = useStore((s) => s.app);
-  const task = useStore((s) => s.task);
-  const run = useStore((s) => s.runs["moods"]);
-  const facets = useEngine<any>("library_facets", {});
-  const [again, setAgain] = useState(false);
-  const moods = (facets.data?.mood ?? []) as [string, number][];
-  const known = moods.reduce((a, m) => a + m[1], 0);
-  const total = facets.data?.total ?? 0;
-  const rows = run?.reports.filter((r) => r.kind === "mood").map((r) => r.data) ?? [];
-  const left = again ? total : total - known;
-  const blocked = !!task || !app?.keys.GEMINI_API_KEY.set || !app?.ffmpeg || left < 1;
-  return (
-    <div className="page">
-      <PageHead icon={<Smile size={22} />} title="Mood" sub="Auto-Cue gives every track one of five DJ moods from its energy, key, drums and vocals. Gemini can listen to the rest, or to all of them for a second opinion." />
-      <NeedKey nav={nav} />
-      <NeedScan facets={facets.data} />
-      {facets.data?.scanned && (
-        <div className="cols">
-          <div className="card">
-            <p style={{ marginTop: 0 }}>
-              {known} of {total} tracks have a mood. They fill the Mood crates and can be used in filters and smart crates.
-            </p>
-            <Option title="Listen again to tracks that have one" help="Replaces their mood." on={again} onChange={setAgain} />
-            <div className="row wrap" style={{ marginTop: 14 }}>
-              <button className="btn lg" disabled={blocked} onClick={() => runTask("moods", { again, limit: 10 })}>
-                Try 10 tracks
-              </button>
-              <button className="btn primary lg" disabled={blocked} onClick={() => runTask("moods", { again })} data-testid="mood-run">
-                <Play size={16} /> Find moods ({left})
-              </button>
-            </div>
-            <div className="field-help">The clip goes to Google without the track's name or tags, and counts towards your Gemini quota: one request per track. Your files aren't changed; moods are kept in CrateMate.</div>
-            {run?.status === "error" && <Callout tone="error">{run.error}</Callout>}
-            {rows.length > 0 && (
-              <div className="table-wrap" style={{ marginTop: 14 }}>
-                <table>
-                  <tbody>
-                    {rows
-                      .slice()
-                      .reverse()
-                      .slice(0, 300)
-                      .map((r, i) => (
-                        <tr key={i}>
-                          <td>{r.file}</td>
-                          <td>{r.mood ? <span className="badge accent">{r.mood}</span> : <span className="small muted">{r.error}</span>}</td>
-                        </tr>
-                      ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-          <div className="card">
-            <div className="card-title">Moods in your library</div>
-            {moods.length ? <Bars data={moods} /> : <Empty icon={<Smile size={28} />} title="None yet" />}
-          </div>
         </div>
       )}
     </div>

@@ -202,13 +202,3 @@ def test_sections_share_the_phrases_of_the_track():
     assert starts(0, 8.6, 40.9, 57.2) == [0, 4, 20, 28]                 # the phrases start at bar 4
     changes = [1.0 if i == 26 else 0.0 for i in range(72)]              # clearly heard two bars later
     assert cm.snap_sections([{"start_sec": x} for x in (0, 16, 51, 64)], downs, changes) == [0, 8, 26, 32]
-
-
-def test_mode_is_remembered(lib, google, monkeypatch):
-    g = google(Reply(ANSWER))
-    assert cm.get_tracksense_mode() == "hybrid"
-    monkeypatch.setattr(sys, "argv", ["cratemate", "--library", str(lib), "--tracksense", "--tracksense-mode", "offline"])
-    cm.main()
-    assert cm.get_tracksense_mode() == "offline" and not g.calls
-    with pytest.raises(ValueError):
-        cm.set_tracksense_mode("magic")

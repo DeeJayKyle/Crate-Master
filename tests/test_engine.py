@@ -91,15 +91,7 @@ def test_ping_and_state(engine, tmp_path):
     assert state["task"] is None and state["history"] == []
 
 
-def test_tag_source_settings(engine):
-    assert engine.call("get_state")["tag_sources"] == {"disabled": [], "google_mode": "race"}
-    st = engine.call("set_tag_sources", disabled=["YouTube Music"])
-    assert st == {"disabled": ["YouTube Music"], "google_mode": "race"}
-    st = engine.call("set_tag_sources", google_mode="save")
-    assert st == {"disabled": ["YouTube Music"], "google_mode": "save"}
-    assert engine.call("get_state")["tag_sources"]["google_mode"] == "save"
-    with pytest.raises(RuntimeError):
-        engine.call("set_tag_sources", google_mode="always")
+
 
 
 def test_genre_world_and_crate_trees(engine):

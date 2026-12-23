@@ -6,14 +6,11 @@ import { PageHead } from "./pages";
 import { RunResults } from "./results";
 import { runTask, useStore } from "./store";
 import { ask, useEngine } from "./tracks";
-import { Option } from "./ui";
 
 interface World {
   tree: Record<string, string[]>;
   aliases: Record<string, string>;
   exceptions: string[];
-  link_country: boolean;
-  any_country: boolean;
   grouping: "country_genre" | "flat_genre" | "both";
   default: boolean;
   regions: Record<string, string>;
@@ -75,8 +72,6 @@ export function GenresPage() {
       <PageHead icon={<Globe size={22} />} title="Global genres & countries" sub="Tags only get genres from this list, with the artist's country in front: Ugandan Dancehall, Naija Afrobeat, UK Drill." />
 
       <div className="card">
-        <Option title="Genres say their country" help="Reggae by an artist from Uganda becomes Ugandan Reggae. Styles that belong to one country keep their name there: Amapiano, Kidandali." on={data.link_country} onChange={(link_country) => set({ link_country })} />
-        <Option title="Any country in the world" help="Off: only the countries listed below get genres of their own; for others the plain genre is used." on={data.any_country} onChange={(any_country) => set({ any_country })} />
         <div className="option">
           <div className="option-text">
             <div className="option-title">Genre crates in Serato</div>

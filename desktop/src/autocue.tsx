@@ -108,7 +108,7 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
   const [folder, setFolder] = usePersisted<string>("cm.auto-cue.folder", "");
   const [crate, setCrate] = usePersisted<string>("cm.auto-cue.crate", "");
   const [preset, setPreset] = usePersisted<string>("cm.auto-cue.preset", "automatic");
-  const [opts, setOpts] = usePersisted("cm.auto-cue.opts", { cues: true, overwrite: false, comments: true, crates: false, pin: true });
+  const [overwrite, setOverwrite] = usePersisted("cm.auto-cue.overwrite", false);
   const [serato, setSerato] = useState<{ found: boolean; crates: Crate[] } | null>(null);
   const [learning, setLearning] = useState(false);
 
@@ -134,15 +134,18 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
   const nothingChosen = (source === "library" && !app?.track_count) || targets.some((t) => !t) || (source === "crates" && !serato?.crates.length);
   const mine = !!task?.name.startsWith("tracksense");
   const missing = app && !app.ffmpeg;
-  const blocked = !!task || !!missing || nothingChosen || !(opts.cues || opts.comments || opts.crates);
-  const settings = JSON.stringify([targets, chosen, opts.pin]);
-  const previewSettings = preview && JSON.stringify([preview.options.targets, preview.options.preset, preview.options.pin]);
+  const blocked = !!task || !!missing || nothingChosen;
+  const settings = JSON.stringify([targets, chosen]);
+  const previewSettings = preview && JSON.stringify([preview.options.targets, preview.options.preset]);
 
   const start = (apply: boolean) =>
     runTask(apply ? "tracksense_apply" : "tracksense_analyze", {
       targets,
       preset: chosen,
-      ...opts,
+      cues: true,
+      comments: true,
+      crates: true,
+      overwrite,
       dry_run: !apply,
       ...(apply ? { edits: kept.edits, exclude: Object.keys(kept.skip).filter((p) => kept.skip[p]) } : {}),
     });
@@ -238,11 +241,7 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
                   : "Mix-in and mix-out, where vocals come and go, and the biggest moments of each track, in order. All on the first beat of a bar."}
           </div>
 
-          <Option title="Write Serato hot cues (1–8)" help="Into MP3 and FLAC files, with a beatgrid when the file has none." on={opts.cues} onChange={(v) => setOpts({ ...opts, cues: v })} />
-          {opts.cues && <Option title="Overwrite existing cues" help="Off: tracks that already have cues keep them. Loops and beatgrids are always kept." on={opts.overwrite} onChange={(v) => setOpts({ ...opts, overwrite: v })} />}
-          {opts.cues && chosen in custom && <Option title="Keep each cue on its own pad" help="A pad stays empty when a track lacks that section. Off: cues move up in order." on={opts.pin} onChange={(v) => setOpts({ ...opts, pin: v })} />}
-          <Option title="Write energy & structure to comments" help="Like “[E8] [Vocal] [16B Intro] Intro→Drop→Outro”, for Serato smart crates. Your own notes stay." on={opts.comments} onChange={(v) => setOpts({ ...opts, comments: v })} />
-          <Option title="Sort into Serato energy & intro crates" help="Adds tracks to CrateMate subcrates. Your crates are never removed. Serato must be closed." on={opts.crates} onChange={(v) => setOpts({ ...opts, crates: v })} />
+          <Option title="Overwrite existing cues" help="Off: tracks that already have cues keep them. Loops and beatgrids are always kept." on={overwrite} onChange={setOverwrite} />
 
           <div className="row" style={{ marginTop: 18 }}>
             <button className="btn lg" disabled={blocked} onClick={() => start(false)} data-testid="preview">
@@ -303,14 +302,14 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
           <Callout tone="info">The tracks or cue preset changed since this preview. Preview again to see the new result — it's quick now.</Callout>
         )}
         {run ? (
-          <Results key={run.tid} run={run} editable={run === preview && !task} preset={chosen} pin={opts.pin} />
+          <Results key={run.tid} run={run} editable={run === preview && !task} preset={chosen} />
         ) : (
           <Empty icon={<ListStart size={30} />} title="No results yet">
             Start with Preview to see each track's sections and cues.
           </Empty>
         )}
         {!app?.library_exists && source === "library" && (
-          <button className="btn sm" onClick={() => nav("settings/library")}>
+          <button className="btn sm" onClick={() => nav("settings/general")}>
             Choose your library folder
           </button>
         )}
@@ -326,7 +325,7 @@ const HOW = {
   offline: "Names each section from loudness and bass, scores its energy 1–10 and marks where vocals are.",
 };
 
-function Results({ run, editable, preset, pin }: { run: Run; editable: boolean; preset: string; pin: boolean }) {
+function Results({ run, editable, preset }: { run: Run; editable: boolean; preset: string }) {
   const [shown, setShown] = useState(PAGE);
   const [query, setQuery] = useState("");
   const [, redraw] = useState(0);
@@ -343,7 +342,7 @@ function Results({ run, editable, preset, pin }: { run: Run; editable: boolean; 
 
   const change = async (t: Track, edit: Edit | null) => {
     try {
-      const data = await engine.call<Track>("tracksense_update", { path: t.path, preset, pin, edit });
+      const data = await engine.call<Track>("tracksense_update", { path: t.path, preset, edit });
       if (edit) kept.edits[t.path] = edit;
       else delete kept.edits[t.path];
       kept.tracks[t.path] = { ...t, ...data };
@@ -446,7 +445,7 @@ function TrackCard({ track: t, edit, editable, skip, onSkip, onEdit }: { track: 
         </span>
         <span className="badge">{t.vocal_tag === "Vocal" ? "Vocal" : "Instrumental"}</span>
         {t.source === "offline" && (
-          <span className="badge amber" title="Found with the quick analysis on this PC, so names are often wrong. Settings › Cues & tempo has better ways.">
+          <span className="badge amber" title="Found with the quick analysis on this PC, so names are often wrong. With a Gemini key they are much better.">
             Quick analysis
           </span>
         )}

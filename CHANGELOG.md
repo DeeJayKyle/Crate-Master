@@ -3,8 +3,11 @@
 ## Unreleased
 
 - **Auto-Cue can listen with Gemini,** in seconds instead of minutes per track. With a Gemini key, it gets a small mono copy of each track and names the sections, vocals, energy and mood, and your PC puts every cue on beat 1 of a real bar. Autopilot, the track view, energy crates and moods use it too. Without a key your PC does it all, as before; without internet it uses the quick way, says so, and asks Gemini again later. Tracks analysed by 3.1 keep their sections.
-- **Settings › Cues & tempo** also has how Auto-Cue listens: Gemini, this PC thorough (as in 3.1) or this PC quick. On the command line: `--tracksense --tracksense-mode`.
-- **Bars are found far more reliably** in the quick way, and half or double tempo is put into the range from Settings.
+- **A much smaller app window that does more by itself.** Five sections instead of eight, and four Settings tabs instead of six. Importing, tags, covers, genres, renaming, duplicates, fake bitrates and moods no longer have pages of their own: Autopilot does them all, on what you drop or on the whole library with **Fix all now** on Home and in Library health. Old links and searches lead to the right place.
+- **One best way for everything.** All tag sources are always asked at once, genres always carry their country, and Auto-Cue always writes cues, comments and crates. The switches for slower ways are gone. Cues you made yourself are still kept, and Preview and Undo work as before.
+- **Watch folders run all of Autopilot** on new songs: quality, duplicates, cues and crates too, not only names and tags. Folders you watched without Autopilot are now handled by themselves too.
+- The command line keeps every single step.
+- **Bars are found far more reliably** when a track is analysed the quick way, and half or double tempo is put into the range from Settings.
 - **Post-Chorus, Groove and Break are back,** and Build-Up is called Buildup.
 - Sound analysis starts faster and no longer crashes on some PCs.
 

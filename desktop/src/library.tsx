@@ -22,17 +22,6 @@ interface Facets {
   folders: { path: string; online: boolean }[];
 }
 
-export const ISSUE_TOOL: Record<string, [string, string]> = {
-  no_artist: ["rename", "Batch rename"],
-  no_genre: ["fix-tags", "Fix tags"],
-  no_country: ["settings/genres", "Choose countries"],
-  no_year: ["fix-tags", "Fix tags"],
-  no_art: ["fix-covers", "Find covers"],
-  low_bitrate: ["fakes", "Check quality"],
-  no_bpm: ["auto-cue", "Auto-Cue"],
-  no_cues: ["auto-cue", "Auto-Cue"],
-};
-
 export function ScanButton({ primary }: { primary?: boolean }) {
   const task = useStore((s) => s.task);
   return (
@@ -444,7 +433,7 @@ export function HealthPage({ nav }: { nav: Nav }) {
   };
   return (
     <div className="page">
-      <PageHead icon={<HeartPulse size={22} />} title="Library health" sub="What's missing or broken in your library. Fix it all at once, or one thing at a time with the tool made for it." />
+      <PageHead icon={<HeartPulse size={22} />} title="Library health" sub="What's missing or broken in your library. One button fixes it: names, tags, covers, duplicates, cues and crates." />
       <NeedScan facets={facets.data} />
       {data && data.total > 0 && (
         <>
@@ -475,11 +464,6 @@ export function HealthPage({ nav }: { nav: Nav }) {
                 {i.count > 0 && (
                   <button className="btn sm" onClick={() => show(i.id)}>
                     Show
-                  </button>
-                )}
-                {i.count > 0 && ISSUE_TOOL[i.id] && (
-                  <button className="btn ghost sm" onClick={() => nav(ISSUE_TOOL[i.id][0])}>
-                    {ISSUE_TOOL[i.id][1]} <ArrowRight size={13} />
                   </button>
                 )}
               </div>

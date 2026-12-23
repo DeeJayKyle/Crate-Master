@@ -16,10 +16,7 @@ async function open(page: Page, hash: string) {
   await expect(page.getByText("Engine ready")).toBeVisible();
 }
 
-test.beforeAll(async ({ request }) => {
-  // No searching online: the names in the files are enough here.
-  const send = (method: string, params: object) => request.post(`http://127.0.0.1:${process.env.BRIDGE_PORT ?? 1421}/bridge/send`, { data: JSON.stringify({ id: 900001, method, params }) });
-  await send("set_tag_sources", { disabled: ["Google Search", "YouTube Music", "YouTube"] });
+test.beforeAll(() => {
   fs.mkdirSync(inbox, { recursive: true });
   const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
   execFileSync(python, ["-c", `import sys; sys.path[:0] = [sys.argv[1], sys.argv[1] + "/tests"]
@@ -62,6 +59,7 @@ test("preview changes nothing until you say so; the track player checks the cues
   await open(page, "autopilot");
   await page.getByRole("switch", { name: "Preview only" }).click();
   await expect(page.getByRole("switch", { name: "Preview only" })).toHaveAttribute("aria-checked", "true");
+  await open(page, "dashboard");
   await page.getByTestId("autopilot-path").fill(song);
   await page.getByTestId("autopilot-start").click();
   await expect(page.getByTestId("autopilot-title")).toHaveText("Preview ready. Nothing was changed.", { timeout: 90_000 });
@@ -128,7 +126,7 @@ test("preview changes nothing until you say so; the track player checks the cues
   await expect(page.getByTestId("history-rows").locator("tr").first()).toContainText("cue");
   await page.getByTestId("undo").click();
   await page.getByTestId("confirm-yes").click();
-  await page.getByTestId("nav-autopilot").click();
+  await page.getByTestId("nav-add").click();
   await expect(page.getByTestId("undo-last-autopilot")).toBeEnabled({ timeout: 20_000 });
   await page.getByTestId("undo-last-autopilot").click();
   await expect(page.getByTestId("undo-last-autopilot")).toBeDisabled();
@@ -138,12 +136,12 @@ test("preview changes nothing until you say so; the track player checks the cues
 });
 
 test("a folder field takes a drop right on it", async ({ page }) => {
-  await open(page, "import");
-  const box = (await page.getByTestId("import-folder").boundingBox())!;
+  await open(page, "clean-source");
+  const box = (await page.getByTestId("clean-source-folder").boundingBox())!;
   const at = { x: box.x + 20, y: box.y + 10 };
   await page.evaluate((a) => (window as any).__cratemateDrag(true, a), at);
-  await expect(page.getByTestId("drop-overlay")).toContainText("Drop to use with Import music");
+  await expect(page.getByTestId("drop-overlay")).toContainText("Drop to use with Clean up source folder");
   await drop(page, [path.join(root, "Downloads", "New Artist - Fresh Track (Extended Mix).mp3")], at);
-  await expect(page.getByTestId("import-folder")).toHaveValue(path.join(root, "Downloads"));
+  await expect(page.getByTestId("clean-source-folder")).toHaveValue(path.join(root, "Downloads"));
   await expect(page.getByTestId("autopilot")).toBeHidden();
 });

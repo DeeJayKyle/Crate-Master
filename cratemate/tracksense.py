@@ -57,8 +57,8 @@ _KIND_OF = {"Main Drop": "Drop", "Fade Out": "Outro", "Vocal Break": "Breakdown"
 HYBRID_VERSION = 5              # Gemini listens, this PC measures
 TRACKSENSE_VERSION = 4          # the listening models
 _SIMPLE_VERSION = 6             # quick, on this PC alone
-TRACKSENSE_MODES = {"hybrid": "Gemini", "models": "this PC, thorough",
-                    "offline": "this PC, quick"}
+_LISTENS = {"hybrid": "with Gemini", "models": "with the models on this PC",
+            "offline": "the quick way on this PC"}
 TRACKSENSE_MIN_SECS = 30
 TRACKSENSE_MAX_SECS = 20 * 60    # longer files are mixes, not songs
 VOCAL_SHARE = 0.2               # of a section's bars, to call it vocal
@@ -140,44 +140,24 @@ def _tracksense_cached(filepath: Path) -> tuple[str, dict | None]:
         sound = _audio_fingerprint(filepath)
         key = ""
     # A track is analysed once: whichever good analysis there is counts, before a quick one.
-    order = (TRACKSENSE_VERSION, HYBRID_VERSION) if get_tracksense_mode() == "models" else \
-        (HYBRID_VERSION, TRACKSENSE_VERSION)
-    keys = [f"{TRACKSENSE_CACHE_PREFIX}{v}:{sound}" for v in (*order, _SIMPLE_VERSION)]
+    keys = [f"{TRACKSENSE_CACHE_PREFIX}{v}:{sound}" for v in (HYBRID_VERSION, TRACKSENSE_VERSION, _SIMPLE_VERSION)]
     best = next((k for k in keys if k in catalog()), keys[0])
     if key != best:
         _remember_audio(filepath, best)
     return best, analysis_of(best)
 
 
-def get_tracksense_mode() -> str:
-    mode = load_config().get("tracksense_mode")
-    return mode if mode in TRACKSENSE_MODES else "hybrid"
-
-
-def set_tracksense_mode(mode: str) -> str:
-    if mode not in TRACKSENSE_MODES:
-        raise ValueError(f"Unknown way to listen: {mode}")
-    config = load_config()
-    config["tracksense_mode"] = mode
-    save_config(config)
-    return mode
-
-
 def _usable_mode() -> str:
-    """The mode that will really be used. Without a key the models do it, as they did
-    before Gemini could; a lost connection doesn't turn seconds per track into minutes."""
-    mode = get_tracksense_mode()
-    if mode == "hybrid" and hybrid_off():
-        return "models" if not core.GEMINI_API_KEY and neural.neural_ready() else "offline"
-    if mode == "models" and not neural.neural_ready():
-        return "offline"
-    return mode
+    """How tracks are listened to now: with Gemini. Without a key the models do it; a lost
+    connection doesn't turn seconds per track into minutes."""
+    if not hybrid_off():
+        return "hybrid"
+    return "models" if not core.GEMINI_API_KEY and neural.neural_ready() else "offline"
 
 
 def tracksense_status() -> dict:
-    """For Settings and the start of a run."""
-    return {"mode": get_tracksense_mode(), "using": _usable_mode(), "modes": TRACKSENSE_MODES,
-            "models": neural.neural_ready(), "beats": neural.beats_ready(),
+    """For the app and the start of a run."""
+    return {"using": _usable_mode(), "models": neural.neural_ready(), "beats": neural.beats_ready(),
             "hardware": neural.hardware_mode() if neural.beats_ready() else "",
             "hybrid_off": hybrid_off(), "model": _state_model()}
 
@@ -1223,10 +1203,10 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
 
     say(f"\n  Finding song sections in {len(files)} track(s)"
           f"  {C_DIM}· cue preset: {CUE_PRESETS.get(preset, preset)}"
-          f" · {TRACKSENSE_MODES[mode]}{C_RESET}")
-    if mode != now["mode"]:
-        why = now["hybrid_off"] if now["mode"] == "hybrid" else "the listening models are not installed"
-        say(f"  {C_YELLOW}{why[0].upper() + why[1:]}: using {TRACKSENSE_MODES[mode]}"
+          f" · {_LISTENS[mode]}{C_RESET}")
+    if not hybrid:
+        why = now["hybrid_off"]
+        say(f"  {C_YELLOW}{why[0].upper() + why[1:]}: listening {_LISTENS[mode]}"
             f"{' (less accurate)' if mode == 'offline' else ''}{C_RESET}")
     if not quiet:
         _report("tracksense_mode", **now)

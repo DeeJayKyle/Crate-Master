@@ -11,7 +11,7 @@ from . import core
 from .core import (
     AUDIO_EXTENSIONS, CONFIG_DIR, C_DIM, C_GREEN, C_RESET, C_YELLOW, GEMINI_API_KEY,
     _clean_path_input, _end_progress, _is_within, _library_filename, _report, _safe_rename,
-    _same_name, _start_progress, check_ffmpeg, get_library_dir, load_config, save_config,
+    _same_name, _start_progress, get_library_dir, load_config, save_config,
 )
 from .media import open_media
 from .names import clean_search_query, parse_filename
@@ -19,7 +19,7 @@ from .undo import _save_undo, undo_batch
 from .db import _music_files, catalog, save_catalog_cache, scan_library
 from .taggers import gemini_fix_names
 from .loudness import tag_loudness
-from .importer import library_names, process_folder, remove_duplicates
+from .importer import library_names, remove_duplicates
 from .healing import heal_tags
 from .drops import resolve_drop, update_playlist_file
 from .tracksense import _audio_fingerprint, auto_cue
@@ -39,9 +39,7 @@ def get_watch_settings() -> dict:
     w = w if isinstance(w, dict) else {}
     folders = w.get("folders")
     folders = folders if isinstance(folders, list) else [w["folder"]] if w.get("folder") else []
-    return {"folders": [str(f) for f in folders], "on": bool(w.get("on")),
-            "autopilot": bool(w.get("autopilot")), "gemini": bool(w.get("gemini")),
-            "mp3": bool(w.get("mp3"))}
+    return {"folders": [str(f) for f in folders], "on": bool(w.get("on"))}
 
 
 def set_watch_settings(**changes) -> dict:
@@ -143,19 +141,13 @@ def mark_watched(files: list[Path]) -> None:
 
 
 def import_watched(dry_run: bool = False, wait: bool = False) -> int:
-    """Import and tag new songs of the hot folders, then bring the library
-    list, playlists and smart crates up to date."""
-    w = get_watch_settings()
+    """Autopilot, all of it, on the new songs of the hot folders. Then the library list,
+    playlists and CrateMate's own crates are brought up to date."""
     files = watch_new_files(wait=wait)
     if not files:
         print("  No new songs in the hot folders")
         return 0
-    for folder in w["folders"]:
-        mine = [f for f in files if _is_within(f, Path(folder))]
-        if mine:
-            process_folder(folder, get_library_dir(), dry_run,
-                           use_gemini=w["gemini"] and bool(GEMINI_API_KEY),
-                           convert_flac=w["mp3"] and check_ffmpeg(), files=mine)
+    run_autopilot(files, dry_run)
     if dry_run:
         return len(files)
     mark_watched(files)

@@ -2,7 +2,6 @@ import { useSyncExternalStore } from "react";
 import { engine, EngineMessage, isTauri } from "./engine";
 
 export type KeyName = "GEMINI_API_KEY";
-export type GoogleMode = "race" | "save";
 
 export interface CueRule {
   slot: number;
@@ -18,12 +17,10 @@ export interface AppState {
   track_count: number;
   config_dir: string;
   keys: Record<KeyName, { set: boolean; masked: string; builtin?: boolean }>;
-  tag_sources: { disabled: string[]; google_mode: GoogleMode };
   tracksense: TrackSense;
   bpm_range: [number, number];
   ffmpeg: boolean;
   ffmpeg_hint: string;
-  numpy: boolean;
   cue_presets: { builtin: Record<string, string>; custom: Record<string, { slots: CueRule[] }> };
   section_colors: Record<string, string>;
   section_defaults: Record<string, string>;
@@ -33,16 +30,15 @@ export interface AppState {
   trash: { files: number; bytes: number };
   serato: { found: boolean; follow: boolean; waiting: number };
   music_folders: { path: string; online: boolean }[];
-  watch: { folders: string[]; on: boolean; autopilot: boolean; gemini: boolean; mp3: boolean; new: number };
+  watch: { folders: string[]; on: boolean; new: number };
   spotify: boolean;
   task: TaskInfo | null;
 }
 
 export type TrackSenseMode = "hybrid" | "models" | "offline";
 
-/** How sections are found: the mode chosen, and the one in use (without a key or the models it is the quick one). */
+/** How sections are found: with Gemini; without a key by the models on this PC. */
 export interface TrackSense {
-  mode: TrackSenseMode;
   using: TrackSenseMode;
   models: boolean;
   beats: boolean;
@@ -249,10 +245,6 @@ function onMessage(msg: EngineMessage) {
       set((s) => ({ rev: s.rev + 1 }));
       refresh();
       break;
-    case "watch":
-      if (msg.more) toast({ tone: "info", title: `${msg.new} new song(s) in your watch folders`, body: "Open Watch folders to import them." });
-      refresh();
-      break;
     case "confirm":
       set({ confirm: { cid: Number(msg.cid), text: String(msg.text), tid: state.task?.tid ?? null } });
       break;
@@ -394,24 +386,6 @@ export async function setLibrary(path: string) {
 export async function setKey(name: KeyName, value: string) {
   await engine.call("set_api_key", { name, value });
   await refresh();
-}
-
-export async function setTagSourcesDisabled(disabled: string[]) {
-  try {
-    await engine.call("set_tag_sources", { disabled });
-    await refresh();
-  } catch (e) {
-    toast({ tone: "error", title: "Couldn't save that", body: (e as Error).message });
-  }
-}
-
-export async function setGoogleMode(google_mode: GoogleMode) {
-  try {
-    await engine.call("set_tag_sources", { google_mode });
-    await refresh();
-  } catch (e) {
-    toast({ tone: "error", title: "Couldn't save that", body: (e as Error).message });
-  }
 }
 
 export async function setSectionColors(colors: Record<string, string> | null) {

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Eye, FolderInput, Link, ListChecks, Loader2, Play, RefreshCw, Search } from "lucide-react";
+import { Eye, Link, ListChecks, Loader2, Play, RefreshCw, Search } from "lucide-react";
 import { NeedScan } from "./library";
 import { PageHead, usePersisted } from "./pages";
 import { openUrl, refresh, Run, runTask, useStore } from "./store";
@@ -247,7 +247,6 @@ export function PlaylistsPage() {
 
 export function WatchPage() {
   const app = useStore((s) => s.app);
-  const task = useStore((s) => s.task);
   const w = app?.watch;
   const [folder, setFolder] = useState("");
   const folders = w?.folders ?? [];
@@ -258,7 +257,7 @@ export function WatchPage() {
   };
   return (
     <div className="page">
-      <PageHead icon={<Eye size={22} />} title="Watch folders" sub="CrateMate keeps an eye on your download folders while it's open. New songs are offered for import, or imported and tagged by themselves with Autopilot." />
+      <PageHead icon={<Eye size={22} />} title="Watch folders" sub="CrateMate keeps an eye on your download folders while it's open. New songs go through Autopilot by themselves: named, tagged, checked, cued and in your crates. Your downloads stay where they are." />
       <div className="cols">
         <div className="card">
           <label className="field-label">Folders to watch</label>
@@ -284,26 +283,7 @@ export function WatchPage() {
           )}
           <div style={{ marginTop: 14 }}>
             <Option title="Watch for new songs" help="Checked every 20 seconds while CrateMate is open. Unfinished downloads, and files still being copied, are left alone." on={!!w?.on} disabled={!folders.length} onChange={(on) => save({ on })} />
-            <Option title="Autopilot" help="Import new songs right away: clean names, tags and cover, then your playlist and smart crates are filled. Your downloads stay where they are." on={!!w?.autopilot} disabled={!w?.on} onChange={(autopilot) => save({ autopilot })} />
-            <Option title="Fix messy filenames with AI" help={app?.keys.GEMINI_API_KEY.set ? "Gemini works out artist, title and mix." : "Needs a Gemini API key in Settings."} on={!!w?.gemini} disabled={!app?.keys.GEMINI_API_KEY.set} onChange={(gemini) => save({ gemini })} />
-            <Option title="Convert FLAC to 320 kbps MP3" help={app?.ffmpeg ? "The original FLAC is kept in the watch folder." : "Needs FFmpeg."} on={!!w?.mp3} disabled={!app?.ffmpeg} onChange={(mp3) => save({ mp3 })} />
           </div>
-        </div>
-        <div className="card">
-          <div className="card-title">New songs</div>
-          <Stat label="Waiting in the folder" value={w?.new ?? 0} tone={w?.new ? "accent" : undefined} testId="watch-new" />
-          <div className="row wrap" style={{ marginTop: 14 }}>
-            <button className="btn" disabled={!!task || !w?.new} onClick={() => runTask("watch_import", { dry_run: true })}>
-              <Eye size={15} /> Preview
-            </button>
-            <button className="btn primary" disabled={!!task || !w?.new} onClick={() => runTask("watch_import")} data-testid="watch-import">
-              <FolderInput size={15} /> Import them
-            </button>
-            <button className="btn ghost" disabled={!w?.new} onClick={async () => (await ask("dismiss_watched")) && refresh()}>
-              Ignore these
-            </button>
-          </div>
-          <div className="field-help">Every import can be undone from History.</div>
         </div>
       </div>
     </div>

@@ -11,28 +11,28 @@ const heading = (page: Page, name: string) => expect(page.getByRole("heading", {
 test("sections hold their pages as tabs and open where they were left", async ({ page }) => {
   await open(page);
   await expect(page.getByTestId("tabs")).toHaveCount(0); // Home is one page
-  await page.getByTestId("nav-files").click();
-  await heading(page, "Remove duplicates");
-  await page.getByTestId("tab-convert").click();
+  await page.getByTestId("nav-library").click();
+  await heading(page, "Browse library");
+  await page.getByTestId("tab-library").press("ArrowRight");
+  await heading(page, "Library health");
+  await expect(page.getByTestId("tab-health")).toBeFocused();
+  await expect(page.getByTestId("tab-convert")).toHaveCount(0); // seldom needed: a link away
+  await page.getByTestId("related").getByRole("link", { name: "Convert FLAC to MP3" }).click();
   await heading(page, "Convert FLAC to MP3");
-  await page.getByTestId("tab-convert").press("ArrowRight");
-  await heading(page, "Clean up source folder");
-  await expect(page.getByTestId("tab-clean-source")).toBeFocused();
-  await page.getByTestId("nav-tags").click();
-  await heading(page, "Fix tags");
-  await page.getByTestId("nav-files").click();
-  await heading(page, "Clean up source folder");
-  await page.getByTestId("related").getByRole("link", { name: "Remove duplicates" }).click();
-  await heading(page, "Remove duplicates");
-  await page.getByTestId("nav-settings").click();
-  await page.getByTestId("tab-settings/look").click();
-  await expect(page.getByTestId("theme-dark")).toBeVisible();
+  await expect(page.getByTestId("tab-convert")).toHaveAttribute("aria-selected", "true");
+  await page.getByTestId("tab-health").click();
+  await page.getByTestId("nav-serato").click();
+  await heading(page, "Auto-Cue & Energy Crates");
+  await page.getByTestId("nav-library").click();
+  await heading(page, "Library health");
+  await page.goto("/#/fix-tags"); // a page that is part of another one now
+  await heading(page, "Library health");
 });
 
 test("the sidebar works with arrow keys and opens a section's pages", async ({ page }) => {
   await open(page);
   await page.getByTestId("nav-dashboard").focus();
-  for (const k of ["ArrowDown", "ArrowDown", "ArrowRight", "ArrowDown", "ArrowDown"]) await page.keyboard.press(k);
+  for (const k of ["ArrowDown", "ArrowRight", "ArrowDown", "ArrowDown"]) await page.keyboard.press(k);
   await expect(page.getByTestId("sub-watch")).toBeFocused();
   await page.keyboard.press("Enter");
   await heading(page, "Watch folders");
@@ -43,7 +43,7 @@ test("the sidebar works with arrow keys and opens a section's pages", async ({ p
 
 test("shortcuts: sections, tabs, back and forward, help", async ({ page }) => {
   await open(page);
-  await page.keyboard.press("Control+4");
+  await page.keyboard.press("Control+3");
   await heading(page, "Browse library");
   await page.keyboard.press("Control+Tab");
   await heading(page, "Library health");
@@ -56,13 +56,13 @@ test("shortcuts: sections, tabs, back and forward, help", async ({ page }) => {
   await page.getByTestId("back").click();
   await heading(page, "Library health");
   await page.keyboard.press("Control+,");
-  await heading(page, "Library folders");
+  await heading(page, "General");
   await page.keyboard.press("F1");
   await expect(page.getByTestId("shortcuts")).toContainText("Undo the last change");
-  await page.keyboard.press("Control+4"); // nothing moves behind a window
+  await page.keyboard.press("Control+3"); // nothing moves behind a window
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("shortcuts")).toHaveCount(0);
-  await heading(page, "Library folders");
+  await heading(page, "General");
   await page.keyboard.press("Control+j");
   await expect(page.getByTestId("log")).toBeVisible();
   await page.keyboard.press("Control+z");
@@ -126,21 +126,4 @@ test("the list is as it was after a look at another tab", async ({ page }) => {
   await page.getByTestId("tab-library").click();
   await expect(page.getByTestId("library-search")).toHaveValue("skrillex");
   await expect(page.getByTestId("library-total")).toHaveText("1 track(s)");
-});
-
-test("choose how tracks are listened to", async ({ page }) => {
-  await page.goto("/#/settings/cues");
-  const card = page.getByTestId("tempo");
-  await expect(card.getByTestId("mode-hybrid")).toHaveAttribute("aria-checked", "true");
-  await expect(card.getByTestId("mode-status")).toContainText("no Gemini key");
-  await expect(card.getByTestId("mode-models")).toBeDisabled(); // the models aren't part of the tests
-  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/cues-tempo.png` });
-  await card.getByTestId("mode-offline").click();
-  await expect(card.getByTestId("mode-offline")).toHaveAttribute("aria-checked", "true");
-  await expect(card.getByTestId("mode-status")).toContainText("sends nothing");
-  await page.reload();
-  await expect(card.getByTestId("mode-offline")).toHaveAttribute("aria-checked", "true");
-  await card.getByTestId("mode-hybrid").click();
-  await card.getByRole("link", { name: "Add a Gemini key" }).click();
-  await expect(page).toHaveURL(/settings\/tags/);
 });

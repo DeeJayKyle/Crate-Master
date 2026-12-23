@@ -237,7 +237,7 @@ TASKS = {
                           "Refresh playlists"),
     "spotify_login": (lambda o: cm.spotify_sign_in(str(o.get("client_id") or "")),
                       "Spotify sign-in"),
-    "watch_import": (lambda o: cm.import_watched(bool(o.get("dry_run"))), "Import new songs"),
+    "watch_import": (lambda o: cm.import_watched(bool(o.get("dry_run"))), "Autopilot on new songs"),
     "crates_catch_up": (lambda o: _catch_up(), "Refresh crates"),
     "moods": (lambda o: cm.detect_moods(o.get("paths"), bool(o.get("again")),
                                         int(o.get("limit") or 0)), "Mood"),
@@ -340,7 +340,6 @@ class Engine:
             "track_count": count,
             "config_dir": str(cm.CONFIG_DIR),
             "keys": keys,
-            "tag_sources": cm.get_tag_source_settings(),
             "bpm_range": cm.get_bpm_range(),
             "ffmpeg": cm.check_ffmpeg(),
             "ffmpeg_hint": cm.ffmpeg_install_hint(),
@@ -381,16 +380,6 @@ class Engine:
             raise ValueError(f"Unknown key: {name}")
         cm._save_api_keys({name: (p.get("value") or "").strip()})
         return {"ok": True}
-
-    def m_set_tag_sources(self, p):
-        """Switch tag sources on or off and choose how Google is used:
-        {"disabled": [names...], "google_mode": "race" | "save"}
-        (either or both)."""
-        disabled = p.get("disabled")
-        if disabled is not None and not (
-                isinstance(disabled, list) and all(isinstance(x, str) for x in disabled)):
-            raise ValueError("disabled must be a list of source names")
-        return cm.set_tag_source_settings(disabled=disabled, google_mode=p.get("google_mode"))
 
     def m_serato_crates(self, p):
         """Serato's crates, for choosing which tracks to work on."""
@@ -528,10 +517,6 @@ class Engine:
                                                       for c in cm.COUNTRIES],
                 "bases": cm.BASE_GENRES, "unknown": cm.countries_to_choose()}
 
-    def m_set_tracksense_mode(self, p):
-        cm.set_tracksense_mode(str(p.get("mode")))
-        return cm.tracksense_status()
-
     def m_set_bpm_range(self, p):
         return cm.set_bpm_range(p.get("low"), p.get("high"))
 
@@ -608,11 +593,8 @@ class Engine:
             self._start("crates_catch_up", {})
             return
         n = len(cm.watch_new_files())
-        if n and cm.get_watch_settings()["autopilot"]:
-            self._start("watch_import", {"autopilot": True})
-        elif n != self.watch_new:
-            more, self.watch_new = n > self.watch_new, n
-            self.ch.send({"event": "watch", "new": n, "more": more})
+        if n:
+            self._start("watch_import", {})
 
     def _start(self, name, opts):
         try:
@@ -712,9 +694,9 @@ class Engine:
             self.ch.send({"event": "progress", "done": True})
             declined = bool(self.task and self.task.get("declined"))
             if name == "watch_import":
-                if opts.get("autopilot") and status != "done":
-                    cm.set_watch_settings(autopilot=False)  # or it would start again at once
-                    print("Autopilot is off now. Turn it on again under Watch folder.")
+                if status != "done":
+                    cm.set_watch_settings(on=False)  # or it would start again at once
+                    print("Watching is off now. Turn it on again under Watch folders.")
                 self.watch_new = len(cm.watch_new_files())
             with self._task_lock:
                 self.task = None
@@ -773,6 +755,13 @@ def _private_stdin():
     return os.fdopen(pipe, "r", encoding="utf-8", errors="replace")
 
 
+def _best_choices() -> None:
+    """Choices the app no longer offers: an earlier "off" would otherwise stay for good."""
+    config = cm.load_config()
+    if [config.pop(k) for k in ("link_country", "any_country") if k in config]:
+        cm.save_config(config)
+
+
 def serve() -> None:
     requests = _private_stdin()
     for s in (sys.stdout, sys.stderr):
@@ -784,6 +773,7 @@ def serve() -> None:
     sys.stdout = LogStream(channel)
     cm._disable_colors()
     engine = Engine(channel)
+    _best_choices()
     threading.Thread(target=engine.background, daemon=True).start()
     channel.send({"event": "ready", "version": cm.VERSION, "protocol": PROTOCOL})
     for line in requests:
