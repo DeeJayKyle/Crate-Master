@@ -19,6 +19,14 @@ def _rms(x, hop: int = SR // FPS):
     return out
 
 
+def _voice_band(vocals):
+    """The vocals stem without its lows: bass and kick that leak into it."""
+    import numpy as np
+    from scipy.signal import butter, sosfilt
+    x = vocals.astype(np.float32) / (32768.0 if vocals.dtype.kind == "i" else 1.0)
+    return sosfilt(butter(4, 200, "highpass", fs=SR, output="sos").astype(np.float32), x)
+
+
 def _db(power):
     import numpy as np
     return 10 * np.log10(np.asarray(power) + 1e-12)
@@ -146,7 +154,7 @@ def measure(stems, downbeats, end: float):
     track's loudest passage; drum hits; and how much of it is sung."""
     import numpy as np
     from scipy.ndimage import maximum_filter1d, minimum_filter1d, uniform_filter1d
-    power = np.stack([_rms(s) for s in stems])
+    power = np.stack([*(_rms(s) for s in stems[:3]), _rms(_voice_band(stems[3]))])
     n = power.shape[1]
     edge = np.clip(np.round(np.append(downbeats, end) * FPS).astype(int), 0, n)
     edge = np.maximum.accumulate(edge)
@@ -234,10 +242,14 @@ def riser_start(bars: dict, a: int, b: int, low_top: float) -> int | None:
         s = b - size
         if s < a or (s > a and s - a < 4):
             continue
-        t = np.linspace(-1, 1, size)
-        slope = lambda v: float((v[s:b] * t).sum() / (t * t).sum())  # noqa: E731
-        hits = slope(bars["hits"]) / (np.percentile(bars["hits"], 90) + 1e-9)
-        tone = slope(_scaled(bars["other"], np.percentile(bars["other"], 95), 24))
+        def slope(v, end=b):
+            t = np.linspace(-1, 1, end - s)
+            return float((v[s:end] * t).sum() / (t * t).sum())
+        busy = bars["hits"] / (np.percentile(bars["hits"], 90) + 1e-9)
+        notes = _scaled(bars["other"], np.percentile(bars["other"], 95), 24)
+        hits, tone = slope(busy), slope(notes)
+        if size > 4 and max(slope(busy, s + size // 2), slope(notes, s + size // 2)) < 0.01:
+            continue  # nothing rises in the first half: it starts later
         bass = float(np.mean(bars["bass"][s:b]))
         rise = 0.7 * max(hits, -0.5) + max(tone, -0.5)
         if bass < low_top - 6 and rise > 0.12 and rise * size ** 0.25 > best:
@@ -297,7 +309,9 @@ def name_sections(cuts: list[int], pop, club, is_club: float, bars: dict) -> lis
     out: list[dict] = []
     for i, s in enumerate(segs):
         nxt = segs[i + 1] if i + 1 < len(segs) else None
-        before_main = nxt is not None and nxt["label"] in ("Drop", main) and nxt["low"] > s["low"] + 3
+        before_main = nxt is not None and nxt["low"] > s["low"] + 3 and (
+            nxt["label"] in ("Drop", main)
+            or club_like and nxt["label"] == "Groove" and nxt["low"] >= loud)
         if before_main and s["label"] in ("Breakdown", "Break", "Groove", "Instrumental", "Bridge") \
                 and (club_like or s["sung"] < 0.5):
             r = riser_start(bars, s["a"], s["b"], top)
@@ -390,12 +404,13 @@ def bar_energy(bars: dict, loudness: float):
     """0-1 per bar: drums, bass and vocals against the track's own loudest
     part, and the whole track by how loud it is."""
     import numpy as np
-    drums = _scaled(bars["drums"], np.percentile(bars["drums"], 95), 24)
-    bass = _scaled(bars["bass"], np.percentile(bars["bass"], 95), 24)
-    voice = _scaled(bars["vocals"], np.percentile(bars["all"], 95), 30)
-    other = _scaled(bars["other"], np.percentile(bars["all"], 95), 30)
-    hits = np.clip(bars["hits"] / (np.percentile(bars["hits"], 90) + 1e-9), 0, 1.2)
-    inside = 0.32 * drums + 0.26 * bass + 0.14 * voice + 0.14 * other + 0.14 * hits
+    top = {k: np.percentile(bars[k], 95) for k in ("drums", "bass", "vocals", "all")}
+    drums = _scaled(bars["drums"], max(top["drums"], top["all"] - 14), 15)
+    bass = _scaled(bars["bass"], max(top["bass"], top["all"] - 14), 15)
+    voice = _scaled(bars["vocals"], max(top["vocals"], top["all"] - 14), 20)
+    level = _scaled(bars["all"], top["all"], 12)
+    hits = np.clip(bars["hits"] / (np.percentile(bars["hits"], 90) + 1e-9), 0, 1.1)
+    inside = 0.26 * drums + 0.20 * bass + 0.10 * voice + 0.32 * level + 0.12 * hits
     whole = float(np.clip((loudness + 30) / 22, 0.25, 1.05))
     return np.clip(inside * whole, 0, 1)
 
@@ -447,6 +462,20 @@ def camelot_of(stems) -> str:
             if r > best:  # a fifth up is one step round the Camelot wheel
                 best, code = r, f"{(first + tonic * 7 - 1) % 12 + 1}{letter}"
     return code
+
+
+def _worth_two(marks: list[dict], n: int) -> list[dict]:
+    """Two parts of one kind in a row stay apart (chorus, chorus) when each lasts a
+    phrase; otherwise they are one."""
+    out: list[dict] = []
+    for i, m in enumerate(marks):
+        end = marks[i + 1]["bar"] if i + 1 < len(marks) else n
+        if out and out[-1]["label"] == m["label"] and (
+                m["label"] in ("Intro", "Outro", "Buildup", "Break") or end - m["bar"] < 8
+                or m["bar"] - out[-1]["bar"] < 8):
+            continue
+        out.append(m)
+    return out
 
 
 def analyse(heard: dict, mix) -> dict:
@@ -503,6 +532,5 @@ def analyse(heard: dict, mix) -> dict:
         "trim": [round(float(t0), 3) if t0 > beat_len else 0.0,
                  round(max(end, float(t1)), 3) if dur - max(end, t1) > beat_len else round(dur, 2)],
         "vocal_segments": vocal_segments(sung, t0, t1),
-        "marks": [m for i, m in enumerate(marks)
-                  if not i or m["label"] != marks[i - 1]["label"]],
+        "marks": _worth_two(marks, n),
     }

@@ -616,7 +616,10 @@ def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
         if s["label"] != "Intro":
             break
         intro += s["bar_count"]
+    mix_in, mix_out = mix_points(music, n)
     return {
+        "mix_in": {"bar": mix_in, "sec": downs[mix_in]},
+        "mix_out": {"bar": mix_out, "sec": downs[mix_out]},
         "bpm": ts["bpm"], "steady": ts["steady"], "duration": ts["duration"],
         "downbeats": downs, "sections": out, "vocal_segments": vocals,
         "peak_energy": max((s["energy_1_to_10"] for s in music), default=1),
@@ -625,6 +628,24 @@ def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
         "intro_bars": intro, "vocal_ratio": round(min(1.0, sung / length), 2),
         "vocal_tag": "Vocal" if sung / length >= 0.12 else "Inst",
     }
+
+
+MIX_BARS = 16
+
+
+def mix_points(music: list[dict], n: int) -> tuple[int, int]:
+    """The bars to start a 16-bar blend at: into this track, so that its first main
+    part lands when the blend ends; and out of it, on the last phrase line that
+    leaves 16 bars."""
+    first = next((s["start_bar"] for s in music if s["label"] != "Intro"), 0)
+    mix_in = max(0, first - MIX_BARS)
+    outro = next((s for s in music if s["label"] == "Outro"), None)
+    if outro and n - outro["start_bar"] >= MIX_BARS:
+        return mix_in, outro["start_bar"]
+    latest = max(0, n - MIX_BARS)
+    home = [s["start_bar"] for s in music if s["start_bar"] <= latest]
+    start = home[-1] if home else 0
+    return mix_in, max(mix_in, start + (latest - start) // 8 * 8)
 
 
 # ── cue points from sections ──
@@ -734,7 +755,8 @@ def generate_magic_cues(track: dict, preset: str = "automatic",
             ranked = []
             for i, s in enumerate(secs):
                 jump = abs(s["energy_1_to_10"] - secs[i - 1]["energy_1_to_10"]) if i else 0
-                ranked.append((-(_CUE_WEIGHT[s["label"]] + 0.4 * jump), i))
+                again = 2 if i and secs[i - 1]["label"] == s["label"] else 0  # chorus, chorus
+                ranked.append((-(_CUE_WEIGHT[s["label"]] + 0.4 * jump - again), i))
             rules = []
             for _, i in sorted(ranked):
                 label = secs[i]["label"]
