@@ -180,3 +180,20 @@ def test_the_models_hear_the_beat():
     beat, down = neural.beat_odds(y)
     grid, bpm, steady = structure.beat_grid(beat, y, 40)
     assert steady and abs(bpm - BPM) < .5
+
+
+def test_a_long_stretch_is_split_at_a_soft_turn():
+    plan = [POP[0], ("Chorus", 16, .7, .4, .2, .5, 0), ("Verse", 16, .7, .4, .2, .5, 0), POP[-1]]
+    heard, mix, _, _ = make(plan, club=0.02)
+    at = int((0.3 + 24 * 4 * BEAT) * 100)
+    heard["cut"][at - 5:at + 6] = .06                       # the models hardly notice it
+    bars = [s["start_bar"] for s in cm.build_sections(structure.analyse(heard, mix))["sections"]
+            if s["label"] != "Trim"]
+    assert bars == [0, 8, 24, 40]
+
+
+def test_kick_without_the_bass_line_is_no_drop():
+    plan = [CLUB[0], ("Drop", 16, .8, 0, .1, 0, 0), CLUB[1], ("Drop", 16, .8, .45, .2, 0, 0), CLUB[-1]]
+    heard, mix, _, _ = make(plan)
+    assert [s["label"] for s in cm.build_sections(structure.analyse(heard, mix))["sections"]
+            if s["label"] != "Trim"] == ["Intro", "Groove", "Breakdown", "Drop", "Outro"]

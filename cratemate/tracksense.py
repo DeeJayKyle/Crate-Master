@@ -40,7 +40,7 @@ SECTION_COLORS = {  # the 14 section types and their default colours
     "Break": "#F97316", "Trim": "#334155",
 }
 SECTION_LABELS = tuple(SECTION_COLORS)
-TRACKSENSE_VERSION = 2          # raise to re-analyse everything
+TRACKSENSE_VERSION = 3          # raise to re-analyse everything
 _SIMPLE_VERSION = 1             # the same for the analysis without the models
 TRACKSENSE_MIN_SECS = 30
 TRACKSENSE_MAX_SECS = 20 * 60    # longer files are mixes, not songs

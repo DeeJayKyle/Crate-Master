@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Eye, FolderInput, Link, ListChecks, Loader2, Play, RefreshCw, Search } from "lucide-react";
 import { NeedScan } from "./library";
 import { PageHead, usePersisted } from "./pages";
@@ -249,8 +249,8 @@ export function WatchPage() {
   const app = useStore((s) => s.app);
   const task = useStore((s) => s.task);
   const w = app?.watch;
-  const [folder, setFolder] = useState(w?.folder ?? "");
-  useEffect(() => setFolder(w?.folder ?? ""), [w?.folder]);
+  const [typed, setFolder] = useState<string | null>(null); // null: what is saved
+  const folder = typed ?? w?.folder ?? "";
   const save = async (p: Record<string, unknown>) => {
     if (await ask("set_watch", p)) refresh();
   };

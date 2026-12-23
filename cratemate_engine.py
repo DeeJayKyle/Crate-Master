@@ -313,7 +313,7 @@ class Engine:
                        "waiting": cm.serato_queue_size()},
             "music_folders": [{"path": str(f), "online": f.is_dir()} for f in cm.music_folders()],
             "autopilot": cm.get_autopilot_settings(),
-            "failed_tags": len(cm.failed_tags()),
+            "failed_tags": cm.catalog().run("SELECT count(*) FROM failed_tags")[0][0],
             "watch": {**cm.get_watch_settings(), "new": self.watch_new},
             "spotify": bool(cm._spotify_state().get("refresh")),
             "task": self._task_info(),

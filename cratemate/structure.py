@@ -201,8 +201,12 @@ def _shift(row, width: int):
     return out
 
 
-def boundaries(cut, labels, bars: dict, downbeats) -> list[int]:
-    """The bars where a new section starts, always at a bar line."""
+SOFT = 0.12   # score of a turn that splits an overlong stretch
+
+
+def boundaries(cut, labels, bars: dict, downbeats, longest: int = 32) -> list[int]:
+    """The bars where a new section starts, always at a bar line. A stretch of
+    ``longest`` bars or more is split at its clearest turn, even a soft one."""
     import numpy as np
     n = len(downbeats)
     gap = float(np.median(np.diff(downbeats)))
@@ -230,7 +234,13 @@ def boundaries(cut, labels, bars: dict, downbeats) -> list[int]:
         room = 4 if heard[i] < 0.5 else 2
         if room <= i <= n - 2 and all(abs(i - c) >= room for c in cuts):
             cuts.append(i)
-    return sorted(cuts)
+    while True:
+        edges = sorted(cuts) + [n]
+        soft = [i for a, b in zip(edges, edges[1:]) if b - a >= longest
+                for i in range(a + 8, b - 7) if score[i] >= SOFT]
+        if not soft:
+            return edges[:-1]
+        cuts.append(max(soft, key=lambda i: score[i]))
 
 
 def riser_start(bars: dict, a: int, b: int, low_top: float) -> int | None:
@@ -344,6 +354,9 @@ def _name_club(segs: list[dict], quiet: float, loud: float, top: float) -> None:
         if i == 0 and len(segs) > 1 and label != "Drop" and first_drop > 0:
             label = "Intro"
         if label == "Drop" and s["low"] < loud - 3:
+            label = "Groove"
+        # The kick alone is no drop when the real ones have a bass line.
+        if label == "Drop" and s["bass"] < max(x["bass"] for x in segs if x["label"] == "Drop") - 20:
             label = "Groove"
         if i == len(segs) - 1 and len(segs) > 2 and label in ("Groove", "Breakdown"):
             label = "Outro"
@@ -516,7 +529,8 @@ def analyse(heard: dict, mix) -> dict:
         return (total[:, edge[1:]] - total[:, edge[:-1]]) / np.maximum(np.diff(edge), 1)
 
     pop, club = per_bar(heard["pop"]), per_bar(heard["club"])
-    cuts = boundaries(heard["cut"], club if heard["is_club"] >= 0.5 else pop, bars, downs)
+    is_club = heard["is_club"] >= 0.5
+    cuts = boundaries(heard["cut"], club if is_club else pop, bars, downs, 32 if is_club else 24)
     marks = name_sections(cuts, dict(zip(POP_LABELS, pop)), dict(zip(CLUB_LABELS, club)),
                           heard["is_club"], bars)
     kicks = bars["drums"] > np.percentile(bars["drums"], 95) - 8
