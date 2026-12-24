@@ -23,7 +23,7 @@ from .db import TRACKSENSE_CACHE_PREFIX, camelot_key, catalog, fold_bpm, save_ca
 from .crate_manager import axis_crates_for
 from .genres import artist_country, split_country_genre
 from .evidence import check_by_sound
-from .moods import classify_mood, mood_hint, mood_named
+from .moods import classify_mood, mood_named
 from .hybrid import (
     HYBRID_WORKERS, HybridUnavailable, _state_model, doubtful_changes, gemini_listen, hybrid_off, hybrid_reset,
     listen_again, merge_sections, snap_sections, take_second_answers,
@@ -880,9 +880,9 @@ def track_shape(ts: dict, track: dict) -> dict:
 
 
 def track_mood(ts: dict | None, energy: int | None, bpm: float | None, camelot: str, vocal: str = "",
-               genre: str = "", hint: str = "") -> str:
+               genre: str = "") -> str:
     """The mood from everything known: the analysis when there is one, or the energy
-    comment, the genre and what the tag sources said."""
+    comment and the genre."""
     if ts and mood_named(ts.get("mood") or ""):
         return ts["mood"]  # Gemini listened to the whole track
     sung, lift = (None if not vocal else 0.35 if vocal == "Vocal" else 0.05), 0.0
@@ -894,7 +894,7 @@ def track_mood(ts: dict | None, energy: int | None, bpm: float | None, camelot: 
             lift = max(0, t["peak_energy"] - min(calm)) if calm else 0
         except (ValueError, KeyError, IndexError):
             pass
-    return classify_mood(energy, bpm, sung, camelot or "", (ts or {}).get("sound"), genre, hint, lift)
+    return classify_mood(energy, bpm, sung, camelot or "", (ts or {}).get("sound"), genre, lift)
 
 
 MIX_BARS = 16
@@ -1321,15 +1321,14 @@ def _facts(filepath: Path, track: dict, ts: dict) -> dict:
     """What the crates go by: tags, where the artist is from, and the analysis."""
     try:
         mf = open_media(filepath)
-        artist, title, genre, year = mf.artist or "", mf.title or "", mf.genre or "", mf.year or None
+        artist, genre, year = mf.artist or "", mf.genre or "", mf.year or None
         bpm, camelot = mf.bpm, camelot_key(mf.initial_key)
     except Exception:  # noqa: BLE001 — no readable tags: only what was heard counts
-        artist = title = genre = camelot = ""
+        artist = genre = camelot = ""
         year = bpm = None
     bpm = float(bpm) if bpm else fold_bpm(track["bpm"], genre)
     camelot = camelot or ts.get("camelot") or ""
-    mood = user_mood(filepath) or track_mood(ts, track["peak_energy"], bpm, camelot, track["vocal_tag"], genre,
-                                             mood_hint(artist, title))
+    mood = user_mood(filepath) or track_mood(ts, track["peak_energy"], bpm, camelot, track["vocal_tag"], genre)
     return {"genre": genre, "country": split_country_genre(genre)[0] or artist_country(artist), "year": year,
             "energy": track["peak_energy"], "bpm": bpm, "mood": mood, "intro": track["intro_bars"],
             "vocal": track["vocal_tag"]}

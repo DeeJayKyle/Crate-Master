@@ -701,6 +701,7 @@ def test_the_list_knows_a_songs_structure(lib, track):
     with cm._db() as con:                                       # a list from version 3.2
         for col in ("shape", "outro", "drop_sec"):
             con.execute(f"ALTER TABLE tracks DROP COLUMN {col}")
+    cm.db._db_ready.clear()                                     # the app is started again
     assert row() == t
     cm.save_sections(f, cm._tracksense_cached(f)[1], [{"label": "Intro", "bar": 0}, {"label": "Drop", "bar": 8}])
     cm.scan_library(quiet=True)

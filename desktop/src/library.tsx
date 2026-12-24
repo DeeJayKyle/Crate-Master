@@ -506,12 +506,12 @@ export function HealthPage({ nav }: { nav: Nav }) {
   };
   return (
     <div className="page">
-      <PageHead icon={<HeartPulse size={22} />} title="Library health" sub="What's missing or broken in your library. One button fixes it: names, tags, covers, duplicates, cues and crates." />
+      <PageHead icon={<HeartPulse size={22} />} title="Library health" sub="What's missing or broken in your library. One button fixes it: names, genres, years, duplicates, cues and crates." />
       <NeedScan facets={facets.data} />
       {data && data.total > 0 && (
         <>
           <div className="grid grid-3" style={{ marginBottom: 16 }}>
-            <Stat label="Health" value={`${data.score}%`} tone={data.score >= 85 ? "green" : data.score >= 60 ? "amber" : "red"} foot="Files, artist, genre, year, covers and quality" testId="health-score" />
+            <Stat label="Health" value={`${data.score}%`} tone={data.score >= 85 ? "green" : data.score >= 60 ? "amber" : "red"} foot="Files, artist, genre, year and quality" testId="health-score" />
             <Stat label="Tracks" value={data.total.toLocaleString()} foot={`${app?.music_folders.length ?? 1} music folder(s)`} />
             <Stat label="Crates with missing files" value={data.crates.length} tone={data.crates.length ? "amber" : "green"} />
           </div>

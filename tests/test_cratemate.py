@@ -38,7 +38,6 @@ def cm(tmp_path, monkeypatch):
     for name in ("google_search", "google_search_deep", "ytmusic_search", "youtube_search"):
         monkeypatch.setattr(mod, name, lambda *a, **k: None)
     monkeypatch.setattr(mod, "GOOGLE_RETRY_WAITS", (0, 0, 0))
-    monkeypatch.setattr(mod, "fetch_art", lambda *a, **k: None)
     mod._disable_colors()
     return mod
 
@@ -349,29 +348,27 @@ def test_legacy_single_entry_undo_file_still_works(cm, tmp_path):
     assert not copy.exists()
 
 
-def test_fix_tags_writes_genre_year_artist_title_renames_and_undoes(cm, tmp_path, monkeypatch):
-    lib = tmp_path / "lib"
-    f = make_mp3(lib / "mall grab - you thought (Extended Mix).mp3")
+def test_fix_tags_writes_genre_and_year_and_nothing_else(cm, tmp_path, monkeypatch):
+    f = make_mp3(tmp_path / "lib" / "mall grab - you thought (Extended Mix).mp3")
+    mine = {"artist": "mall grab", "title": "you thought (Extended Mix)", "album": "Mine", "bpm": 124,
+            "art": b"\xff\xd8\xff\xe0 my cover"}
     mf = mediafile.MediaFile(str(f))
-    mf.artist, mf.title, mf.genre, mf.album = "mall grab", "you thought (Extended Mix)", "Old", "Mine"
-    mf.bpm = 124
+    mf.update({**mine, "genre": "Old"})
     mf.save()
     monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
     monkeypatch.setattr(cm, "prefetch_google", lambda pairs: None)
+    monkeypatch.setattr(cm.requests, "get", lambda *a, **k: pytest.fail("something was downloaded"))
     monkeypatch.setattr(cm, "google_search", lambda a, t: _src(
-        "Google Search", genre="House", year="2019",
-        canonical_artist="Mall Grab", canonical_title="You Thought"))
-    cm.fix_tags(lib)
-    new = lib / "Mall Grab - You Thought (Extended Mix).mp3"
-    assert [p.name for p in cm.find_audio_files(lib)] == [new.name]   # mix kept
-    mf = mediafile.MediaFile(str(new))
-    assert (mf.artist, mf.title, mf.genre, mf.year) == (
-        "Mall Grab", "You Thought (Extended Mix)", "Australian House", 2019)
-    assert (mf.album, mf.bpm) == ("Mine", 124)              # album and BPM untouched
+        "Google Search", genre="House", year="2019", canonical_artist="Mall Grab", canonical_title="You Thought",
+        art_url="https://x/cover.jpg", album_name="Theirs", mood="Chill"))
+    cm.fix_tags(f.parent)
+    assert cm.find_audio_files(f.parent) == [f]             # not renamed
+    mf = mediafile.MediaFile(str(f))
+    assert (mf.genre, mf.year) == ("Australian House", 2019)
+    assert {k: getattr(mf, k) for k in mine} == mine
     _undo(cm)
     mf = mediafile.MediaFile(str(f))
-    assert (mf.artist, mf.genre) == ("mall grab", "Old")
-    assert mf.year in (0, None)
+    assert mf.genre == "Old" and mf.year in (0, None)
 
 
 @pytest.mark.skipif(__import__("shutil").which("ffmpeg") is None, reason="needs ffmpeg")
@@ -505,9 +502,8 @@ def cm_requests():
 
 
 def _src(source, **kw):
-    base = {"source": source, "art_url": None, "genre": "", "album_name": "",
-            "album_artist": "", "year": "", "canonical_artist": "", "canonical_title": "",
-            "confidence": 1.0, "is_compilation": False}
+    base = {"source": source, "genre": "", "year": "", "canonical_artist": "", "canonical_title": "",
+            "confidence": 1.0}
     base.update(kw)
     return base
 
@@ -705,7 +701,6 @@ def test_youtube_music_lookup(cm, monkeypatch):
         "YouTube Music", cm._ytmusic_query, "Fisher", "Losing It",
         details=lambda r: {"releaseDate": cm._ytmusic_album_year(r.get("albumId"))})
     assert (m["canonical_artist"], m["canonical_title"], m["year"]) == ("FISHER", "Losing It", "2018")
-    assert m["art_url"] == "https://lh3/abc=w1000-h1000-l90-rj"
     assert m["genre"] == ""                             # YouTube Music has no genres
 
 
@@ -798,22 +793,6 @@ def test_a_different_artist_with_the_same_title_is_rejected(cm):
     assert cm._catalog_lookup("YouTube", lambda a, t: recs, "Leod", "Vortex")["confidence"] == 1
 
 
-@pytest.mark.parametrize("parsed, canonical, expected", [
-    (("mall grab", "you thought"), ("Mall Grab", "You Thought"), ("Mall Grab", "You Thought")),
-    (("Duty Paid & Groove Decapitation", "X"), ("Duty Paid", "X"),
-     ("Duty Paid & Groove Decapitation", "X")),                   # never drops an artist
-    (("Fisher", "Losing It"), ("FISHER", "Losing It (Extended Mix)"), ("FISHER", "Losing It")),
-    (("Avicii", "Calling (Lose My Mind)"), ("Avicii", "Calling"),
-     ("Avicii", "Calling (Lose My Mind)")),                       # never drops a subtitle
-])
-def test_artist_and_title_corrections_are_safe(cm, parsed, canonical, expected):
-    m = _src("X", canonical_artist=canonical[0], canonical_title=canonical[1])
-    assert (cm.canonical_artist_name(parsed[0], m), cm.canonical_base_title(parsed[1], m)) == expected
-    m["confidence"] = 0.7                                         # not sure: keep the filename
-    assert (cm.canonical_artist_name(parsed[0], m),
-            cm.canonical_base_title(parsed[1], m)) == parsed
-
-
 # ── The race: all asked at once, first answer wins ────────────────────────────
 
 def _racers(cm, monkeypatch, answers, order, late=()):
@@ -854,13 +833,12 @@ def _racers(cm, monkeypatch, answers, order, late=()):
 
 def test_two_sources_must_agree(cm, monkeypatch):
     _racers(cm, monkeypatch, {
-        "YouTube Music": _src("YouTube Music", year="2018", art_url="ytm"),   # first, no genre
+        "YouTube Music": _src("YouTube Music", year="2018"),   # first, no genre
         "YouTube": _src("YouTube", genre="Tech House", year="2018"),
         "Google Search": _src("Google Search", genre="House", year="2018"),
     }, order=["YouTube Music", "YouTube"], late=["Google Search"])
     m = cm.lookup_tags("Fisher", "Losing It")
     assert (m["genre"], m["year"], m["from"]["genre"]) == ("Australian Tech House", "2018", "YouTube")  # the exact one
-    assert (m["art_url"], m["from"]["art_url"]) == ("ytm", "YouTube Music")
     assert not m.get("doubts")
 
 
@@ -947,23 +925,23 @@ def test_sources_that_find_nothing_do_not_win(cm, monkeypatch):
     assert cm.lookup_tags("A", "B") is None
 
 
-def test_import_writes_genre_year_artist_and_title(cm, tmp_path, monkeypatch):
+def test_import_writes_genre_and_year_and_nothing_else(cm, tmp_path, monkeypatch):
     reports = []
     monkeypatch.setattr(cm.HOOKS, "report", lambda kind, data: reports.append((kind, data)))
     _racers(cm, monkeypatch, {"Google Search": _src(
         "Google Search", canonical_artist="FISHER", canonical_title="Losing It",
-        genre="Tech House", year="2018", album_name="Losing It", album_artist="FISHER")},
+        genre="Tech House", year="2018")},
         order=["Google Search"])
     lib, src = tmp_path / "lib", tmp_path / "in"
     make_mp3(src / "fisher - losing it (Extended Mix).mp3")
     cm.process_folder(src, lib)
     files = cm.find_audio_files(lib)
-    assert [f.name for f in files] == ["FISHER - Losing It (Extended Mix).mp3"]   # mix kept
+    assert [f.name for f in files] == ["Fisher - Losing It (Extended Mix).mp3"]   # the file's own name
     mf = mediafile.MediaFile(str(files[0]))
-    assert (mf.artist, mf.title, mf.genre, mf.year, mf.album) == (
-        "FISHER", "Losing It (Extended Mix)", "Australian Tech House", 2018, None)
+    assert (mf.artist, mf.title, mf.genre, mf.year, mf.album, mf.art) == (
+        "Fisher", "Losing It (Extended Mix)", "Australian Tech House", 2018, None, None)
     imp = [d for k, d in reports if k == "import_file"][-1]
-    assert imp["sources"]["genre"] == "Google Search" and imp["sources"]["artist"] == "Google Search"
+    assert imp["sources"]["genre"] == "Google Search"
 
 
 def test_import_searches_google_ahead_but_not_for_files_already_in_the_library(
@@ -1000,8 +978,8 @@ def test_google_follow_up_tags_a_track_nobody_found(cm, monkeypatch):
         "Google Search", genre="Afrobeats", year="2026", canonical_artist="Joshua Baraka",
         canonical_title="YoYo"))
     m = cm.lookup_tags("joshua baraka", "yoyo")
-    assert (m["genre"], m["year"], m["title"], m["from"]["names"]) == (
-        "Ugandan Afrobeat", "2026", "YoYo", "Google Search")
+    assert (m["genre"], m["year"], m["from"]["names"]) == (
+        "Ugandan Afrobeat", "2026", "Google Search")
 
 
 def test_no_follow_up_when_tags_are_complete_or_google_is_off(cm, monkeypatch):

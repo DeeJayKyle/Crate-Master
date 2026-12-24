@@ -25,7 +25,7 @@ from .db import _music_files, library_health, scan_library
 from .taggers import ai_genre_tag, detect_moods
 from .audio_quality import _check_numpy, analyze_bitrate_quality, analyze_sound, similar_tracks
 from .importer import (
-    batch_convert_flac, batch_rename_library, clean_source_folder, fix_covers,
+    batch_convert_flac, batch_rename_library, clean_source_folder,
     process_folder, remove_duplicates,
 )
 from .dj_export import (
@@ -345,18 +345,17 @@ def show_menu():
     print(f"  {C_GREEN}2{C_RESET}  Clean up source folder")
     print()
     print(f"  {C_DIM}Library{C_RESET}")
-    print(f"  {C_GREEN}3{C_RESET}  Fix missing covers")
-    print(f"  {C_GREEN}4{C_RESET}  Fix tags (all online sources)")
-    print(f"  {C_GREEN}5{C_RESET}  Remove duplicates")
-    print(f"  {C_GREEN}6{C_RESET}  Convert FLACs to MP3")
-    print(f"  {C_GREEN}7{C_RESET}  Batch rename files {C_MAGENTA}(Gemini){C_RESET}")
+    print(f"  {C_GREEN}3{C_RESET}  Fix tags: genre and year")
+    print(f"  {C_GREEN}4{C_RESET}  Remove duplicates")
+    print(f"  {C_GREEN}5{C_RESET}  Convert FLACs to MP3")
+    print(f"  {C_GREEN}6{C_RESET}  Batch rename files {C_MAGENTA}(Gemini){C_RESET}")
     print()
     print(f"  {C_DIM}AI & Analysis{C_RESET}")
-    print(f"  {C_GREEN}8{C_RESET}  AI genre tagging {C_MAGENTA}(Gemini){C_RESET}")
-    print(f"  {C_GREEN}9{C_RESET}  Detect fake bitrates {C_RED}(experimental){C_RESET}")
-    print(f" {C_GREEN}10{C_RESET}  Auto-detect song parts, energy tags & Serato crates")
-    print(f" {C_GREEN}11{C_RESET}  Library health")
-    print(f" {C_GREEN}12{C_RESET}  Serato Crate Studio")
+    print(f"  {C_GREEN}7{C_RESET}  AI genre tagging {C_MAGENTA}(Gemini){C_RESET}")
+    print(f"  {C_GREEN}8{C_RESET}  Detect fake bitrates {C_RED}(experimental){C_RESET}")
+    print(f"  {C_GREEN}9{C_RESET}  Auto-detect song parts, energy tags & Serato crates")
+    print(f" {C_GREEN}10{C_RESET}  Library health")
+    print(f" {C_GREEN}11{C_RESET}  Serato Crate Studio")
     print()
     print(f"  {C_YELLOW}o{C_RESET}  Open library   {C_YELLOW}u{C_RESET}  Undo last   "
           f"{C_YELLOW}t{C_RESET}  Empty trash   {C_YELLOW}s{C_RESET}  Settings   {C_RED}q{C_RESET}  Quit")
@@ -499,16 +498,15 @@ def interactive_menu():
     actions = {
         "1": lambda: _menu_import(library_dir),
         "2": lambda: _menu_clean_source(library_dir),
-        "3": lambda: fix_covers(library_dir, dry_run=ask_dry_run()),
-        "4": lambda: fix_all_tags(library_dir, dry_run=ask_dry_run()),
-        "5": lambda: remove_duplicates(library_dir, dry_run=ask_dry_run()),
-        "6": lambda: _menu_convert(library_dir),
-        "7": lambda: _menu_needs_gemini() and batch_rename_library(library_dir, dry_run=ask_dry_run()),
-        "8": lambda: _menu_ai_genres(library_dir),
-        "9": lambda: _menu_detect_fakes(library_dir),
-        "10": lambda: _menu_tracksense(library_dir),
-        "11": lambda: _library_action(build_parser().parse_args(["--health"])),
-        "12": _menu_studio,
+        "3": lambda: fix_all_tags(library_dir, dry_run=ask_dry_run()),
+        "4": lambda: remove_duplicates(library_dir, dry_run=ask_dry_run()),
+        "5": lambda: _menu_convert(library_dir),
+        "6": lambda: _menu_needs_gemini() and batch_rename_library(library_dir, dry_run=ask_dry_run()),
+        "7": lambda: _menu_ai_genres(library_dir),
+        "8": lambda: _menu_detect_fakes(library_dir),
+        "9": lambda: _menu_tracksense(library_dir),
+        "10": lambda: _library_action(build_parser().parse_args(["--health"])),
+        "11": _menu_studio,
         "u": undo_last_operation,
         "t": lambda: empty_trash(library_dir),
     }
@@ -618,12 +616,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Don't ask for confirmation before deleting/renaming (for scripts)")
     parser.add_argument("--gemini", action="store_true",
                         help="Use Gemini AI to fix messy filenames before processing")
-    parser.add_argument("--fix-covers", action="store_true",
-                        help="Re-scan library for files missing covers and try to fetch them")
     parser.add_argument("--fix-tags", action="store_true",
-                        help="Update genre, year, artist and title (and missing cover art) from "
-                             "YouTube Music, YouTube and Google Search (AI) — all asked at once, "
-                             "the first to answer tags the file")
+                        help="Update genre and year from YouTube Music, YouTube and "
+                             "Google Search (AI): two of them must agree")
     parser.add_argument("--remove-dupes", action="store_true",
                         help="Find and remove duplicate tracks, keeping highest quality format")
     parser.add_argument("--clean-source", metavar="FOLDER",
@@ -935,7 +930,7 @@ def main(argv: list[str] | None = None):
     actions = [name for name, on in (
         ("folder", bool(args.targets)), ("--retry-tags", args.retry_tags),
         ("--loudness", args.loudness is not None),
-        ("--rekordbox/--traktor", (args.rekordbox or args.traktor) and not args.targets), ("--fix-covers", args.fix_covers),
+        ("--rekordbox/--traktor", (args.rekordbox or args.traktor) and not args.targets),
         ("--fix-tags", args.fix_tags), ("--remove-dupes", args.remove_dupes),
         ("--clean-source", bool(args.clean_source)),
         ("--convert-flac", args.convert_flac), ("--ai-genres", args.ai_genres),
@@ -994,10 +989,6 @@ def main(argv: list[str] | None = None):
 
     if args.fix_tags:
         fix_all_tags(library_dir, args.dry_run)
-        return
-
-    if args.fix_covers:
-        fix_covers(library_dir, args.dry_run)
         return
 
     if args.clean_source:

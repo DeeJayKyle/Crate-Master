@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB.svg)](https://python.org)
 
-A Windows desktop app (and command-line tool) that cleans up downloaded music files and organizes them into a DJ-ready library. Drop music on it and Autopilot cleans the names, finds the tags and covers, checks the sound quality, removes duplicates, sets Serato cue points and fills your Serato crates, all in one run you can undo with one click. Windows users get a full desktop app with an installer; the command-line version runs on Windows, macOS and Linux.
+A Windows desktop app (and command-line tool) that cleans up downloaded music files and organizes them into a DJ-ready library. Drop music on it and Autopilot cleans the names, finds genre and year, checks the sound quality, removes duplicates, sets Serato cue points and fills your Serato crates, all in one run you can undo with one click. Windows users get a full desktop app with an installer; the command-line version runs on Windows, macOS and Linux.
 
 <p align="center">
   <img src="docs/screenshot-dashboard.png" alt="CrateMate desktop app" width="860">
@@ -20,7 +20,7 @@ A Windows desktop app (and command-line tool) that cleans up downloaded music fi
 
 I built this because I needed something specifically for electronic music and DJing. General-purpose taggers like beets and MusicBrainz Picard are great tools, but my workflow needed something more opinionated: for electronic music the correct metadata is almost always already in the filename, so I wanted a tool that trusts the filename first, fetches art and genre automatically, and gets out of the way.
 
-CrateMate takes a messy downloads folder and turns it into a clean, tagged, cover-art-embedded library ready for Rekordbox, Traktor, or Serato with zero manual matching.
+CrateMate takes a messy downloads folder and turns it into a clean, tagged library ready for Rekordbox, Traktor, or Serato with zero manual matching.
 
 ## Quick start
 
@@ -71,7 +71,7 @@ On first run, a setup wizard walks you through configuring your library path and
 Drop files, folders, playlists (`.m3u`, `.m3u8`, `.pls`) or Serato crates on the window, or run `cratemate <folder>`. **Autopilot** starts at once and works through seven stages:
 
 1. **Clean names:** artist, title and mix from the file name, its tags or Gemini. New songs are copied into the library; songs already there are renamed in place.
-2. **Find tags:** genre, year, album and cover from all tag sources, searching harder until the gaps are filled.
+2. **Find tags:** genre and year from all tag sources, searching harder until the gaps are filled.
 3. **Check sound quality:** finds upscaled files and measures loudness (LUFS and ReplayGain tags).
 4. **Remove duplicates:** compares by name and by sound, and keeps the copy with the best real quality.
 5. **Set cue points:** sections, energy and vocals, with up to 8 Serato hot cues.
@@ -88,7 +88,7 @@ The window shows each stage live with its speed. **Pause** holds it, Cancel stop
 
 Files with exactly the same content count as one song, whatever their names are.
 
-Lookup results are cached on disk (`catalog.db`, 60 days), so re-runs and later *Fix tags* / *Fix covers* passes don't repeat them.
+Lookup results are cached on disk (`catalog.db`, 60 days), so re-runs and later *Fix tags* passes don't repeat them.
 
 ## Features
 
@@ -99,9 +99,9 @@ Import on its own copies songs into the library with clean names and full tags (
 
 | Source | Key | What it gives |
 |--------|-----|---------------|
-| **Google Search (AI)** | Gemini (built in) | Gemini runs a live Google search for the track (the engine behind Google's AI Mode) and reads genre, release year, artist and title from the results. Answers that didn't come from a search are ignored. |
-| **YouTube Music** | none | Official artist and title, the album's release year, cover art |
-| **YouTube** | none | Genre from the words in video tags ("tech house", "afrobeats"…); names and year from official videos only |
+| **Google Search (AI)** | Gemini (built in) | Gemini runs a live Google search for the track (the engine behind Google's AI Mode) and reads genre and release year from the results. Answers that didn't come from a search are ignored. |
+| **YouTube Music** | none | The album's release year |
+| **YouTube** | none | Genre from the words in video tags ("tech house", "afrobeats"…); the year from official videos only |
 
 **Two sources must agree** on genre and year. As soon as they do, the file is tagged and the rest aren't waited for. Where they contradict each other, Google searches again, is told what each one says, and decides from the pages it finds. The year is that of the first release; a remix has its own. Live and other takes of a song don't count, and the length of the file helps to tell. What is still doubtful fills an empty tag but never replaces one, and waits under **Library health → Check these tags** for you to pick. Your pick stays, and a corrected genre is used for the artist's other songs. A genre that doesn't fit the tempo is put on that list too. Google is also searched a few tracks **ahead**, several at once (`CRATEMATE_GOOGLE_PARALLEL`, default 4), so its answer is often ready before the file comes up; files already in the library are never searched. Every answer is cached. After each run a **Tag sources** summary shows how often each source tagged a file first and how fast it answered.
 
@@ -109,18 +109,15 @@ A track still missing genre or year gets a second, deeper Google search, and Goo
 
 **Genres** (Settings → Genres & countries): tracks are only tagged with a genre from your list. Every source and AI genre tagging pick from it, and other spellings are mapped onto it (dnb → Drum & Bass, Afro-Pop → Afrobeats). Google answers in a strict format (found, artist, title, genre, year), and a future year is never written.
 
-**Artist and title** change only on a sure match: the source must agree with the filename (≥ 80%), the change must be a close variant (casing, punctuation, full collaboration credits), and it may never drop a co-artist or a subtitle. Names from someone else's YouTube upload are never used. The **mix** (Extended Mix, a remixer's name…) always comes from the filename. A match counts only when both artist and title agree with the filename, so a same-titled track by someone else never tags your file.
+**Only genre and year** come from the sources, nothing else. Artist, title and mix come from the file name, and a cover already in the file stays as it is. A match counts only when both artist and title agree with the filename, so a same-titled track by someone else never tags your file.
 
 **Not taken from the internet:** BPM, key, cues and beatgrids — Serato, Rekordbox or Traktor analyse those from the audio.
 
-### Fix missing covers
-Re-scans the library and fetches album art for any files missing cover images, from YouTube Music and YouTube art tracks.
-
 ### Fix tags
-Updates **genre and year** (and adds cover art where it's missing) for existing library files. Tracks that stay incomplete are searched again with other spellings and deeper Google searches; what still can't be found is kept in a list you can retry (`--retry-tags`). **Artist and title** change only on a sure match (see above), and the file is then renamed to match. Duration, BPM and key are never changed. `--dry-run` shows every change first. Changes are undoable.
+Updates **genre and year** for existing library files. Tracks that stay incomplete are searched again with other spellings and deeper Google searches; what still can't be found is kept in a list you can retry (`--retry-tags`). Empty artist and title tags are filled in from the file name. Everything else in the file stays as it is. `--dry-run` shows every change first. Changes are undoable.
 
 ### Which files can be tagged
-Import, Autopilot, Fix tags, Fix covers, AI genres and the tag editor work on all of these:
+Import, Autopilot, Fix tags, AI genres and the tag editor work on all of these:
 
 | Files | Where the tags go |
 |-------|-------------------|
@@ -177,7 +174,7 @@ When CrateMate renames, moves, converts, retags or removes a file, your crates a
   <img src="docs/screenshot-library.png" alt="Browse library" width="860">
 </p>
 
-A list of every track, kept in `library.db` in the settings folder and updated with **Scan library**. Songs that were analysed show their **structure** as a coloured bar: click a part to play from there, or click the heading to sort by intro, first drop or outro. Search, filter by genre, country, decade, key (including keys that mix), BPM, energy, year, stars, mood or label, and edit tags for one or many tracks. BPM, key, colours and cue points come from Serato. **Library health** counts missing files, unreadable files, gaps in tags, missing covers, low bitrates and crates with missing tracks, lists doubtful tags for you to check, and **Fix all now** runs Autopilot on the whole library. More music folders can be added in Settings; tracks on a drive that isn't connected stay listed. Music videos are listed too.
+A list of every track, kept in `library.db` in the settings folder and updated with **Scan library**. Songs that were analysed show their **structure** as a coloured bar: click a part to play from there, or click the heading to sort by intro, first drop or outro. Search, filter by genre, country, decade, key (including keys that mix), BPM, energy, year, stars, mood or label, and edit tags for one or many tracks. BPM, key, colours and cue points come from Serato. **Library health** counts missing files, unreadable files, gaps in tags, low bitrates and crates with missing tracks, lists doubtful tags for you to check, and **Fix all now** runs Autopilot on the whole library. More music folders can be added in Settings; tracks on a drive that isn't connected stay listed. Music videos are listed too.
 
 ### Crate Studio
 <p align="center">
@@ -263,17 +260,17 @@ Long-running operations show a single-line progress indicator with counter, ETA,
   2  Clean up source folder
 
   Library
-  3  Fix missing covers
-  4  Fix tags (YouTube Music, YouTube, Google)
-  5  Remove duplicates
-  6  Convert FLACs to MP3
-  7  Batch rename files (Gemini)
+  3  Fix tags: genre and year
+  4  Remove duplicates
+  5  Convert FLACs to MP3
+  6  Batch rename files (Gemini)
 
   AI & Analysis
-  8  AI genre tagging (Gemini)
-  9  Detect fake bitrates (experimental)
-  10 Auto-Cue & Energy Crates
-  11 Library health
+  7  AI genre tagging (Gemini)
+  8  Detect fake bitrates (experimental)
+  9  Auto-detect song parts, energy tags & Serato crates
+  10 Library health
+  11 Serato Crate Studio
 
   o  Open library   u  Undo last   t  Empty trash   s  Settings   q  Quit
 ```
@@ -290,7 +287,6 @@ cratemate ~/Downloads/music --mp3              # import and convert FLACs to MP3
 cratemate ~/Downloads/music --library ~/Music/MyLibrary   # custom library path
 
 # Library maintenance
-cratemate --fix-covers                         # fetch missing cover art
 cratemate --fix-tags                           # update tags from all sources
 cratemate --retry-tags                         # search again for what couldn't be found
 cratemate --remove-dupes                       # remove duplicate tracks
@@ -407,7 +403,6 @@ So that the app works right after installing, a release can come with keys alrea
 | [mediafile](https://pypi.org/project/mediafile/) | Read/write audio metadata (ID3, FLAC, Vorbis tags) |
 | [requests](https://pypi.org/project/requests/) | HTTP client for Gemini (Google Search grounding) and artwork |
 | [ytmusicapi](https://pypi.org/project/ytmusicapi/) | YouTube Music and YouTube search, video tags (no account needed) |
-| [Pillow](https://pypi.org/project/pillow/) | Resize album art before embedding |
 | [python-dotenv](https://pypi.org/project/python-dotenv/) | Load API keys from `.env` files |
 
 **Optional system dependencies:**

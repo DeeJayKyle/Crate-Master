@@ -253,7 +253,7 @@ def test_health(lib):
     cm.scan_library()
     h = cm.library_health()
     n = {i["id"]: i["count"] for i in h["issues"]}
-    assert n["no_genre"] == 1 and n["no_art"] == 4 and n["missing"] == 0
+    assert n["no_genre"] == 1 and n["missing"] == 0
     assert h["crates"] == [{"name": "Set", "file": str(lib.crates / "Set.crate"), "missing": 1}]
     assert 0 <= h["score"] < 100
     for i in n:

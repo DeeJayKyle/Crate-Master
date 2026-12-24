@@ -93,7 +93,7 @@ def test_well_known_artists(artist, country):
 
 
 def _src(**k):
-    return {"source": "x", "confidence": 1.0, "canonical_artist": "", "canonical_title": "", "art_url": None, "genre": "",
+    return {"source": "x", "confidence": 1.0, "canonical_artist": "", "canonical_title": "", "genre": "",
             "year": "", "album_name": "", **k}
 
 
@@ -104,12 +104,11 @@ def sources(monkeypatch, **answers):
 
 
 def test_sources_together_link_genre_and_country(monkeypatch):
-    sources(monkeypatch, google_search=_src(source="Google Search", genre="", country="Uganda", mood="Chill"),
+    sources(monkeypatch, google_search=_src(source="Google Search", genre="", country="Uganda"),
             youtube_search=_src(source="YouTube", genre="Reggae", year="2021"))
     m = cm.lookup_tags("New Kid", "First Song")
-    assert (m["genre"], m["country"], m["year"], m["mood"]) == ("Ugandan Reggae", "Uganda", "2021", "Chill")
+    assert (m["genre"], m["country"], m["year"]) == ("Ugandan Reggae", "Uganda", "2021")
     assert cm.artist_country("new kid ft. Someone") == "Uganda"         # known for the next song
-    assert cm.mood_hint("New Kid", "First Song") == "Chill & Afrosoul"
     sources(monkeypatch, youtube_search=_src(source="YouTube", genre="Afrobeats", year="2022"))
     assert cm.lookup_tags("New Kid", "Second Song")["genre"] == "Ugandan Afrobeat"
 
@@ -120,7 +119,7 @@ def test_a_genre_without_a_country_is_not_guessed(monkeypatch):
     assert (m["genre"], m["country"]) == ("Reggae", "")
 
 
-def test_google_is_asked_for_country_genre_and_mood(monkeypatch):
+def test_google_is_asked_for_country_genre_and_year(monkeypatch):
     monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
     sent = []
 
@@ -132,15 +131,15 @@ def test_google_is_asked_for_country_genre_and_mood(monkeypatch):
 
         def json(self):
             said = {"found": True, "artist": "A", "title": "B", "country": "Rwanda", "base_genre": "Afrosoul",
-                    "canonical_genre": "Rwandan Afrosoul", "year": "2023", "mood": "Afrosoul / Romantic"}
+                    "canonical_genre": "Rwandan Afrosoul", "year": "2023"}
             return {"candidates": [{"content": {"parts": [{"text": json.dumps(said)}]},
                                     "groundingMetadata": {"webSearchQueries": ["a b"]}}]}
     monkeypatch.setattr(cm.requests, "post", lambda url, json=None, **k: sent.append(json) or Answer())
     r = cm._google_query("A", "B")[0]
-    assert (r["primaryGenreName"], r["country"], r["mood"]) == ("Rwanda Afrosoul", "Rwanda", "Afrosoul / Romantic")
+    assert (r["primaryGenreName"], r["country"]) == ("Rwanda Afrosoul", "Rwanda")
     text, form = sent[0]["contents"][0]["parts"][0]["text"], sent[0]["generationConfig"]["responseSchema"]["properties"]
-    assert "Ugandan Reggae" in text and "Kidandali" in text and "melodic and uptempo" in text and "Dark & Club" in text
-    assert {"country", "base_genre", "canonical_genre", "mood", "year"} <= set(form)
+    assert "Ugandan Reggae" in text and "Kidandali" in text and "melodic and uptempo" in text and "mood" not in text
+    assert {"country", "base_genre", "canonical_genre", "year"} <= set(form) and "mood" not in form
 
 
 def test_ai_genre_tagging_links_the_country(monkeypatch):

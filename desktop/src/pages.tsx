@@ -634,7 +634,7 @@ export function SettingsPage({ tab }: { tab: string }) {
           <div className="card-title">Upkeep</div>
           <Option
             title="Fix problems by itself"
-            help="When nothing else runs and Serato is closed: fills in missing tags and covers, repairs damaged files and finds songs your crates lost. What a file already says is never changed. Undo from History."
+            help="When nothing else runs and Serato is closed: fills in missing genres and years, repairs damaged files and finds songs your crates lost. What a file already says is never changed. Undo from History."
             on={!!app?.look_after}
             onChange={setLookAfter}
           />

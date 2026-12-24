@@ -44,7 +44,6 @@ const STATUS: Record<string, [string, string]> = {
   exists: ["Already in library", ""],
   unparsed: ["Couldn't read name", "amber"],
   error: ["Error", "red"],
-  embedded: ["Cover added", "green"],
   not_found: ["Not found", "amber"],
   converted: ["Converted", "green"],
   failed: ["Failed", "red"],
@@ -84,7 +83,7 @@ function TagResults({ run }: { run: Run }) {
     const changes: Record<string, Record<string, string>> = {};
     for (const r of rows)
       for (const c of r.changes)
-        if (!off.has(changeKey(r.path, c.field))) (changes[r.path] ??= {})[c.field] = c.field === "art" ? r.art : c.new;
+        if (!off.has(changeKey(r.path, c.field))) (changes[r.path] ??= {})[c.field] = c.new;
     runTask("edit_tags", { changes, rename: true, operation: run.title });
   };
   return (
@@ -126,11 +125,11 @@ function TagResults({ run }: { run: Run }) {
                   <label key={j} className="small" style={{ display: "block", opacity: off.has(keys[j]) ? 0.45 : 1 }}>
                     {review && <input type="checkbox" style={{ marginRight: 8 }} aria-label={`${c.field} of ${d.file}`} checked={!off.has(keys[j])} onChange={() => toggle([keys[j]])} />}
                     <span className="badge" style={{ marginRight: 8 }}>
-                      {c.field === "art" ? "cover" : c.field}
+                      {c.field}
                     </span>
                     <span className="muted">{c.old || "(empty)"}</span>
                     <ArrowRight size={12} className="arrow" />
-                    {c.field === "art" ? "new cover" : c.new}
+                    {c.new}
                     {c.source && <span className="muted"> · {c.source}</span>}
                   </label>
                 ))}

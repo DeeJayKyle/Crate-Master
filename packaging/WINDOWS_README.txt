@@ -2,7 +2,7 @@ CrateMate for Windows
 =====================
 
 CrateMate cleans up downloaded music and organises it into a tagged,
-cover-art-embedded, DJ-ready library. Your original files are never touched
+DJ-ready library. Your original files are never touched
 during import.
 
 GETTING STARTED

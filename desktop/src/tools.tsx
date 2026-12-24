@@ -31,7 +31,7 @@ export interface ToolDef {
   safety?: string;
 }
 
-/** Autopilot does names, tags, covers, quality and duplicates; these are the jobs it can't decide by itself. */
+/** Autopilot does names, tags, quality and duplicates; these are the jobs it can't decide by itself. */
 export const TOOLS: ToolDef[] = [
   {
     id: "clean-source",

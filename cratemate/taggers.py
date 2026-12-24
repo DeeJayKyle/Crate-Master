@@ -31,7 +31,7 @@ from .genres import (
     artist_country, country_genre_from_words, get_genre_world, normalize_country_genre, regional_styles, remember_country,
 )
 from .evidence import AGREE, judge, remixer_of, use_taught
-from .moods import MOODS, mood_from_words, remember_mood
+from .moods import MOODS
 
 # ── TAG SOURCES (YOUTUBE MUSIC, YOUTUBE, GOOGLE SEARCH) ───────────────────
 #
@@ -85,14 +85,6 @@ def _ytmusic_client():
 _YT_OFFICIAL = ("MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_ATV")
 
 
-def _yt_art(thumbnails) -> str:
-    if not thumbnails:
-        return ""
-    url = max(thumbnails, key=lambda t: t.get("width") or 0).get("url") or ""
-    # Google image URLs take their size in the suffix: ask for 1000×1000.
-    return re.sub(r"=w\d+-h\d+(-[a-z0-9-]+)?$", "=w1000-h1000-l90-rj", url)
-
-
 def _ytmusic_query(artist_q: str, title_q: str) -> list:
     cache_key = f"ytmusic2:{artist_q} {title_q}".strip().lower()
     cached = _catalog_cache_get(cache_key)
@@ -126,7 +118,6 @@ def _ytmusic_query(artist_q: str, title_q: str) -> list:
             "albumId": album.get("id"),
             "releaseDate": str(it.get("year") or ""),
             "length": it.get("duration_seconds") or 0,
-            "artworkUrl": _yt_art(it.get("thumbnails")),
         })
     for r in results:  # other releases of the same recording: one of them came first
         r["peerAlbums"] = [o["albumId"] for o in sorted(results, key=_is_reissue)
@@ -209,8 +200,7 @@ def _catalog_lookup(source: str, query, artist: str, title: str,
     `query(artist, title)` returns normalised records; `details(record)`
     optionally fills in fields the search results lack (year, genre).
 
-    Returns a dict with keys: source, art_url, genre, album_name, album_artist,
-    year, canonical_artist, canonical_title, confidence (0–1), is_compilation.
+    Returns a dict with keys: source, genre, country, year, canonical_artist, canonical_title, confidence (0–1).
     Returns None if no result meets the minimum confidence threshold.
 
     Retry strategy handles common filename patterns that confuse the query:
@@ -274,24 +264,16 @@ def _catalog_lookup(source: str, query, artist: str, title: str,
                     rec[k] = v
             if extra.get("albumType"):
                 rec["albumType"] = extra["albumType"]
-        compilation = _is_compilation_record(rec)
-        # Don't use a compilation/festival/mix-set as the track's album name —
-        # art, genre, year, and canonical artist from those results are still fine.
         year = (rec.get("releaseDate") or "")[:4]
         return {
             "source": source,
-            "art_url": rec.get("artworkUrl") or None,
             "genre": rec.get("primaryGenreName", ""),
             "country": rec.get("country", ""),
-            "mood": rec.get("mood", ""),
-            "album_name": "" if compilation else rec.get("collectionName", ""),
-            "album_artist": rec.get("albumArtist") or rec.get("artistName", ""),
             "year": year if year.isdigit() and year != "0000" else "",
-            # Names from someone else's upload are never used as corrections.
+            # The song as the source names it, to tell whether it is the right one. An upload proves nothing.
             "canonical_artist": "" if best.get("untrusted") else best.get("artistName", ""),
             "canonical_title": "" if best.get("untrusted") else best.get("trackName", ""),
             "confidence": score,
-            "is_compilation": compilation,
         }
 
     # Strip trailing disambiguation suffixes like "(NZ)", "(UK)" from artist
@@ -378,9 +360,6 @@ def _youtube_query(artist_q: str, title_q: str) -> list:
             # Uploads are named by whoever uploaded them: never trusted for
             # artist/title corrections, only for their genre words.
             "untrusted": not official,
-            # Art tracks show the release cover; music videos show a frame.
-            "artworkUrl": (_yt_art(it.get("thumbnails"))
-                           if vtype == "MUSIC_VIDEO_TYPE_ATV" else ""),
         })
     # Other videos of the same track, whose tags are read when the best
     # match's own tags name no genre.
@@ -570,7 +549,7 @@ def _youtube_details(rec: dict) -> dict:
     """Genre from the video's tags (or the same track's other videos), and
     the year: the release date YouTube prints for art tracks, or the upload
     year of an official music video (never of someone else's upload)."""
-    genre = year = country = mood = ""
+    genre = year = country = ""
     for vid in [rec.get("videoId")] + list(rec.get("peerIds") or []):
         info = _youtube_video(vid)
         if not info:
@@ -579,13 +558,13 @@ def _youtube_details(rec: dict) -> dict:
             year = info.get("released") or (info.get("published") if rec.get("official") else "")
         words = [*(info.get("tags") or []), info.get("channel"), info.get("videoTitle")]
         said = country_genre_from_words(words)
-        country, mood = country or said["country"], mood or mood_from_words(words)
+        country = country or said["country"]
         genre = said["genre"]
         if genre:
             break
     if genre and country:
         genre = normalize_country_genre(genre, country)["genre"]
-    return {"primaryGenreName": genre, "releaseDate": year, "country": country, "mood": mood}
+    return {"primaryGenreName": genre, "releaseDate": year, "country": country}
 
 
 def youtube_search(artist: str, title: str) -> dict | None:
@@ -598,14 +577,13 @@ Artist: {artist}
 Title: {title}
 
 Reply with only a JSON object, no other text:
-{{"found": true, "artist": "...", "title": "...", "country": "...", "genre": "...", "base_genre": "...", "canonical_genre": "...", "year": "YYYY", "mood": "..."}}
+{{"found": true, "artist": "...", "title": "...", "country": "...", "genre": "...", "base_genre": "...", "canonical_genre": "...", "year": "YYYY"}}
 
 - artist and title: as officially released (spelling and capitalisation); the title without remix or mix info.
 - genre: the track's main genre as listed by its label, or Beatport, given as exactly one of: {genres}. Pick the closest; use "" if none fits.
 - country: the country the main artist (or the song's scene) is from, in English: "Uganda", "Nigeria", "DR Congo", "Jamaica", "United States". Look the artist up; the label's or the listener's country doesn't count.
 - base_genre: the kind of music, without the country. Be specific, and listen to the difference between melodic and uptempo: Afrosoul is not Afrobeats, Roots Reggae is not Dancehall. Use the scene's own name where it has one: {styles}.
 - canonical_genre: country and genre together, e.g. "Ugandan Reggae", "Kenyan Pop", "Naija Afrosoul", "Rwanda Afrobeats", "US Hip-Hop"; a style named after its home keeps its name ("Gengetone", "Amapiano").
-- mood: one of {moods}; "" if unsure.
 - year: the year the track was first released (not a re-release, remaster, compilation or upload date). When the title names a remix or edit, the year that remix came out.
 - If the search results don't clearly identify this exact track, reply {{"found": false}}. Never guess.
 """
@@ -706,7 +684,7 @@ def _google_fetch_many(songs: list[tuple[str, str, str]]) -> None:
         if len(songs) > 1 and not _catalog_state["google_disabled"]:
             prompt = GOOGLE_BATCH_PROMPT.format(
                 count=len(songs), genres=", ".join(get_genre_list()), styles=google_styles(),
-                moods=", ".join(MOODS), songs="\n".join(
+                songs="\n".join(
                     f"{n}. Artist: {a or '(unknown)'} | Title: {t}" for n, (a, t, _) in enumerate(songs, 1)))
             rows = _google_ask(prompt, many=True)
             for row in rows if isinstance(rows, list) else ():
@@ -765,7 +743,6 @@ GOOGLE_ANSWER_SCHEMA = {
         "base_genre": {"type": "STRING"},
         "canonical_genre": {"type": "STRING"},
         "year": {"type": "STRING"},
-        "mood": {"type": "STRING"},
     },
     "required": ["found"],
 }
@@ -946,7 +923,6 @@ def _google_record(data: dict) -> list:
         # "Afrobeats / Afro-Pop" → "Afrobeats": always a genre from the list
         "primaryGenreName": said["genre"],
         "country": said["country"],
-        "mood": str(data.get("mood") or "").strip(),
         "releaseDate": year if year.isdigit() else "",
     }]
 
@@ -955,7 +931,7 @@ def _google_fetch_inner(artist_q: str, title_q: str, cache_key: str,
                         deep: bool = False, prompt: str = "") -> list:
     data = _google_ask(prompt or (GOOGLE_DEEP_PROMPT if deep else GOOGLE_SEARCH_PROMPT).format(
         artist=artist_q or "(unknown)", title=title_q,
-        genres=", ".join(get_genre_list()), styles=google_styles(), moods=", ".join(MOODS)))
+        genres=", ".join(get_genre_list()), styles=google_styles()))
     if data is None:
         return []
     _catalog_cache_put(cache_key, _google_record(data))
@@ -1003,7 +979,7 @@ def google_settle(artist: str, title: str, disputes: dict[str, list[dict]], leng
                      for f, options in disputes.items())
     lasts = f"The recording lasts {int(length) // 60}:{int(length) % 60:02d}. " if length else ""
     prompt = (GOOGLE_DEEP_PROMPT.format(artist=artist or "(unknown)", title=title, genres=", ".join(get_genre_list()),
-                                        styles=google_styles(), moods=", ".join(MOODS))
+                                        styles=google_styles())
               + _SETTLE.format(said=said, length=lasts))
     key = f"google-settle:{artist} {title} {said}".lower()
 
@@ -1013,17 +989,9 @@ def google_settle(artist: str, title: str, disputes: dict[str, list[dict]], leng
     return _catalog_lookup("Google Search", query, artist, title)
 
 
-# Confidence threshold for trusting a source's artist/title over the
-# filename-parsed values. At/above this, the source fixes casing,
-# punctuation, and garbled scene titles from messy downloads.
+# From here on a source is sure enough that it means this very song.
 CATALOG_CANONICAL_CONF = 0.8
 
-
-# Minimum similarity between the catalog title and the filename-parsed title for
-# the catalog title to be adopted. High enough to allow casing/punctuation/typo
-# fixes, low enough to reject structural changes (dropped subtitles, wrong
-# matches like 'Calling (Lose My Mind)' → 'Calling').
-CATALOG_TITLE_SIM_MIN = 0.7
 
 # Mix/version descriptors stripped from an API title so the filename-parsed mix
 # can be re-appended without duplication — this is what preserves Extended /
@@ -1072,57 +1040,6 @@ def _artist_tokens(s: str) -> list[str]:
             for p in _ARTIST_SEP.split(s or "") if p.strip()]
 
 
-def _drops_artist(parsed: str, canonical: str) -> bool:
-    """True if adopting ``canonical`` would drop an artist present in ``parsed``
-    (e.g. 'Duty Paid & Groove Decapitation' → 'Duty Paid', or losing a '(NZ)'
-    disambiguator). Expansions and pure casing changes are allowed."""
-    cset = _artist_tokens(canonical)
-    for p in _artist_tokens(parsed):
-        if not any(p == c or p in c for c in cset):
-            return True
-    return False
-
-
-def canonical_base_title(parsed_title: str, match: dict | None) -> str:
-    """Choose the base (mix-less) title to use for a track.
-
-    Adopts the catalog's canonical title only when confident, the match is not a
-    compilation, and — after stripping version/collab descriptors — it's a
-    close variant of the filename-parsed title (so casing/punctuation/typos are
-    fixed, but dropped subtitles and wrong matches are rejected). Otherwise
-    keeps the filename-parsed title. Never returns an empty string.
-    """
-    if not (match and match.get("confidence", 0) >= CATALOG_CANONICAL_CONF):
-        return parsed_title
-    if match.get("is_compilation"):
-        return parsed_title
-    ct = strip_version_info(match.get("canonical_title", ""))
-    if not ct:
-        return parsed_title
-    if _title_similarity(ct, parsed_title) < CATALOG_TITLE_SIM_MIN:
-        return parsed_title
-    return ct
-
-
-def canonical_artist_name(parsed_artist: str, match: dict | None) -> str:
-    """Choose the artist name to use for a track.
-
-    Adopts the catalog's canonical artist only when confident, not a compilation, and
-    it doesn't drop a collaborator from the parsed credit. This fixes casing and
-    expands credits (e.g. 'Baron Von Trax' → 'Baron Von Trax & Centre Court')
-    without losing co-artists or disambiguators. Otherwise keeps the parsed
-    artist.
-    """
-    if not (match and match.get("confidence", 0) >= CATALOG_CANONICAL_CONF):
-        return parsed_artist
-    if match.get("is_compilation"):
-        return parsed_artist
-    ca = (match.get("canonical_artist") or "").strip()
-    if not ca or _drops_artist(parsed_artist, ca):
-        return parsed_artist
-    return ca
-
-
 # The tag sources. All are asked at the same time for every file, as a team:
 # a tag that two of them agree on is taken (see lookup_tags). Google also searches a few files ahead.
 TAG_SOURCES = (("Google Search", "google_search"),
@@ -1145,11 +1062,9 @@ def _active_tag_sources() -> list[tuple[str, str]]:
     return [(n, fn) for n, fn in TAG_SOURCES if tag_source_ready(n)]
 
 
-# Fields the online sources supply. Genre and year are written as tags;
-# artist and title are corrections (only when a source is confident, see
-# canonical_artist_name / canonical_base_title); cover art is embedded.
-# BPM, key and the rest are never touched: DJ software analyses those.
-TAG_FIELDS = ("genre", "year", "artist", "title", "art_url")
+# What the online sources supply, and nothing else: names, covers, albums, BPM and key are
+# never looked up. (The artist's country is part of the genre: "Ugandan Reggae".)
+TAG_FIELDS = ("genre", "year")
 
 # A few workers per source: all sources are asked at the same time, each for
 # a few files at once, and a slow source never builds up a backlog (unstarted
@@ -1223,7 +1138,7 @@ AGREE_WAIT = 8.0    # seconds the other sources get to confirm an answer that ha
 COUNTRY_WAIT = 6.0  # seconds the other sources get to say where a new artist is from
 
 
-def link_country(artist: str, title: str, match: dict, answers: list[dict]) -> None:
+def link_country(artist: str, match: dict, answers: list[dict]) -> None:
     """Put the artist's country into the genre: "Reggae" → "Ugandan Reggae"."""
     known = artist_country(artist)
     said = next((a["country"] for a in answers if a.get("country")), "")
@@ -1231,9 +1146,6 @@ def link_country(artist: str, title: str, match: dict, answers: list[dict]) -> N
     country = by_search or known or said
     if by_search or said and not known:
         remember_country(artist, country, sure=bool(by_search))
-    match["mood"] = next((a["mood"] for a in answers if a.get("mood")), "")
-    if match["mood"]:
-        remember_mood(artist, title, match["mood"])
     if match.get("genre"):
         got = normalize_country_genre(match["genre"], country)
         match["genre"], country = got["genre"] or match["genre"], got["country"]
@@ -1248,16 +1160,14 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None, mix: str = "
     AGREE_WAIT seconds after one of them had everything. Where they contradict each
     other, Google searches again and is shown what each says (google_settle); what is
     still open is in "doubts" (see evidence.py). A genre you corrected on another song of
-    the artist counts more than a source that repeats the mistake. Cover art, artist and
-    title corrections come from the first complete answer, or else from another one. Tags
-    nobody had are looked for harder (google_search_deep). The result's `from` maps each
+    the artist counts more than a source that repeats the mistake. Tags nobody
+    had are looked for harder (google_search_deep). The result's `from` maps each
     tag to its source; None when no source matches.
 
     ``mix`` and ``length`` (seconds) say which recording it is: a remix has its own year,
     and a live take of another length is not this file.
     """
     from concurrent.futures import FIRST_COMPLETED, wait
-    primary = [f for f in want if f not in ("art_url", "artist", "title")] or list(want)
     sources = _active_tag_sources()
     google_on = "Google Search" in [n for n, _ in sources]
     order = [n for n, _ in sources]
@@ -1271,18 +1181,17 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None, mix: str = "
         except Exception as e:
             print(f"    lookup failed: {str(e)[:120]}")
             found = None
-        found = _with_corrections(artist, title, found)
         landed.append(name)
         # Counted even when the file was already tagged by another source.
         _stat(name, answered=1, matched=1 if found else 0, seconds=time.monotonic() - t0)
         return found
 
     def complete(found):
-        return bool(found) and all(found.get(f) for f in primary)
+        return bool(found) and all(found.get(f) for f in want)
 
     def agreed() -> bool:
         return all(sum(bool(r.get(f)) for _, r in arrived) > 1 and AGREE[f](arrived)[2]
-                   for f in primary if f in AGREE)
+                   for f in want)
 
     landed: list[str] = []  # who answered first, also when several are in at once
     futures = {}
@@ -1292,12 +1201,11 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None, mix: str = "
     arrived: list[tuple[str, dict]] = []   # matches, in the order they came back
     winner = None
     pending = set(futures)
-    judged = any(f in AGREE for f in primary)
     origin = artist_country(artist) or not ("genre" in want and get_genre_world()["link_country"])
     late = None  # there is a complete answer: the others get this long to confirm it
     while pending:
         if winner is not None:
-            confirmed = not judged or agreed()
+            confirmed = agreed()
             if confirmed and (origin or set(futures[f] for f in pending) == {"YouTube Music"}):
                 break  # YouTube Music never knows where an artist is from
             late = late or time.monotonic() + (COUNTRY_WAIT if confirmed else AGREE_WAIT)
@@ -1325,7 +1233,7 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None, mix: str = "
     merged = None
     if winner is None:
         # Nobody had everything: the first answer with any wanted tag wins.
-        winner = next(((n, f) for n, f in arrived if any(f.get(x) for x in primary)),
+        winner = next(((n, f) for n, f in arrived if any(f.get(x) for x in want)),
                       arrived[0] if arrived else None)
     if winner is not None:
         name, found = winner
@@ -1351,9 +1259,7 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None, mix: str = "
                 log("Google Search (deciding)", got)
             return got
         judge(merged, sorted(answers, key=lambda a: order.index(a[0]) if a[0] in order else 9), want, settle)
-        # Every cover found, should the first turn out small.
-        link_country(artist, title, merged, [r for _, r in answers])
-        merged["covers"] = [(r["art_url"], n) for n, r in answers if r.get("art_url")]
+        link_country(artist, merged, [r for _, r in answers])
 
     # Tags still missing (genre or year): Google fills only the gaps — a
     # deeper search when it already took part, otherwise (saving searches)
@@ -1370,12 +1276,12 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None, mix: str = "
             break
         t0 = time.monotonic()
         _stat("Google Search", asked=1)
-        g = _with_corrections(artist, title, globals()[fn](artist, ask))
+        g = globals()[fn](artist, ask)
         _stat("Google Search", answered=1, matched=1 if g else 0,
               seconds=time.monotonic() - t0)
         filled = [f for f in want if g and g.get(f) and not (merged or {}).get(f)]
         if merged and g and g.get("country") and not merged.get("country"):
-            link_country(artist, title, merged, [g])
+            link_country(artist, merged, [g])
         if filled:
             if log:
                 log("Google Search (follow-up)", g)
@@ -1386,7 +1292,7 @@ def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None, mix: str = "
             for f in filled:
                 merged[f] = g[f]
                 merged["from"][f] = "Google Search"
-            link_country(artist, title, merged, [g])
+            link_country(artist, merged, [g])
             if any(f in filled for f in missing):
                 _stat("Google Search", rescued=1)
     if merged and "genre" in want:
@@ -1460,17 +1366,6 @@ class LookupAhead:
 
     def close(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
-
-
-def _with_corrections(artist: str, title: str, found):
-    """A source's match with its artist/title corrections: set only when the
-    source would correct the parsed names (safely, see canonical_*)."""
-    if not found:
-        return found
-    new_artist = canonical_artist_name(artist, found)
-    new_title = canonical_base_title(title, found)
-    return {**found, "artist": new_artist if new_artist != artist else "",
-            "title": new_title if new_title != title else ""}
 
 
 # ── GEMINI AI NAME FIXING ──────────────────────────────────────────────────

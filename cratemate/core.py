@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import sys
 import time
-from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,10 +17,8 @@ from dotenv import load_dotenv
 
 if TYPE_CHECKING:  # imported when first used; this line is for the .exe builder
     import requests
-    from PIL import Image
 else:
     requests = later("requests")
-    Image = later("PIL.Image")
 
 
 IS_WINDOWS = sys.platform == "win32"
@@ -255,11 +252,6 @@ GEMINI_BATCH_SIZE = 30  # filenames per API call
 AUDIO_EXTENSIONS = {".mp3", ".flac", ".aiff", ".aif", ".wav", ".m4a", ".ogg", ".opus", ".aac", ".wma",
                     ".wv", ".ape", ".mp2", ".mpc", ".dsf", ".oga", ".mka", ".weba", ".ac3", ".tta"}
 
-ART_MAX_SIZE = 800        # Max pixel dimension for embedded art
-ART_GOOD_SIZE = 500       # Smaller covers are replaced when a better one is found
-ART_JPEG_QUALITY = 92     # JPEG compression quality for embedded art
-ART_JUNK_THRESHOLD = 5000 # Bytes — art smaller than this is likely junk/placeholder
-
 # Format quality ranking — lower = better (used by remove_duplicates)
 FORMAT_RANK = {
     ".flac": 0,
@@ -279,48 +271,6 @@ _DEDUP_MIX = re.compile(
 _DEDUP_FEAT = re.compile(r"\b(feat\.?|ft\.?|featuring)\s+.*$", re.IGNORECASE)
 _DEDUP_SEP = re.compile(r"\s*(?:&|\band\b|\bvs\.?\b|\bx\b|,|\+)\s*", re.IGNORECASE)
 _DEDUP_NORM = re.compile(r"[^\w\s]")
-
-def fetch_art(url: str, max_size: int = ART_MAX_SIZE) -> bytes | None:
-    """Download album art, resize if needed, return as JPEG bytes."""
-    try:
-        resp = requests.get(url, timeout=15, headers={"User-Agent": USER_AGENT})
-        resp.raise_for_status()
-        img = Image.open(BytesIO(resp.content))
-        if img.mode != "RGB":
-            img = img.convert("RGB")
-        if max(img.size) > max_size:
-            img.thumbnail((max_size, max_size), Image.LANCZOS)
-        buf = BytesIO()
-        img.save(buf, format="JPEG", quality=ART_JPEG_QUALITY)
-        return buf.getvalue()
-    except Exception as e:
-        print(f"    Failed to fetch art: {e}")
-        return None
-
-
-def art_size(data: bytes | None) -> int:
-    """The shorter side of a cover in pixels (0 when there is none)."""
-    try:
-        return min(Image.open(BytesIO(data)).size) if data else 0
-    except Exception:  # noqa: BLE001 — not a picture
-        return 0
-
-
-def fetch_best_art(urls) -> tuple[bytes | None, str]:
-    """The first cover of at least ART_GOOD_SIZE, else the largest: (data, url)."""
-    best, best_url, size = None, "", -1
-    for url in dict.fromkeys(u for u in urls if u):
-        data = fetch_art(url)
-        n = art_size(data)
-        if data and n > size:
-            best, best_url, size = data, url, n
-        if n >= ART_GOOD_SIZE:
-            break
-    return best, best_url
-
-
-USER_AGENT = "CrateMate/2.0 (+https://github.com/deejaykyle/crate-master)"
-
 
 # ── SHARED HELPERS ─────────────────────────────────────────────────────────
 
@@ -443,19 +393,6 @@ def parse_library_filename(filepath: str | Path) -> tuple[str, str, str]:
         title = stem
         mix = ""
     return artist, title, mix
-
-
-def search_cover_art(artist: str, title: str) -> tuple[bytes | None, str | None]:
-    """Ask the tag sources at the same time; the first cover found is used.
-
-    Returns (art_bytes, source_name) or (None, None).
-    """
-    found = lookup_tags(artist, title, want=("art_url",))
-    if found and found.get("art_url"):
-        art_data = fetch_art(found["art_url"])
-        if art_data:
-            return art_data, found["from"]["art_url"]
-    return None, None
 
 
 # ── FLAC TO MP3 CONVERSION ──────────────────────────────────────────────────

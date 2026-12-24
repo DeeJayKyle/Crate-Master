@@ -51,7 +51,7 @@ def test_empty_tags_are_filled_and_the_rest_stays(shelf, offline):  # noqa: F811
     assert cm.look_after()["tagged"] == 1
     mf = mediafile.MediaFile(str(f))
     assert (mf.genre, mf.year, mf.artist, mf.title) == ("My Own Genre", 2020, "Ann", "One")
-    assert not any(cm.problems().values())                       # no cover anywhere: not asked for ever
+    assert not any(cm.problems().values())                       # a cover is not looked for
     assert cm._load_history()[-1]["operation"] == cm.CARE
 
     # Undone means not wanted: it isn't done again.

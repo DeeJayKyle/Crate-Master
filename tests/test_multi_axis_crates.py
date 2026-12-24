@@ -168,7 +168,7 @@ def test_smart_crates_are_in_set_order(world):
     (dict(energy=7, bpm=104, vocal=.6, camelot="8B", sound={"percussive": .4, "bright": .7, "sub": .3}, genre="Kenyan Pop"), "Uplifting & Party"),
     (dict(energy=8, bpm=132, vocal=.02, camelot="5A", sound={"percussive": .8, "bright": .3, "sub": .6}, genre="German Techno"), "Dark & Club"),
     (dict(energy=9, bpm=128, vocal=.2, camelot="5A", lift=5), "Peak & Anthem"),
-    (dict(energy=None, hint="Afrosoul / Romantic"), "Chill & Afrosoul"), (dict(energy=None), ""),
+    (dict(energy=None), ""),
 ])
 def test_moods(facts, mood):
     assert cm.classify_mood(**facts) == mood == cm.classify_mood(**facts)

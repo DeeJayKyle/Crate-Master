@@ -175,7 +175,6 @@ TASKS = {
     "tracksense_learn_preset": (lambda o: cm.learn_magic_cue_preset(
         o.get("source") or "", str(o.get("name") or ""), _library(o)), "Learn cue preset"),
     "import": (_task_import, "Import"),
-    "fix_covers": (lambda o: cm.fix_covers(_library(o), bool(o.get("dry_run"))), "Fix covers"),
     "fix_tags": (lambda o: cm.fix_all_tags(_library(o), bool(o.get("dry_run"))), "Fix tags"),
     "look_after": (lambda o: cm.look_after(bool(o.get("dry_run"))), "Fixing problems"),
     "dedup": (lambda o: cm.remove_duplicates(_library(o), bool(o.get("dry_run"))),
@@ -256,7 +255,7 @@ UNCANCELLABLE = {"undo", "empty_trash", "serato_restore", "crate_create", "crate
 
 # Long work that goes on by itself after a crash, a power cut or a closed window.
 RESUMABLE = {"look_after", "autopilot", "watch_import", "retry_failed", "loudness", "dj_exports", "tracksense_apply", "import",
-             "fix_covers", "fix_tags", "dedup", "convert_flac", "ai_genres", "batch_rename", "scan", "clean_source",
+             "fix_tags", "dedup", "convert_flac", "ai_genres", "batch_rename", "scan", "clean_source",
              "crate_repair_missing", "folders_to_crates", "crates_to_folders", "moods", "sound", "link_countries"}
 
 # After these the library says something else, and the crates CrateMate made follow at once.

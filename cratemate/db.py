@@ -10,7 +10,7 @@ from pathlib import Path
 from .core import (
     CONFIG_DIR, C_RED, C_RESET, C_YELLOW, TRASH_DIRNAME, _clean_path_input,
     _end_progress, _is_junk_file, _is_within, _library_filename, _path_key, _report, _safe_rename,
-    _start_progress, fetch_art, get_library_dir, load_config, parse_library_filename, save_config,
+    _start_progress, get_library_dir, load_config, parse_library_filename, save_config,
 )
 from .media import MUSIC_EXTENSIONS, VIDEO_EXTENSIONS, open_media
 from .undo import _save_undo, tag_snapshot
@@ -18,7 +18,7 @@ from .undo import _save_undo, tag_snapshot
 
 _catalog_cache: dict[str, list] = {}
 
-# Results are also kept on disk between runs, so "Fix tags" / "Fix covers" /
+# Results are also kept on disk between runs, so "Fix tags" and
 # re-imports don't repeat lookups for tracks seen before.
 CATALOG_CACHE_TTL = 60 * 86400          # matches: 60 days
 CATALOG_CACHE_EMPTY_TTL = 7 * 86400     # "no match": retry after a week
@@ -26,11 +26,11 @@ CATALOG_CACHE_MAX = 5000                # entries kept (newest win)
 TRACKSENSE_CACHE_PREFIX = "tracksense:"
 TRACKSENSE_CACHE_MAX = 200000            # song analyses: two entries per track
 # Analyses, sound fingerprints, and what is known about artists and moods.
-_KEPT_LONG = (TRACKSENSE_CACHE_PREFIX, "sound:", "origin:", "mood:", "care:", "genre-of:", "cue-style:", "cues-by-us:")
-_CATALOG_KEEP_FIELDS = ("trackName", "artistName", "albumArtist", "collectionName", "albumId",
+_KEPT_LONG = (TRACKSENSE_CACHE_PREFIX, "sound:", "origin:", "care:", "genre-of:", "cue-style:", "cues-by-us:")
+_CATALOG_KEEP_FIELDS = ("trackName", "artistName", "collectionName", "albumId",
                         "artistId", "untrusted", "videoId", "official", "peerIds",
-                        "albumType", "primaryGenreName", "country", "mood", "channel", "videoTitle", "releaseDate",
-                        "artworkUrl", "tags", "released", "published", "length", "peerAlbums")
+                        "albumType", "primaryGenreName", "country", "channel", "videoTitle", "releaseDate",
+                        "tags", "released", "published", "length", "peerAlbums")
 
 
 class CatalogStore:
@@ -52,7 +52,7 @@ class CatalogStore:
             self.folder.mkdir(parents=True, exist_ok=True)
             con = sqlite3.connect(str(self.path), timeout=30, check_same_thread=False,
                                   isolation_level=None)
-            con.executescript("""
+            _patiently(lambda: con.executescript("""
                 PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA mmap_size=268435456;
                 CREATE TABLE IF NOT EXISTS cache(
                     key TEXT PRIMARY KEY, t INTEGER, data TEXT) WITHOUT ROWID;
@@ -61,7 +61,7 @@ class CatalogStore:
                 CREATE TABLE IF NOT EXISTS doubts(
                     path TEXT, field TEXT, now TEXT, options TEXT, why TEXT, done INTEGER, t INTEGER,
                     PRIMARY KEY(path, field));
-            """)
+            """))
             self._con = con
             self._import_json()
         return self._con
@@ -209,33 +209,75 @@ CREATE TABLE IF NOT EXISTS user(path TEXT PRIMARY KEY, rating INT DEFAULT 0,
 """
 
 
-def _db():
-    import contextlib
+_db_ready: dict[str, int] = {}  # library.db files prepared in this run, by path: their file number
+_db_lock = threading.Lock()
+
+
+def _patiently(work, seconds: float = 30.0):
+    """Do something to a database again while another opening of it is in the way:
+    SQLite doesn't wait by itself when a file is switched to WAL."""
     import sqlite3
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(LIBRARY_DB), timeout=30)
-    con.row_factory = sqlite3.Row
+    until = time.monotonic() + seconds
+    while True:
+        try:
+            return work()
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e) and "busy" not in str(e) or time.monotonic() > until:
+                raise
+            time.sleep(0.05)
+
+
+def _prepare_db(con) -> None:
+    """Make library.db, or bring one from an older version up to date."""
     con.execute("PRAGMA journal_mode=WAL")
-    con.execute("PRAGMA synchronous=NORMAL")
     con.executescript(_DB_SCHEMA)
-    have = {r[1] for r in con.execute("PRAGMA table_info(tracks)")}
-    if "shape" not in have:  # a list from before 3.3
-        with con:
+    if {"country", "shape"} <= {r[1] for r in con.execute("PRAGMA table_info(tracks)")}:
+        return
+    with con:
+        con.execute("BEGIN IMMEDIATE")  # another copy of the app may be doing the same
+        have = {r[1] for r in con.execute("PRAGMA table_info(tracks)")}
+        if "shape" not in have:  # a list from before 3.3
             for col, kind in (("shape", "TEXT"), ("outro", "INT"), ("drop_sec", "REAL")):
-                con.execute(f"ALTER TABLE tracks ADD COLUMN {col} {kind}")
+                if col not in have:
+                    con.execute(f"ALTER TABLE tracks ADD COLUMN {col} {kind}")
             for (p,) in con.execute("SELECT path FROM tracks").fetchall():  # what is known already
                 ts = analysis_of((catalog().get(f"{TRACKSENSE_CACHE_PREFIX}file:{p}") or {}).get("key"))
                 got = _structure_fields(ts)[0] if ts else {}
                 if got:
                     con.execute("UPDATE tracks SET shape=?, outro=?, drop_sec=? WHERE path=?",
                                 (got["shape"], got["outro"], got["drop_sec"], p))
-    if "country" not in have:  # a list from before version 3
-        with con:
+        if "country" not in have:  # a list from before version 3
             for col in ("country", "decade", "heard_mood"):
                 if col not in have:
                     con.execute(f"ALTER TABLE tracks ADD COLUMN {col} TEXT")
             for (old,) in con.execute("SELECT DISTINCT mood FROM user WHERE mood<>''").fetchall():
                 con.execute("UPDATE user SET mood=? WHERE mood=?", (mood_named(old) or old, old))
+
+
+def _db():
+    import contextlib
+    import sqlite3
+    path = str(LIBRARY_DB)
+
+    def number():
+        try:
+            return os.stat(path).st_ino
+        except OSError:
+            return None
+    with _db_lock:
+        new = number() is None or _db_ready.get(path) != number()
+        if new:
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(path, timeout=30)
+        con.row_factory = sqlite3.Row
+        try:
+            if new:
+                _patiently(lambda: _prepare_db(con))
+                _db_ready[path] = number()
+            con.execute("PRAGMA synchronous=NORMAL")
+        except BaseException:
+            con.close()
+            raise
 
     @contextlib.contextmanager
     def use():
@@ -375,7 +417,7 @@ def _live_fields(path: Path, row, serato: dict | None) -> dict:
     if ts and not out["camelot"]:
         out["camelot"] = ts.get("camelot") or ""
     out["heard_mood"] = track_mood(ts, out.get("energy"), out.get("bpm", row["bpm"]), out["camelot"],
-                                   out.get("vocal"), genre, mood_hint(artist, row["title"] or ""))
+                                   out.get("vocal"), genre)
     return out
 
 
@@ -558,13 +600,12 @@ def _library_follow(actions: list[dict], undo: bool) -> None:
 ISSUES = {
     "missing": ("Files that are gone", "Listed before, but no longer in the folder.", "missing=1"),
     "unreadable": ("Files that can't be read", "Repaired by itself where possible. Those that stay here are too damaged: get them again.", "error<>''"),
-    "no_artist": ("No artist", "Looked up by itself when nothing else runs.", "coalesce(artist,'')=''"),
+    "no_artist": ("No artist", "The file name doesn't say it either. Right-click a song to edit its tags.", "coalesce(artist,'')=''"),
     "no_genre": ("No genre", "Looked up by itself when nothing else runs.",
                  "coalesce(genre,'') IN ('','Unsorted')"),
     "no_country": ("No country", "The genre doesn't say where the artist is from. Fix all now looks it up.",
                    "coalesce(country,'')='' AND coalesce(genre,'') NOT IN ('','Unsorted')"),
     "no_year": ("No year", "Looked up by itself when nothing else runs.", "year IS NULL"),
-    "no_art": ("No cover art", "Looked up by itself when nothing else runs.", "has_art=0"),
     "low_bitrate": ("Low quality", "Lossy files under 256 kbps.",
                     "bitrate>0 AND bitrate<250000 AND kind='audio' AND "
                     "lower(substr(name,-4)) IN ('.mp3','.m4a','.ogg','opus')"),
@@ -671,7 +712,7 @@ def library_health(library_dir: str | Path | None = None) -> dict:
         if n:
             broken.append({"name": c["name"], "file": c["file"], "missing": n})
     good = sum(i["count"] for i in issues if i["id"] in (
-        "missing", "unreadable", "no_artist", "no_genre", "no_year", "no_art", "low_bitrate"))
+        "missing", "unreadable", "no_artist", "no_genre", "no_year", "low_bitrate"))
     score = max(0, round(100 * (1 - good / (total * 4)))) if total else 0
     return {"total": total, "score": min(100, score), "issues": issues, "crates": broken,
             "folders": [{"path": str(f), "online": f.is_dir()} for f in music_folders()]}
@@ -717,8 +758,7 @@ _EDIT_FIELDS = {"artist": "artist", "title": "title", "album": "album", "genre":
 def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = False,
               operation: str = "Edit tags", learn: bool = False) -> int:
     """Write chosen tag values: {path: {field: value}}. With ``rename`` the
-    file name follows artist and title (its mix is kept). An "art" value is
-    the address of a cover. ``learn``: the user chose these values, so no source changes them
+    file name follows artist and title (its mix is kept). ``learn``: the user chose these values, so no source changes them
     again, and a corrected genre is used for the artist's other songs."""
     from .evidence import same_artist_doubts, teach_genre, user_set
     undo: list[dict] = []
@@ -730,7 +770,7 @@ def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = Fa
             path = Path(p)
             progress.update(i - 1, f"Writing {path.name[:40]}")
             try:
-                bad = set(values) - set(_EDIT_FIELDS) - {"art"}
+                bad = set(values) - set(_EDIT_FIELDS)
                 if bad:
                     raise ValueError(f"can't edit {', '.join(sorted(bad))}")
                 if path.suffix.lower() not in MUSIC_EXTENSIONS:
@@ -739,8 +779,6 @@ def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = Fa
                 artist, base, mix = parse_library_filename(path)
                 new = {}
                 for f, v in values.items():
-                    if f == "art":
-                        continue
                     v = str(v if v is not None else "").strip()
                     if f in ("year", "bpm"):
                         try:
@@ -751,14 +789,13 @@ def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = Fa
                         v = f"{v} ({mix})"
                     new[_EDIT_FIELDS[f]] = v if v != "" else None
                 new = {f: v for f, v in new.items() if (getattr(mf, f, None) or None) != v}
-                art = fetch_art(values["art"]) if values.get("art") and not dry_run else None
                 name = ""
                 if rename and ({"artist", "title"} & set(values)):
                     a = str(values.get("artist") or artist)
                     t = str(values.get("title") or base)
                     if a:
                         name = _library_filename(a, t, mix, path.suffix, path.parent)
-                if not new and not art and (not name or name == path.name):
+                if not new and (not name or name == path.name):
                     if learn and not dry_run:
                         user_set(p, mf, values)
                     continue
@@ -769,12 +806,10 @@ def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = Fa
                 if dry_run:
                     continue
                 old_genre = mf.genre or ""
-                if new or art:
-                    snap = tag_snapshot(mf, fields=tuple(new), with_art=bool(art))
+                if new:
+                    snap = tag_snapshot(mf, fields=tuple(new))
                     for f, v in new.items():
                         setattr(mf, f, v)
-                    if art:
-                        mf.art = art
                     mf.save()
                     undo.append({"type": "tags", "path": p, **snap})
                 if learn:
@@ -807,9 +842,9 @@ def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = Fa
 def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
-    global artist_country, mood_hint, mood_named, split_country_genre, track_mood, track_shape
+    global artist_country, mood_named, split_country_genre, track_mood, track_shape
     from .genres import artist_country, split_country_genre
-    from .moods import mood_hint, mood_named
+    from .moods import mood_named
     from .tracksense import track_mood, track_shape
     global SERATO_CUE_EXTENSIONS, _RawTags, _change_links, _crate_paths, _drive_root, \
         _field_text, analysis_of, build_sections, find_serato_dirs, list_serato_crates, parse_serato_markers2, \

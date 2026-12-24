@@ -8,11 +8,11 @@ import time
 from pathlib import Path
 
 from .core import (
-    ART_GOOD_SIZE, ART_JUNK_THRESHOLD, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, FORMAT_RANK,
+    C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, FORMAT_RANK,
     GEMINI_API_KEY, TRASH_DIRNAME, UNSORTED_GENRE, _DEDUP_FEAT, _DEDUP_MIX, _DEDUP_NORM,
     _DEDUP_SEP, _SUBPROCESS_FLAGS, _confirm, _end_progress, _is_within, _library_filename, _report,
-    _safe_rename, _same_name, _start_progress, art_size, check_ffmpeg, fetch_best_art, ffmpeg_install_hint,
-    find_audio_files, parse_library_filename, search_cover_art,
+    _safe_rename, _same_name, _start_progress, check_ffmpeg, ffmpeg_install_hint,
+    find_audio_files, parse_library_filename,
 )
 from .media import MUSIC_EXTENSIONS, VIDEO_EXTENSIONS, open_media
 from .names import parse_filename, smart_title
@@ -24,7 +24,7 @@ from .loudness import (
     OTHER_SOUND, quality_rank, quality_text, sound_groups, sound_similarity,
 )
 from .taggers import (
-    CATALOG_CANONICAL_CONF, LookupAhead, gemini_fix_names, report_source_stats,
+    LookupAhead, gemini_fix_names, report_source_stats,
     reset_source_stats, stop_google_prefetch,
 )
 
@@ -38,8 +38,6 @@ class ImportStats:
     skipped_existing: int = 0
     skipped_parse_fail: int = 0
     skipped_other: int = 0
-    cover_youtube: int = 0
-    cover_none: int = 0
     genres: dict = dataclasses.field(default_factory=dict)
     errors: int = 0
     total_bytes_copied: int = 0
@@ -64,8 +62,6 @@ def print_import_summary(stats: ImportStats) -> None:
         print(f"  Errors:             {stats.errors}")
 
     print()
-    print(f"  Cover art:  found {stats.cover_youtube}  |  None {stats.cover_none}")
-
     if stats.genres:
         top = sorted(stats.genres.items(), key=lambda x: -x[1])[:5]
         genre_str = ", ".join(f"{g} ({c})" for g, c in top)
@@ -88,7 +84,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
                   gemini_names: dict | None = None, source_folder: Path | None = None,
                   stats: ImportStats | None = None,
                   convert_flac: bool = False, ahead: LookupAhead | None = None) -> Path | None:
-    """Process a single music file: parse, tag, fetch art, copy.
+    """Process a single music file: parse, tag, copy.
 
     Returns the path of the new library file, or None if nothing was copied."""
     filepath = Path(filepath)
@@ -144,11 +140,8 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
         return None
 
     # ── 2. Tags: every source asked at once; two must agree ────────────────
-    # Genre, year, artist and title come from the sources (plus cover art).
-    art_data = None
+    # Genre and year come from the sources, and nothing else.
     genre = UNSORTED_GENRE
-    album_name = ""
-    album_artist = ""
     year = None
 
     def _log_source(name, found):
@@ -167,33 +160,12 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
     if match:
         got = match["from"]
         print(f"    Tagged by {got['names']}")
-        if match.get("art_url"):
-            covers = [(match["art_url"], got["art_url"]), *match.get("covers", ())]
-            art_data, url = fetch_best_art(u for u, _ in covers)
-            if art_data:
-                sources["art_url"] = got["art_url"] = dict(reversed(covers))[url]
-                print(f"    Cover art: {got['art_url']}")
-                if stats:
-                    stats.cover_youtube += 1
         year = match.get("year") or None
         if year:
             print(f"    Year:    {year}  {C_DIM}({got['year']}){C_RESET}")
         if match.get("genre"):
             genre = match["genre"]
             print(f"    Genre:   {genre}  {C_DIM}({got['genre']}){C_RESET}")
-        # Artist and title: only confident corrections (casing, punctuation,
-        # full collaboration credits); the mix from the filename is kept.
-        if match.get("artist"):
-            artist = match["artist"]
-            print(f"    Artist → {artist}  {C_DIM}({got['artist']}){C_RESET}")
-        if match.get("title"):
-            title = match["title"]
-            print(f"    Title → {title}  {C_DIM}({got['title']}){C_RESET}")
-
-    if not art_data:
-        print("    Cover art: none found")
-        if stats:
-            stats.cover_none += 1
 
     # ── 5. Build destination path ────────────────────────────────────────────
     if source_folder:
@@ -222,7 +194,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
             stats.genres[genre] = stats.genres.get(genre, 0) + 1
         _report("import_file", file=filepath.name, status="preview",
                 artist=artist, title=title, mix=mix, genre=genre,
-                art=bool(art_data), dest=str(final_path), sources=sources, year=year or "")
+                dest=str(final_path), sources=sources, year=year or "")
         return None
 
     # ── 6. Copy file (never touch original) ─────────────────────────────────
@@ -254,27 +226,18 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
             print(f"  {C_RED}failed — keeping FLAC{C_RESET}")
 
     # ── 7. Write all tags to the copy ───────────────────────────────────────
-    # Artist and title: from the filename, or a source's confident correction;
-    # the mix always comes from the filename.
+    # Artist, title and mix come from the file name.
     try:
         mf = open_media(dest_path)
         if artist:
             mf.artist = artist
         mf.title = title + (f" ({mix})" if mix else "")
         mf.genre = genre
-        if album_name:
-            mf.album = album_name
-        if album_artist:
-            mf.albumartist = album_artist
         if year:
             try:
                 mf.year = int(year)
             except (ValueError, TypeError):
                 pass
-        if art_data:
-            mf.art = art_data  # replaces promo/junk art
-        elif mf.art and len(mf.art) < ART_JUNK_THRESHOLD:
-            mf.art = None      # strip tiny placeholder art, keep real artwork
         mf.save()
     except Exception as e:
         print(f"    Warning: couldn't write tags: {e}")
@@ -283,7 +246,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
     note_doubts(dest_path, match)
     _report("import_file", file=filepath.name, status="imported",
             artist=artist, title=title, mix=mix, genre=genre,
-            art=bool(art_data), dest=str(dest_path), sources=sources, year=year or "")
+            dest=str(dest_path), sources=sources, year=year or "")
     return dest_path
 
 
@@ -366,83 +329,10 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
     _report("import_summary", total=stats.total_files, imported=stats.imported,
             existing=stats.skipped_existing, unparsed=stats.skipped_parse_fail,
             errors=stats.errors, bytes=stats.total_bytes_copied,
-            genres=dict(stats.genres), dry_run=dry_run,
-            covers={"youtube": stats.cover_youtube, "none": stats.cover_none})
+            genres=dict(stats.genres), dry_run=dry_run)
     if undo_actions:
         print(f"  {C_DIM}Undo with 'u' in the menu or --undo (removes the imported copies){C_RESET}")
     print(f"Library: {library_dir}")
-
-
-def fix_covers(library_dir: str | Path, dry_run: bool = False) -> None:
-    """Re-scan library files that have no album cover and try to fetch one."""
-    reset_source_stats()
-    library_dir = Path(library_dir)
-    files = _music_files(library_dir)
-
-    if not files:
-        print(f"No music files found in {library_dir}")
-        return
-
-    # Find files missing art
-    missing = []
-    for f in files:
-        try:
-            mf = open_media(f)
-            if not mf.art:
-                missing.append(f)
-        except Exception as e:
-            print(f"    Warning: couldn't read {f.name}: {e}")
-            missing.append(f)
-
-    print(f"Found {len(missing)} file(s) missing cover art (out of {len(files)} total)")
-    if not missing:
-        print("All files have covers!")
-        return
-    if dry_run:
-        print("DRY RUN — no files will be modified\n")
-
-    undo_actions: list[dict] = UndoLog("Fix covers")
-    progress = _start_progress(len(missing), "Fetching covers")
-    try:
-        for i, filepath in enumerate(missing, 1):
-            progress.set_message(f"Fetching cover for {filepath.name[:40]}")
-            artist, title, _mix = parse_library_filename(filepath)
-
-            print(f"\n  {filepath.name}")
-
-            art_data, source = search_cover_art(artist, title)
-            if not art_data:
-                print(f"    Still no cover found")
-                _report("cover", file=filepath.name, source=None, status="not_found")
-                progress.update(i)
-                continue
-            print(f"    Cover art: {source}")
-
-            if dry_run:
-                print(f"    (dry run — not writing)")
-                _report("cover", file=filepath.name, source=source, status="preview")
-                progress.update(i)
-                continue
-
-            # Write art directly to the library file
-            try:
-                mf = open_media(filepath)
-                was = tag_snapshot(mf, fields=(), with_art=True)
-                mf.art = art_data
-                mf.save()
-                undo_actions.append({"type": "tags", "path": str(filepath), **was})
-                print(f"    Cover embedded!")
-                _report("cover", file=filepath.name, source=source, status="embedded")
-            except Exception as e:
-                print(f"    Warning: couldn't write art: {e}")
-                _report("cover", file=filepath.name, source=source, status="error",
-                        error=str(e))
-            progress.update(i)
-    finally:
-        _end_progress(progress)
-        _save_undo("Fix covers", undo_actions)
-    report_source_stats()
-    print(f"\nDone! Library: {library_dir}")
 
 
 def library_names(filepath: str | Path) -> tuple[str, str, str]:
@@ -453,10 +343,10 @@ def library_names(filepath: str | Path) -> tuple[str, str, str]:
 
 def _write_match(filepath: Path, names: tuple[str, str, str], match: dict, dry_run: bool,
                  undo_actions: list[dict], sync: bool = False, fill: bool = False) -> str:
-    """Write what the sources found into one file and rename it to match.
-    ``sync``: the artist and title tags must follow ``names`` even when no
-    source corrects them; ``fill``: what the file says already stays. Returns "updated", "good", "none" or "failed"."""
-    artist, title_clean, mix = names
+    """Write genre and year as found into one file; empty artist and title tags are filled in
+    from its name. ``sync``: they must follow ``names`` in any case; ``fill``: what the
+    file says already stays. Returns "updated", "good", "none" or "failed"."""
+    artist, title, mix = names
     try:
         mf = open_media(filepath)
     except Exception as e:
@@ -467,39 +357,23 @@ def _write_match(filepath: Path, names: tuple[str, str, str], match: dict, dry_r
             match["genre"] = ""
         if mf.year:
             match["year"] = ""
-        if artist:  # the names stay, and so does the file name
-            match["artist"] = match["title"] = ""
     keep_what_fits(filepath, mf, match)
-    # Artist/title: only a source's confident correction (see lookup_tags).
-    new_artist = match.get("artist") or artist
-    new_base_title = match.get("title") or title_clean
-    artist_changed = new_artist != artist
-    title_changed = new_base_title != title_clean
-    full_title = new_base_title + (f" ({mix})" if mix else "")
+    full_title = title + (f" ({mix})" if mix else "")
     if match:
         print(f"    Tagged by {match['from']['names']}  "
               f"{C_DIM}(conf {match['confidence']:.0%}){C_RESET}")
-    # Empty artist and title tags are always filled in from the name.
-    set_artist = new_artist and (sync or not (mf.artist or "").strip())
-    set_title = new_base_title and new_artist and (sync or not (mf.title or "").strip())
-    # An album is only filled in: which release a DJ files a song under is their call.
-    new_album = (match.get("album_name") if not (mf.album or "").strip()
-                 and match.get("confidence", 0) >= CATALOG_CANONICAL_CONF else None)
-
-    if not any([match.get("genre"), match.get("art_url"), match.get("year"), new_album,
-                title_changed, artist_changed, set_artist, set_title]):
+    set_artist = artist and (sync or not (mf.artist or "").strip())
+    set_title = title and artist and (sync or not (mf.title or "").strip())
+    if not any([match.get("genre"), match.get("year"), set_artist, set_title]):
         print("    No match found — skipping")
         return "none"
 
     # Determine what actually needs changing
     changes = []
-    if artist_changed or (set_artist and (mf.artist or "") != new_artist):
-        changes.append(("artist", artist if artist_changed else mf.artist, new_artist))
-    if title_changed or (set_title and (mf.title or "") != full_title):
-        changes.append(("title", title_clean if title_changed else mf.title,
-                        new_base_title if title_changed else full_title))
-    if new_album:
-        changes.append(("album", mf.album, new_album))
+    if set_artist and (mf.artist or "") != artist:
+        changes.append(("artist", mf.artist, artist))
+    if set_title and (mf.title or "") != full_title:
+        changes.append(("title", mf.title, full_title))
     if match.get("year"):
         try:
             if mf.year != int(match["year"]):
@@ -509,95 +383,51 @@ def _write_match(filepath: Path, names: tuple[str, str, str], match: dict, dry_r
     if match.get("genre") and mf.genre != match["genre"]:
         changes.append(("genre", mf.genre, match["genre"]))
 
-    got = dict(match.get("from") or {})
-    art_data = None
-    if match.get("art_url"):
-        have = art_size(mf.art)
-        junk = not mf.art or len(mf.art) < ART_JUNK_THRESHOLD
-        if junk or 0 < have < ART_GOOD_SIZE:
-            covers = [(match["art_url"], got.get("art_url", "")), *match.get("covers", ())]
-            art_data, url = fetch_best_art(u for u, _ in covers)
-            if art_data and not junk and art_size(art_data) < ART_GOOD_SIZE:
-                art_data = None  # no better than what's there
-            if art_data:
-                got["art_url"] = dict(reversed(covers)).get(url, got.get("art_url", ""))
-                label = ("missing" if not mf.art else f"replacing junk ({len(mf.art)} bytes)"
-                         if junk else f"replacing a small one ({have} px)")
-                changes.append(("art", label, "found"))
-
+    got = match.get("from") or {}
     if not changes:
         print("    Tags already good")
         return "good"
     for field, old, new in changes:
         print(f"    {field}: {old or '(empty)'} → {new}")
-    field_key = {"art": "art_url", "album": "names"}
     _report("tag_change", file=filepath.name, path=str(filepath), dry_run=dry_run,
-            art=match.get("art_url", "") if art_data else "",
             changes=[{"field": f_, "old": "" if o is None else str(o),
-                      "new": str(n), "source": got.get(field_key.get(f_, f_), "")}
+                      "new": str(n), "source": got.get(f_, "")}
                      for f_, o, n in changes])
     if dry_run:
         print("    (dry run — not writing)")
         return "updated"
 
-    snapshot = tag_snapshot(mf, with_art=bool(art_data))
-    fields = {f_: n for f_, _, n in changes}
+    snapshot = tag_snapshot(mf)
     try:
-        if "artist" in fields:
-            mf.artist = new_artist
-        if "title" in fields:
-            mf.title = full_title
-        for f_ in ("album", "year", "genre"):
-            if f_ in fields:
-                setattr(mf, f_, fields[f_])
-        if art_data:
-            mf.art = art_data
+        for field, _, new in changes:
+            setattr(mf, field, new)
         mf.save()
     except Exception as e:
         print(f"    Warning: couldn't write tags: {e}")
         return "failed"
     print("    Tags updated!")
     undo_actions.append({"type": "tags", "path": str(filepath), **snapshot})
-    # Rename the file to match the corrected artist/title (mix preserved).
-    if (artist_changed or title_changed) and new_artist:
-        new_name = _library_filename(new_artist, new_base_title, mix, filepath.suffix,
-                                     filepath.parent)
-        try:
-            renamed_to = _safe_rename(filepath, new_name)
-            if renamed_to is None:
-                print(f"    {C_YELLOW}tags fixed; rename skipped "
-                      f"(a different file named {new_name} exists){C_RESET}")
-            elif not _same_name(renamed_to, filepath):
-                undo_actions.append({"type": "rename", "src": str(filepath),
-                                     "dest": str(renamed_to)})
-        except OSError as e:
-            # e.g. the file is open in Rekordbox/Serato on Windows
-            print(f"    {C_YELLOW}tags fixed; rename failed: {e}{C_RESET}")
     return "updated"
 
 
 def _apply_tags(filepath: Path, names: tuple[str, str, str], match: dict | None, dry_run: bool,
                 undo_actions: list[dict], sync: bool = False, fill: bool = False) -> str:
     """_write_match(), and what is doubtful in it goes on the list to check."""
-    match, at = dict(match or {}), len(undo_actions)
+    match = dict(match or {})
     if match.get("doubts"):
         match["doubts"] = dict(match["doubts"])
     status = _write_match(filepath, names, match, dry_run, undo_actions, sync, fill)
     if not dry_run and status != "failed":
-        note_doubts(next((Path(a["dest"]) for a in undo_actions[at:] if a["type"] == "rename"), filepath), match)
+        note_doubts(filepath, match)
     return status
 
 
 def fix_tags(library_dir: str | Path, dry_run: bool = False, files: list[Path] | None = None,
              names: dict | None = None, sync=(), fill: bool = False, ready=None) -> dict:
-    """Update genre, year, artist and title (and missing cover art) from the
-    tag sources.
+    """Update genre and year from the tag sources, and nothing else.
 
-    Every switched-on source is asked at once; what two of them agree on tags
-    the file (see lookup_tags). Artist and title change only on a confident match (casing,
-    punctuation, full credits), and the file is renamed to match, keeping its
-    mix. An empty album is filled in. Never touches: duration, BPM, key, track
-    number — DJ software analyses those.
+    Every source is asked at once; what two of them agree on tags the file (see
+    lookup_tags). Empty artist and title tags are filled in from the file name.
 
     ``files``: only these; ``names`` ({path: (artist, title, mix)}) when they
     are known better than by file name; ``sync``: paths whose artist and title
@@ -637,11 +467,10 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False, files: list[Path] |
             print(f"\n  {filepath.name}")
             match = ahead.get(filepath, *who(filepath))
             found[str(filepath)] = match
-            at = len(undo_actions)
             counts[_apply_tags(filepath, who(filepath), match, dry_run, undo_actions,
                                str(filepath) in sync, fill)] += 1
             if ready:
-                ready(next((Path(a["dest"]) for a in undo_actions[at:] if a["type"] == "rename"), filepath))
+                ready(filepath)
             progress.update(i)
     finally:
         ahead.close()

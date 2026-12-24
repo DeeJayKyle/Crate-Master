@@ -14,7 +14,7 @@ NAMES = {"google_search": "Google Search", "youtube_search": "YouTube", "ytmusic
 
 
 def said(source, **k):
-    return {"source": source, "confidence": 1.0, "canonical_artist": "", "canonical_title": "", "art_url": None,
+    return {"source": source, "confidence": 1.0, "canonical_artist": "", "canonical_title": "",
             "genre": "", "year": "", "album_name": "", **k}
 
 

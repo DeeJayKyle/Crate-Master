@@ -64,7 +64,7 @@ export const tabsOf = (page: string) => {
 };
 /** Pages that are part of another one now. */
 const MOVED: Record<string, string> = {
-  import: "autopilot", "fix-tags": "health", "fix-covers": "health", genres: "health", rename: "health", duplicates: "health", fakes: "health", mood: "auto-cue",
+  import: "autopilot", "fix-tags": "health", genres: "health", rename: "health", duplicates: "health", fakes: "health", mood: "auto-cue",
   smart: "crates", settings: "settings/general", "settings/library": "settings/general", "settings/tags": "settings/general", "settings/look": "settings/general",
 };
 export const pageAt = (id: string) => MOVED[id] ?? (pageById(id) ? id : "dashboard");

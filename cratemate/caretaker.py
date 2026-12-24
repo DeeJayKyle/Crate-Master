@@ -96,7 +96,7 @@ def problems(crates: bool = True) -> dict:
         "damaged": _files("error<>''", "damaged"),
         "tags": [] if rest else _files(
             "error='' AND (coalesce(artist,'')='' OR coalesce(genre,'') IN ('','Unsorted') "
-            "OR year IS NULL OR has_art=0)", "tags", waiting),
+            "OR year IS NULL)", "tags", waiting),
         "again": [] if rest else [Path(t["path"]) for t in retry_due()],
         "crates": lost}
 

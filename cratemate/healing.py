@@ -9,8 +9,8 @@ from pathlib import Path
 
 from .core import (
     _hold,
-    ART_GOOD_SIZE, C_DIM, C_GREEN, C_RESET, C_YELLOW, GEMINI_API_KEY, UNSORTED_GENRE,
-    _end_progress, _path_key, _report, _start_progress, art_size,
+    C_DIM, C_GREEN, C_RESET, C_YELLOW, GEMINI_API_KEY, UNSORTED_GENRE,
+    _end_progress, _path_key, _report, _start_progress,
 )
 from .media import open_media
 from .undo import UndoLog, _save_undo
@@ -21,31 +21,21 @@ from .genres import (
 )
 from .evidence import remixer_of
 from .importer import _apply_tags, fix_tags, library_names
-from .moods import MOODS
 from .taggers import (
     CATALOG_CANONICAL_CONF, GOOGLE_SEARCH_PROMPT, _active_tag_sources, _artist_tokens,
     _catalog_lookup, _catalog_state, _google_fetch_inner, _title_similarity,
     gemini_classify_genres, get_genre_list, google_styles, lookup_tags, source_stats, strip_version_info,
 )
 
-NEEDED = ("artist", "title", "genre", "year")
 MAX_SPELLINGS = 5
 QUOTA_WAITS = (20, 60)         # seconds, when Google says "too many requests"
 
 
 def missing_tags(filepath: str | Path) -> list[str]:
-    """Which of artist, title, genre, year (and a good cover) a file lacks."""
+    """Which of genre and year a file lacks."""
     mf = open_media(filepath)
-    out = [f for f in ("artist", "title") if not (getattr(mf, f) or "").strip()]
-    if (mf.artist or "").strip().lower() == "unknown artist":
-        out.append("artist")
-    if (mf.genre or "").strip() in ("", UNSORTED_GENRE):
-        out.append("genre")
-    if not mf.year:
-        out.append("year")
-    if art_size(mf.art) < ART_GOOD_SIZE:
-        out.append("cover")
-    return out
+    return [f for f, there in (("genre", (mf.genre or "").strip() not in ("", UNSORTED_GENRE)), ("year", mf.year))
+            if not there]
 
 
 def spellings(artist: str, title: str, mix: str = "", filepath: Path | None = None
@@ -102,8 +92,7 @@ def _ask_google(artist: str, title: str, mix: str, filepath: Path) -> dict | Non
     ways = "\n".join(f"- {a or '(unknown artist)'} - {t}"
                      for a, t in [(artist, title), *spellings(artist, title, mix, filepath)])
     prompt = (GOOGLE_SEARCH_PROMPT.format(artist=artist or "(unknown)", title=title,
-                                          genres=", ".join(get_genre_list()), styles=google_styles(),
-                                          moods=", ".join(MOODS))
+                                          genres=", ".join(get_genre_list()), styles=google_styles())
               + _RECOVERY.format(file=filepath.stem.replace('"', "'"), spellings=ways))
     key = f"google-recover:{artist} {title} {mix}".lower()
 
@@ -132,17 +121,15 @@ def recover(filepath: Path, names: tuple[str, str, str], need: list[str], count=
     """Search again for what one file lacks, with other spellings. Returns a match
     like lookup_tags(), holding only what was found."""
     artist, title, mix = names
-    out: dict = {"from": {"names": ""}, "confidence": 0.0, "covers": []}
+    out: dict = {"from": {"names": ""}, "confidence": 0.0}
     left = set(need)
     ways = spellings(artist, title, mix, filepath)
-    if left == {"cover"}:  # worth a try, not a hunt
-        ways = ways[:2]
 
     def take(found: dict | None, a: str, t: str) -> None:
         if not found:
             return
         sure = found.get("confidence", 0)
-        real_a, real_t = found.get("canonical_artist") or "", found.get("canonical_title") or ""
+        real_t = found.get("canonical_title") or ""
         if (a, t) != (artist, title):
             # A loose spelling proves nothing by itself: the source must name this song.
             if sure < CATALOG_CANONICAL_CONF or _title_similarity(strip_version_info(real_t) or t,
@@ -150,21 +137,12 @@ def recover(filepath: Path, names: tuple[str, str, str], need: list[str], count=
                 return
         src = found.get("from") or {}
         who = found.get("source") or src.get("names", "")
-        if "artist" in left and real_a and sure >= CATALOG_CANONICAL_CONF:
-            out["artist"], out["from"]["artist"] = real_a, who
-            left.discard("artist")
-            if a == title or (not artist and real_t):
-                out["title"], out["from"]["title"] = strip_version_info(real_t) or title, who
         for f in ("genre", "year"):
             if f in left and found.get(f):
                 out[f], out["from"][f] = found[f], src.get(f, who)
                 if f in (found.get("doubts") or {}):
                     out.setdefault("doubts", {})[f] = found["doubts"][f]
                 left.discard(f)
-        if "cover" in left and found.get("art_url"):
-            out["covers"] += found.get("covers") or [(found["art_url"], src.get("art_url", who))]
-            out["art_url"], out["from"]["art_url"] = out["covers"][0]
-            left.discard("cover")
         out["confidence"] = max(out["confidence"], sure)
         out["from"]["names"] = out["from"]["names"] or who
 
@@ -173,8 +151,8 @@ def recover(filepath: Path, names: tuple[str, str, str], need: list[str], count=
             break
         if count:
             count()
-        take(lookup_tags(a, t, want=("art_url",)) if left == {"cover"} else lookup_tags(a, t), a, t)
-    if left - {"cover"}:
+        take(lookup_tags(a, t), a, t)
+    if left:
         if count:
             count()
         take(_ask_google(artist, title, mix, filepath), artist, title)
@@ -184,7 +162,7 @@ def recover(filepath: Path, names: tuple[str, str, str], need: list[str], count=
         if genre:
             out["genre"], out["from"]["genre"] = genre, f"other songs by {remixer or artist}"
             left.discard("genre")
-    if not any(out.get(f) for f in ("artist", "title", "genre", "year", "art_url")):
+    if not any(out.get(f) for f in ("genre", "year")):
         return None
     out["confidence"] = out["confidence"] or 0.6
     out["from"]["names"] = out["from"]["names"] or out["from"].get("genre", "")
@@ -219,17 +197,14 @@ def heal_tags(library_dir: str | Path, files: list[Path] | None = None, names: d
     todo: list[tuple[Path, tuple, list[str]]] = []
     healed = 0
     for f in files:
-        path, match = now.get(str(f), f), found.get(str(f)) or {}
+        path = now.get(str(f), f)
         try:
             need = missing_tags(path)
         except Exception as e:  # noqa: BLE001
             _remember_failed(path, ["everything"], f"can't be read: {e}")
             continue
-        artist, title, mix = names.get(str(f)) or library_names(f)
-        name = (match.get("artist") or artist, match.get("title") or title,
-                mix or "")
         if need:
-            todo.append((path, name, need))
+            todo.append((path, names.get(str(f)) or library_names(f), need))
         else:
             _forget_failed([f, path])
     if todo:
@@ -297,21 +272,17 @@ def _recover_all(todo: list, fill: bool = False) -> int:
                         progress.set_message(f"Searching harder: {path.name[:40]}")  # Cancel works here
                 if match:
                     print(f"\n  {path.name}")
-                    at = len(undo)
                     if _apply_tags(path, name, match, False, undo, fill=fill) == "updated":
                         healed.add(str(path))
-                    path = next((Path(a["dest"]) for a in undo[at:] if a["type"] == "rename"), path)
                 need = missing_tags(path)
                 if need:
-                    left.append((path, (match or {}).get("artist") and
-                                 ((match or {})["artist"], match.get("title") or name[1], name[2])
-                                 or name, need))
+                    left.append((path, name, need))
                 else:
                     _forget_failed([path])
                 status(round_, len(left) + len(todo) - i)
                 progress.update(i)
             todo = left
-            if not (_catalog_state.get("google_quota") and any(set(n) - {"cover"} for _, _, n in todo)):
+            if not (_catalog_state.get("google_quota") and todo):
                 break
         # Nothing names their genre: Gemini judges by artist and title.
         ask = [t for t in todo if "genre" in t[2]]
@@ -326,14 +297,13 @@ def _recover_all(todo: list, fill: bool = False) -> int:
                         need.remove("genre")
         offline = _catalog_state["net_errors"] and not any(s["matched"] for s in source_stats())
         for path, _, need in todo:
-            lacks = [n for n in need if n != "cover"]
-            if lacks:
-                _remember_failed(path, lacks, "Google's limit was reached" if
+            if need:
+                _remember_failed(path, need, "Google's limit was reached" if
                                  _catalog_state.get("google_quota") else NOT_KNOWN
                                  if not offline else "the sources could not be reached")
             else:
                 _forget_failed([path])
-        status(round_, sum(bool(set(n) - {"cover"}) for _, _, n in todo))
+        status(round_, sum(bool(n) for _, _, n in todo))
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
         _end_progress(progress)
@@ -366,7 +336,7 @@ def failed_tags() -> list[dict]:
     for path, missing, reason, tries, t in catalog().run(
             "SELECT path,missing,reason,tries,t FROM failed_tags ORDER BY t DESC, path"):
         try:
-            lacks = [n for n in missing_tags(path) if n != "cover"]
+            lacks = missing_tags(path)
         except Exception:  # noqa: BLE001
             lacks = missing.split(",") if Path(path).is_file() else []
         if not lacks:

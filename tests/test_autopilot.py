@@ -333,26 +333,6 @@ def test_regional_genres_land_in_the_users_list(monkeypatch):
     assert cm.normalize_genre("Funk Carioca") == "Baile Funk"
 
 
-def test_small_cover_gives_way_to_a_big_one(tmp_path, songs, monkeypatch):  # noqa: F811
-    from io import BytesIO
-    from PIL import Image
-
-    def cover(n):
-        b = BytesIO()
-        Image.effect_noise((n, n), 90).convert("RGB").save(b, "JPEG")
-        return b.getvalue()
-    f = tmp_path / "A - B.mp3"
-    shutil.copy(songs[".mp3"], f)
-    mf = mediafile.MediaFile(str(f))
-    mf.art = cover(200)
-    mf.save()
-    monkeypatch.setattr(cm, "fetch_art", lambda url, max_size=0: cover(int(url)))
-    match = {"art_url": "300", "covers": [("300", "YouTube"), ("600", "YouTube Music")], "confidence": .9,
-             "from": {"names": "YouTube", "art_url": "YouTube"}}
-    assert cm._apply_tags(f, ("A", "B", ""), match, False, []) == "updated"
-    assert cm.art_size(mediafile.MediaFile(str(f)).art) == 600
-
-
 @pytest.mark.parametrize("name,want", [
     ("Artist - Title (Extended Mix)", ("Artist", "Title", "Extended Mix")),
     ("Blur - Song 22", ("Blur", "Song 22", "")),            # a clean name isn't "cleaned"

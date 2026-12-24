@@ -11,7 +11,7 @@ from .crates import crate_filename, smart_crate_tracks
 # ── ASSISTANT ───────────────────────────────────────────────────────────────
 
 ASSISTANT_TOOLS = {
-    "autopilot": "Autopilot (names, tags, covers, sound quality, duplicates, cues, moods and crates)",
+    "autopilot": "Autopilot (names, tags, sound quality, duplicates, cues, moods and crates)",
     "health": "Library health, with one button that fixes everything", "library": "Library",
     "auto-cue": "Auto-Cue & Energy Crates", "convert": "Convert FLAC to MP3",
     "clean-source": "Clean up downloads that are in the library already",

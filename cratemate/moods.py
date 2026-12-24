@@ -2,10 +2,8 @@
 say about it. The same track always gets the same mood; one set by hand stays."""
 
 import re
-import time
 
-from .db import catalog
-from .genres import _artists, _plain
+from .genres import _plain
 
 MOODS = ["Chill & Afrosoul", "Groovy & Warmup", "Uplifting & Party", "Dark & Club", "Peak & Anthem"]
 _MEANS = (  # how sources, Gemini and older versions put it; the first that fits counts
@@ -29,39 +27,13 @@ def mood_named(text: str) -> str:
     return next((m for m, rx in _MEANS if re.search(rf"\b(?:{rx})\b", t)), "")
 
 
-def mood_from_words(words) -> str:
-    """What a video's tags say ("chill mix", "party anthem"); "" when they don't agree."""
-    votes: dict[str, int] = {}
-    for w in words or ():
-        t = _plain(w or "")
-        if len(t) <= 40 and "deep house" not in t and (m := mood_named(t)):
-            votes[m] = votes.get(m, 0) + 1
-    top = sorted(votes.items(), key=lambda x: -x[1])
-    return top[0][0] if top and (len(top) < 2 or top[0][1] > top[1][1]) else ""
-
-
-def _mood_key(artist: str, title: str) -> str:
-    song = re.sub(r"\s*[(\[].*", "", _plain(title)).strip()
-    return f"mood:{(_artists(artist) or [''])[-1]} - {song}"
-
-
-def remember_mood(artist: str, title: str, mood: str) -> None:
-    if mood_named(mood) and title:
-        catalog()[_mood_key(artist, title)] = {"t": int(time.time()), "mood": mood_named(mood)}
-
-
-def mood_hint(artist: str, title: str) -> str:
-    return (catalog().get(_mood_key(artist, title)) or {}).get("mood", "")
-
-
 def classify_mood(energy: int | None, bpm: float | None = None, vocal: float | None = None, camelot: str = "",
-                  sound: dict | None = None, genre: str = "", hint: str = "", lift: float = 0) -> str:
+                  sound: dict | None = None, genre: str = "", lift: float = 0) -> str:
     """The mood of a track. ``energy`` 1-10; ``vocal``: share of it that is sung;
     ``sound``: {"percussive", "bright", "sub"}, each 0-1; ``lift``: how much energy the
-    biggest drop or chorus adds. Without energy only the ``hint`` counts."""
-    hint = mood_named(hint)
+    biggest drop or chorus adds. Without energy there is none."""
     if not energy:
-        return hint
+        return ""
     chill, groovy, party, dark, peak = MOODS
     if energy >= 9:  # nothing else is as loud as this
         return peak
@@ -80,6 +52,4 @@ def classify_mood(energy: int | None, bpm: float | None = None, vocal: float | N
         - (0.6 if energy < 5 else 0),
         peak: (1.2 if energy == 8 else 0) + min(1.2, 0.3 * lift),
     }
-    if hint and not (hint == peak and energy < 7 or hint == chill and energy > 7):
-        score[hint] += 1.3
     return max(MOODS, key=lambda m: round(score[m], 6))

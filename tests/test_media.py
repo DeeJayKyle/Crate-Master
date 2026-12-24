@@ -130,7 +130,6 @@ def test_fix_tags_and_undo_on_video(cm, samples, tmp_path, monkeypatch):
     monkeypatch.setattr(cm, "lookup_tags", lambda artist, title, *a, **k: {
         "artist": None, "title": None, "genre": "House", "year": "2019", "confidence": 1,
         "from": {"names": "YouTube", "genre": "YouTube", "year": "YouTube"}})
-    monkeypatch.setattr(cm, "search_cover_art", lambda a, t: (None, None))
     cm.fix_tags(lib)
     for f in lib.iterdir():
         mf = cm.open_media(f)
@@ -174,7 +173,6 @@ def test_autopilot_on_nothing_but_videos(cm, samples, tmp_path, monkeypatch):
                        check=True, stdin=subprocess.DEVNULL)
     originals = {f.name: f.read_bytes() for f in drop.iterdir()}
     monkeypatch.setattr(cm, "lookup_tags", lambda *a, **k: None)
-    monkeypatch.setattr(cm, "search_cover_art", lambda a, t: (None, None))
     out = cm.run_autopilot([str(drop)])
     assert not [s for s in out["stages"] if s["status"] == "failed"]
     made = sorted(f for f in lib.iterdir() if f.suffix in (".mp4", ".mkv", ".vob"))

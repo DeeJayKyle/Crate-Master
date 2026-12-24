@@ -60,6 +60,7 @@ def test_an_old_database_keeps_its_ratings(world):
     con.execute("PRAGMA user_version=0")
     con.commit()
     con.close()
+    cm.db._db_ready.clear()  # as after a restart
     cm.scan_library(quiet=True)
     t = next(t for t in cm.library_query({})["tracks"] if t["path"] == p)
     assert (t["rating"], t["mood"], t["country"], t["decade"]) == (5, "Chill & Afrosoul", "Uganda", "2020s")
@@ -201,6 +202,29 @@ def test_several_hot_folders_wait_for_whole_files(world, tmp_path, monkeypatch):
     assert cm.get_watch_settings()["folders"] == [str(b)]
     with pytest.raises(ValueError):
         cm.set_watch_settings(folders=[str(world.lib / "sub")])
+
+
+def test_many_can_open_the_library_list_at_once(tmp_path, monkeypatch):
+    """The first opening makes the file; nobody may be told that it is locked."""
+    import threading
+    for r in range(40):
+        monkeypatch.setattr(cm, "CONFIG_DIR", tmp_path / str(r))
+        monkeypatch.setattr(cm, "LIBRARY_DB", tmp_path / str(r) / "library.db")
+        gate, errors = threading.Barrier(6), []
+
+        def go():
+            gate.wait()
+            try:
+                with cm._db() as con:
+                    con.execute("SELECT shape FROM tracks").fetchone()
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+        workers = [threading.Thread(target=go) for _ in range(6)]
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join()
+        assert not errors
 
 
 # ── what next ───────────────────────────────────────────────────────────────
