@@ -217,6 +217,28 @@ def test_next_tracks(world):
         cm.next_tracks("nowhere.mp3")
 
 
+def test_next_tracks_go_by_the_blend_too(world):
+    """A long outro over a long intro counts for a song, two voices at once against it."""
+    p = str(world.files["Majje"])
+    was = {t["title"]: t for t in cm.next_tracks(p)}
+    quiet, sings = "0" * 16, "1" * 16
+
+    def shape(title, start, end, intro, outro):
+        with cm._db() as con:
+            con.execute("UPDATE tracks SET shape=?, intro=?, outro=? WHERE path=?", (
+                json.dumps({"parts": [["Intro", 0, 30, 16]], "in": start, "out": end}), intro, outro, str(world.files[title])))
+    shape("Majje", quiet, sings, 16, 16)
+    shape("Free Mind", sings, quiet, 0, 0)
+    shape("Kiwani", quiet, quiet, 16, 16)
+    now = {t["title"]: t for t in cm.next_tracks(p)}
+    assert now["Free Mind"]["score"] < was["Free Mind"]["score"] and "vocals overlap" in now["Free Mind"]["why"]
+    assert now["Kiwani"]["score"] > was["Kiwani"]["score"] and "16-bar outro into 16-bar intro" in now["Kiwani"]["why"]
+    a = {"shape": {"out": "0" * 8 + "1" * 8, "in": quiet}, "outro": 0}
+    b = {"shape": {"out": quiet, "in": "0" * 4 + "1" * 4 + "0" * 8}, "intro": 0}
+    assert cm.audio_quality._blend(a, b, 1)[0] == 0          # one sings after the other
+    assert cm.audio_quality._blend(a, b, 2)[1] == "vocals overlap"   # at half tempo its bars last twice as long
+
+
 # ── countries ───────────────────────────────────────────────────────────────
 
 def test_genres_get_their_country(world):

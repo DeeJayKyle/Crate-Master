@@ -2683,6 +2683,22 @@ tr.rejected td {
   height: 18px;
   font-size: 11px;
 }
+.shape {
+  display: flex;
+  gap: 1px;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 4px;
+}
+.shape i {
+  flex: 1 1 0;
+  min-width: 1px;
+  opacity: 0.85;
+}
+.shape i:hover {
+  opacity: 1;
+  filter: brightness(1.25);
+}
 .vt-wait::after {
   content: "";
   grid-column: 2 / 4;

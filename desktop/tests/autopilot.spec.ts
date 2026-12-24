@@ -100,6 +100,16 @@ test("preview changes nothing until you say so; the track player checks the cues
   await page.keyboard.press("Space");
   await expect(page.getByTestId("ins-play")).toHaveAttribute("data-playing", "false");
 
+  // The song's parts in the list: a click plays from there, also with the track closed
+  await page.getByTestId("ins-close").click();
+  await page.getByTestId("structure").locator("i").nth(3).click();
+  await expect(page.getByTestId("ins-play")).toHaveAttribute("data-playing", "true");
+  await expect(page.getByTestId("meter-now")).toHaveText("Drop");
+  await page.getByTestId("structure").locator("i").first().click();
+  await expect(page.getByTestId("meter-now")).toHaveText("Intro");
+  await page.keyboard.press("Space");
+  await expect(page.getByTestId("ins-play")).toHaveAttribute("data-playing", "false");
+
   // Correct it: clear a pad, rename a section, write it
   await page.getByTestId("ins-view-new").click();
   await page.getByRole("button", { name: "Clear pad 2" }).click();

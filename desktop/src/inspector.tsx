@@ -146,7 +146,7 @@ function Waveform({ wave, sections, duration }: { wave: Wave; sections: Section[
   return <canvas ref={ref} className="ins-canvas" aria-hidden />;
 }
 
-export function Inspector({ track, onClose, onTags, onPlay }: { track: Track; onClose: () => void; onTags: () => void; onPlay: (path: string) => void }) {
+export function Inspector({ track, from, onClose, onTags, onPlay }: { track: Track; /** Where to start playing. */ from?: { sec: number }; onClose: () => void; onTags: () => void; onPlay: (path: string) => void }) {
   const { path } = track;
   const task = useStore((s) => s.task);
   const progress = useStore((s) => s.progress);
@@ -215,6 +215,10 @@ export function Inspector({ track, onClose, onTags, onPlay }: { track: Track; on
     },
     [state, volume, duration],
   );
+  useEffect(() => {
+    if (from && state === "ready") jump(from.sec, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [from, state]);
 
   const change = async (next: Edit | null) => {
     try {

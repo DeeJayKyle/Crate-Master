@@ -644,7 +644,11 @@ function CrateTracks({ crate, crates, smart, nav, dialog, build, all, onDelete }
           onSelect={setSel}
           selectAll={() => setSel(new Set(rows.map((t) => t.path)))}
           current={current}
-          onOpen={(t) => setCurrent(t.path)}
+          onOpen={(t, at) => {
+            if (at === undefined) return setCurrent(t.path);
+            browse({ filters: { paths: [t.path] }, play: t.path, at });
+            nav("library");
+          }}
           onEdit={(t) => t.exists !== false && setEdit([t])}
           onMenu={menu}
           onDrag={drag}

@@ -202,7 +202,7 @@ CREATE TABLE IF NOT EXISTS tracks(
   artist TEXT, title TEXT, mix TEXT, album TEXT, genre TEXT, year INT, bpm REAL, key TEXT,
   camelot TEXT, comment TEXT, duration REAL, bitrate INT, has_art INT, cues TEXT, color TEXT,
   energy INT, intro INT, vocal TEXT, added INT, missing INT DEFAULT 0, error TEXT, search TEXT,
-  country TEXT, decade TEXT, heard_mood TEXT);
+  country TEXT, decade TEXT, heard_mood TEXT, shape TEXT, outro INT, drop_sec REAL);
 CREATE INDEX IF NOT EXISTS tracks_pkey ON tracks(pkey);
 CREATE TABLE IF NOT EXISTS user(path TEXT PRIMARY KEY, rating INT DEFAULT 0,
   labels TEXT DEFAULT '[]', mood TEXT DEFAULT '');
@@ -219,6 +219,16 @@ def _db():
     con.execute("PRAGMA synchronous=NORMAL")
     con.executescript(_DB_SCHEMA)
     have = {r[1] for r in con.execute("PRAGMA table_info(tracks)")}
+    if "shape" not in have:  # a list from before 3.3
+        with con:
+            for col, kind in (("shape", "TEXT"), ("outro", "INT"), ("drop_sec", "REAL")):
+                con.execute(f"ALTER TABLE tracks ADD COLUMN {col} {kind}")
+            for (p,) in con.execute("SELECT path FROM tracks").fetchall():  # what is known already
+                ts = analysis_of((catalog().get(f"{TRACKSENSE_CACHE_PREFIX}file:{p}") or {}).get("key"))
+                got = _structure_fields(ts)[0] if ts else {}
+                if got:
+                    con.execute("UPDATE tracks SET shape=?, outro=?, drop_sec=? WHERE path=?",
+                                (got["shape"], got["outro"], got["drop_sec"], p))
     if "country" not in have:  # a list from before version 3
         with con:
             for col in ("country", "decade", "heard_mood"):
@@ -323,6 +333,15 @@ def _read_track(path: Path, folder: Path, serato: dict | None = None) -> dict:
     return row
 
 
+def _structure_fields(ts: dict) -> list[dict]:
+    """The structure of an analysed song for the list, and then its energy, vocals and intro."""
+    try:
+        t = build_sections(ts)
+        return [track_shape(ts, t), {"energy": t["peak_energy"], "vocal": t["vocal_tag"], "intro": t["intro_bars"]}]
+    except (ValueError, KeyError, IndexError):
+        return [{}]
+
+
 def _live_fields(path: Path, row, serato: dict | None) -> dict:
     """What can change without the file changing: Serato's BPM and key, and
     CrateMate's own energy analysis."""
@@ -343,16 +362,14 @@ def _live_fields(path: Path, row, serato: dict | None) -> dict:
     known = cache.get(f"{TRACKSENSE_CACHE_PREFIX}file:{path}") or {}
     ts = analysis_of(known.get("key"))
     m = re.search(r"\[E(\d+)\] \[(Vocal|Inst)\w*\] \[(\d+)B Intro\]", row["comment"] or "")
-    if m:  # as written, with the user's corrections
-        out.update(energy=int(m[1]), vocal=m[2], intro=int(m[3]))
-    elif ts:
-        try:
-            t = build_sections(ts)
-            out.update(energy=t["peak_energy"], vocal=t["vocal_tag"], intro=t["intro_bars"])
-        except (ValueError, KeyError, IndexError):
-            pass
+    out.update(shape=None, outro=None, drop_sec=None)
+    if ts:
+        for found in _structure_fields(ts):
+            out.update(found)
     else:
         out.update(energy=None, vocal="", intro=None)
+    if m:  # as written, with the user's corrections
+        out.update(energy=int(m[1]), vocal=m[2], intro=int(m[3]))
     if out.get("bpm", row["bpm"]) is None and ts:
         out["bpm"] = fold_bpm(ts["bpm"], genre)
     if ts and not out["camelot"]:
@@ -441,7 +458,7 @@ def scan_library(quiet: bool = False) -> dict:
     with _db() as con:
         have = {r["path"]: r for r in con.execute(
             "SELECT path,size,mtime,folder,bpm,key,comment,missing,camelot,energy,vocal,intro,"
-            "artist,title,genre,year,country,decade,heard_mood FROM tracks")}
+            "artist,title,genre,year,country,decade,heard_mood,shape,outro,drop_sec FROM tracks")}
     paths = {str(f) for f, _ in found}
     gone = {p: r for p, r in have.items() if p not in paths and r["folder"] not in offline}
     by_stamp = {(r["size"], r["mtime"]): p for p, r in gone.items()}
@@ -557,12 +574,12 @@ ISSUES = {
                 "cues='[]' AND lower(substr(name,-4)) IN ('.mp3','flac')"),
 }
 _SORTS = {"artist", "title", "album", "genre", "year", "bpm", "camelot", "energy", "rating",
-          "added", "duration", "bitrate", "name", "mood", "country", "decade"}
+          "added", "duration", "bitrate", "name", "mood", "country", "decade", "intro", "outro", "drop_sec"}
 
 
 def _track_where(f: dict) -> tuple[str, list]:
     """SQL for the browser's filters: q, issue, genre, folder, kind, label,
-    mood, camelot, vocal, paths, and min/max of year, bpm, energy, rating, intro."""
+    mood, camelot, vocal, paths, and min/max of year, bpm, energy, rating, intro, outro."""
     where, args = [], []
     issue = f.get("issue")
     if issue:
@@ -586,7 +603,7 @@ def _track_where(f: dict) -> tuple[str, list]:
     if f.get("label"):
         where.append("EXISTS(SELECT 1 FROM json_each(labels) WHERE value=? COLLATE NOCASE)")
         args.append(str(f["label"]))
-    for col in ("year", "bpm", "energy", "rating", "intro", "added"):
+    for col in ("year", "bpm", "energy", "rating", "intro", "outro", "added"):
         for end, op in (("min", ">="), ("max", "<=")):
             v = f.get(f"{col}_{end}")
             if v not in (None, ""):
@@ -602,6 +619,7 @@ _TRACK_SELECT = ("SELECT t.*, coalesce(u.rating,0) rating, coalesce(u.labels,'[]
 def _track_dict(r) -> dict:
     d = {k: r[k] for k in r.keys() if k not in ("search", "pkey", "mtime", "heard_mood")}
     d["cues"], d["labels"] = json.loads(d["cues"] or "[]"), json.loads(d["labels"] or "[]")
+    d["shape"] = json.loads(d["shape"]) if d["shape"] else None
     return d
 
 
@@ -789,10 +807,10 @@ def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = Fa
 def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
-    global artist_country, mood_hint, mood_named, split_country_genre, track_mood
+    global artist_country, mood_hint, mood_named, split_country_genre, track_mood, track_shape
     from .genres import artist_country, split_country_genre
     from .moods import mood_hint, mood_named
-    from .tracksense import track_mood
+    from .tracksense import track_mood, track_shape
     global SERATO_CUE_EXTENSIONS, _RawTags, _change_links, _crate_paths, _drive_root, \
         _field_text, analysis_of, build_sections, find_serato_dirs, list_serato_crates, parse_serato_markers2, \
         read_serato_database, serato_cues_from

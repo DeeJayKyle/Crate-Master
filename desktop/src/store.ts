@@ -149,6 +149,8 @@ export interface Browse {
   smart?: unknown;
   /** The track the library plays. */
   play?: string;
+  /** Second it starts playing at. */
+  at?: number;
   /** Songs are being chosen for this crate. */
   into?: { file: string; name: string };
 }

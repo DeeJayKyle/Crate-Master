@@ -25,7 +25,7 @@ from .genres import artist_country, split_country_genre
 from .evidence import check_by_sound
 from .moods import classify_mood, mood_hint, mood_named
 from .hybrid import (
-    HYBRID_WORKERS, HybridUnavailable, _state_model, doubts, gemini_listen, hybrid_off, hybrid_reset,
+    HYBRID_WORKERS, HybridUnavailable, _state_model, doubtful_changes, gemini_listen, hybrid_off, hybrid_reset,
     listen_again, merge_sections, snap_sections, take_second_answers,
 )
 from .dj_export import (
@@ -570,7 +570,7 @@ def analyze_tracksense_hybrid(filepath: str | Path, tick=None) -> dict:
     music = ts.pop("bars")
     sections = heard["sections"]
     bars = snap_sections(sections, downs, music["change"])
-    unsure = doubts(sections, downs, music, bars)
+    unsure = doubtful_changes(sections, downs, music, bars)
     if unsure:
         again = listen_again(filepath, sections, downs, ts["bpm"], unsure, bars, tick)
         sections = take_second_answers(sections, again, unsure)
@@ -854,6 +854,29 @@ def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
         "intro_bars": intro, "vocal_ratio": round(min(1.0, sung / length), 2),
         "vocal_tag": "Vocal" if sung / length >= 0.12 else "Inst",
     }
+
+
+def track_shape(ts: dict, track: dict) -> dict:
+    """A song's structure in short, for lists and for matching songs: its parts, how long
+    its outro is, when the first drop comes, and in which bars somebody sings during a
+    blend into it and out of it."""
+    music = [s for s in track["sections"] if s["label"] != "Trim"]
+    downs, stop = ts["downbeats"], max(ts["trim"][1], ts["downbeats"][-1])
+    lines = [*downs, stop]
+
+    def sung(first: int) -> str:
+        return "".join("1" if sum(max(0.0, min(z, b) - max(y, a)) for a, b in ts["vocal_segments"]) >= 0.25 * (z - y)
+                       else "0" for y, z in zip(lines[first:first + MIX_BARS], lines[first + 1:first + MIX_BARS + 1]))
+    outro = 0
+    for s in reversed(music):
+        if s["label"] not in ("Outro", "Fade Out"):
+            break
+        outro += s["bar_count"]
+    return {"outro": outro,
+            "drop_sec": next((s["start_sec"] for s in music if _KIND_OF.get(s["label"], s["label"]) == "Drop"), None),
+            "shape": json.dumps({
+                "parts": [[s["label"], round(s["start_sec"], 1), round(s["end_sec"], 1), s["bar_count"]] for s in music],
+                "in": sung(track["mix_in"]["bar"]), "out": sung(track["mix_out"]["bar"])})}
 
 
 def track_mood(ts: dict | None, energy: int | None, bpm: float | None, camelot: str, vocal: str = "",

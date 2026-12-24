@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, Check, Columns3, Star } from "lucide-react";
 import { engine } from "./engine";
 import { openMenu } from "./menu";
 import { toast, useStore } from "./store";
+import { clock } from "./autocue";
 
 export interface Track {
   path: string;
@@ -30,6 +31,11 @@ export interface Track {
   error: string;
   missing: number;
   exists?: boolean;
+  intro?: number | null;
+  outro?: number | null;
+  drop_sec?: number | null;
+  /** The song's parts: name, start, end, bars. */
+  shape?: { parts: [string, number, number, number][] } | null;
 }
 export type Filters = Record<string, string | number | string[] | undefined>;
 
@@ -285,6 +291,7 @@ export function useTrackPages(params: { filters: Filters; sort: string; desc: bo
 /** Every column a track list can show: name, title, width. */
 export const COLUMNS: [string, string, string][] = [
   ["artist", "Artist", "minmax(120px, 1.6fr)"],
+  ["structure", "Structure", "minmax(120px, 1.6fr)"],
   ["bpm", "BPM", "54px"],
   ["camelot", "Key", "44px"],
   ["energy", "Energy", "62px"],
@@ -302,11 +309,14 @@ const ROW = 46;
 let shownCols: string[] = (() => {
   try {
     const c = JSON.parse(localStorage.getItem("cm.columns") ?? "null");
-    if (Array.isArray(c)) return c;
+    // Columns chosen before 3.3 don't know this one yet: it joins them once.
+    const isNew = !localStorage.getItem("cm.structure");
+    localStorage.setItem("cm.structure", "1");
+    if (Array.isArray(c)) return isNew && !c.includes("structure") ? [...c, "structure"] : c;
   } catch {
     /* as new */
   }
-  return ["artist", "bpm", "camelot", "energy", "genre", "country", "year", "rating"];
+  return ["artist", "structure", "bpm", "camelot", "energy", "genre", "year", "rating"]; // the genre names the country
 })();
 const colSubs = new Set<() => void>();
 export function useColumns(): [string[], (key: string) => void] {
@@ -342,7 +352,39 @@ export interface TrackSource {
   key: string;
 }
 
-function Cell({ col, t, onRate }: { col: string; t: Track; onRate?: (t: Track, n: number) => void }) {
+const STRUCTURE_SORTS: [string, string, boolean][] = [
+  ["Longest intro first", "intro", true],
+  ["Shortest intro first", "intro", false],
+  ["Earliest drop first", "drop_sec", false],
+  ["Latest drop first", "drop_sec", true],
+  ["Longest outro first", "outro", true],
+];
+
+/** A song's parts in their colours; a click plays from the part under the mouse. */
+function Structure({ t, onPart }: { t: Track; onPart: (sec: number) => void }) {
+  const colors = useStore((s) => s.app?.section_colors);
+  const parts = t.shape?.parts;
+  if (!parts?.length) return null;
+  return (
+    <span className="shape" role="img" aria-label={`Structure: ${parts.map((p) => p[0]).join(", ")}`} onDoubleClick={(e) => e.stopPropagation()} data-testid="structure">
+      {parts.map(([label, a, b, bars]) => (
+        <i
+          key={a}
+          style={{ flexGrow: b - a, background: colors?.[label] }}
+          title={`${label} · ${clock(a)} · ${bars} bar${bars === 1 ? "" : "s"}\nClick to play from here`}
+          onClick={(e) => {
+            if (e.ctrlKey || e.metaKey || e.shiftKey) return; // selects the row
+            e.stopPropagation();
+            onPart(a);
+          }}
+        />
+      ))}
+    </span>
+  );
+}
+
+function Cell({ col, t, onRate, onPart }: { col: string; t: Track; onRate?: (t: Track, n: number) => void; onPart: (sec: number) => void }) {
+  if (col === "structure") return <Structure t={t} onPart={onPart} />;
   if (col === "energy")
     return t.energy ? (
       <span className="badge energy" style={{ "--e": t.energy } as React.CSSProperties}>
@@ -363,9 +405,10 @@ export function TrackList(props: {
   current?: string;
   sort?: string;
   desc?: boolean;
-  onSort?: (col: string) => void;
+  onSort?: (col: string, desc?: boolean) => void;
   onRate?: (t: Track, n: number) => void;
-  onOpen: (t: Track) => void;
+  /** With a time: play from there. */
+  onOpen: (t: Track, sec?: number) => void;
   onEdit?: (t: Track) => void;
   onMenu: (at: { clientX: number; clientY: number } | HTMLElement, t: Track) => void;
   onRemove?: (t: Track) => void;
@@ -388,6 +431,12 @@ export function TrackList(props: {
     box.current?.scrollTo({ top: 0 });
   }, [key]);
   const shown = COLUMNS.filter((c) => cols.includes(c[0]));
+  const byStructure = STRUCTURE_SORTS.some((s) => s[1] === props.sort);
+  const sorted = (k: string) => props.sort === k || (k === "structure" && byStructure);
+  const sortBy = (k: string, at: HTMLElement) =>
+    k === "structure"
+      ? openMenu(at, STRUCTURE_SORTS.map(([label, col, desc]) => ({ label, icon: props.sort === col && !!props.desc === desc ? Check : undefined, go: () => props.onSort!(col, desc) })), "Sort by structure")
+      : props.onSort!(k);
   const widths = ["22px", ...(props.numbered ? ["34px"] : []), TITLE, ...shown.map((c) => c[2])];
   const grid = { gridTemplateColumns: widths.join(" "), minWidth: 24 + widths.reduce((a, w) => a + 10 + Number(w.match(/(\d+)px/)?.[1] ?? 0), 0) };
 
@@ -448,10 +497,10 @@ export function TrackList(props: {
         </span>
         {props.numbered && <span role="columnheader">#</span>}
         {[["title", "Title"], ...shown].map(([k, label]) => (
-          <span key={k} role="columnheader" aria-sort={props.sort === k ? (props.desc ? "descending" : "ascending") : undefined}>
+          <span key={k} role="columnheader" aria-sort={sorted(k) ? (props.desc ? "descending" : "ascending") : undefined}>
             {props.onSort ? (
-              <button className="th-sort" onClick={() => props.onSort!(k)}>
-                {label} {props.sort === k && (props.desc ? <ArrowDown size={11} /> : <ArrowUp size={11} />)}
+              <button className="th-sort" aria-haspopup={k === "structure" ? "menu" : undefined} onClick={(e) => sortBy(k, e.currentTarget)}>
+                {label} {sorted(k) && (props.desc ? <ArrowDown size={11} /> : <ArrowUp size={11} />)}
               </button>
             ) : (
               label
@@ -526,7 +575,7 @@ export function TrackList(props: {
               </span>
               {shown.map(([k]) => (
                 <span key={k} role="cell" className={`ellipsis ${["genre", "country", "decade", "year", "mood"].includes(k) ? "muted" : ""}`} title={k === "camelot" ? t.key : ["artist", "genre", "mood"].includes(k) ? String((t as unknown as Record<string, unknown>)[k] ?? "") : undefined}>
-                  <Cell col={k} t={t} onRate={props.onRate} />
+                  <Cell col={k} t={t} onRate={props.onRate} onPart={(sec) => props.onOpen(t, sec)} />
                 </span>
               ))}
             </div>

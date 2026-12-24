@@ -676,3 +676,32 @@ def test_our_own_cues_teach_nothing(lib, songs, club_ts, track, monkeypatch):
     assert not cm.tracksense._set_by_user(f, cues)
     cues[0]["sec"] += 4                                                  # moved by hand: now it is theirs
     assert cm.tracksense._set_by_user(f, cues)
+
+
+def test_the_list_knows_a_songs_structure(lib, track):
+    """Its parts, outro and first drop are in the library list, can be sorted by, follow
+    corrections, and are filled in for a list from before."""
+    f = lib / "DJ - Song.mp3"
+    cm._tracksense_cached(f)
+    cm.scan_library(quiet=True)
+
+    def row():
+        return next(t for t in cm.library_query({})["tracks"] if t["path"] == str(f))
+    music = [s for s in track["sections"] if s["label"] != "Trim"]
+    t = row()
+    assert [p[0] for p in t["shape"]["parts"]] == [s["label"] for s in music]
+    assert t["outro"] == music[-1]["bar_count"] and music[-1]["label"] == "Outro"
+    assert t["drop_sec"] == next(s["start_sec"] for s in music if s["label"] == "Drop")
+    assert len(t["shape"]["in"]) == 16 and set(t["shape"]["in"] + t["shape"]["out"]) <= {"0", "1"}
+    write_audio(lib / "B - Not analysed.mp3", song(CLUB)[0][:44100 * 12])
+    cm.scan_library(quiet=True)
+    for by in ("intro", "outro", "drop_sec"):
+        known = [t[by] is not None for t in cm.library_query({}, sort=by)["tracks"]]
+        assert known[0] and not known[-1] and known == sorted(known, reverse=True)       # unknown comes last
+    with cm._db() as con:                                       # a list from version 3.2
+        for col in ("shape", "outro", "drop_sec"):
+            con.execute(f"ALTER TABLE tracks DROP COLUMN {col}")
+    assert row() == t
+    cm.save_sections(f, cm._tracksense_cached(f)[1], [{"label": "Intro", "bar": 0}, {"label": "Drop", "bar": 8}])
+    cm.scan_library(quiet=True)
+    assert [p[0] for p in row()["shape"]["parts"]] == ["Intro", "Drop"] and row()["outro"] == 0

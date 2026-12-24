@@ -17,6 +17,12 @@
 - **Your own style.** After five songs with cues you set yourself, new songs get theirs on the same pads and places.
 - Songs analysed before keep their sections.
 
+### Song structure in your library
+- **Every analysed song shows its parts** as a small coloured bar in the track list. Click a part to play the song from there.
+- **Sort by structure:** longest or shortest intro, earliest or latest drop, longest outro. Click the “Structure” heading.
+- **Better next songs.** “Compatible next tracks” also looks at how one song's end goes over the next one's start: a long outro over a long intro counts for a song, two voices at once against it.
+- Country is no longer a column by default, as the genre already names it. “Columns” brings it back.
+
 ### Faster, and it never loses its place
 
 - **Pause and go on later.** Every long task has a Pause button. After closing the app, a crash or a power cut, CrateMate goes on where it stopped, and what was done before stays one step you can undo.

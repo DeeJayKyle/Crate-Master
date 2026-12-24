@@ -177,7 +177,7 @@ When CrateMate renames, moves, converts, retags or removes a file, your crates a
   <img src="docs/screenshot-library.png" alt="Browse library" width="860">
 </p>
 
-A list of every track, kept in `library.db` in the settings folder and updated with **Scan library**. Search, filter by genre, country, decade, key (including keys that mix), BPM, energy, year, stars, mood or label, and edit tags for one or many tracks. BPM, key, colours and cue points come from Serato. **Library health** counts missing files, unreadable files, gaps in tags, missing covers, low bitrates and crates with missing tracks, and **Fix all now** runs Autopilot on the whole library. More music folders can be added in Settings; tracks on a drive that isn't connected stay listed. Music videos are listed too.
+A list of every track, kept in `library.db` in the settings folder and updated with **Scan library**. Songs that were analysed show their **structure** as a coloured bar: click a part to play from there, or click the heading to sort by intro, first drop or outro. Search, filter by genre, country, decade, key (including keys that mix), BPM, energy, year, stars, mood or label, and edit tags for one or many tracks. BPM, key, colours and cue points come from Serato. **Library health** counts missing files, unreadable files, gaps in tags, missing covers, low bitrates and crates with missing tracks, lists doubtful tags for you to check, and **Fix all now** runs Autopilot on the whole library. More music folders can be added in Settings; tracks on a drive that isn't connected stay listed. Music videos are listed too.
 
 ### Crate Studio
 <p align="center">
@@ -217,7 +217,7 @@ While the app is open, folders such as Downloads are checked every 20 seconds, a
 </p>
 
 - **Mood:** each track gets one of five DJ moods from its energy, key, drums and vocals. It comes with the cues; there is nothing to start.
-- **Compatible next tracks**, under the track view, lists what mixes well after the current song, and why.
+- **Compatible next tracks**, under the track view, lists what mixes well after the current song, and why: key, tempo, energy, genre, and how this song's outro goes over the other's intro, without two voices at once.
 - **Sound-alikes** compares tracks by sound, key, tempo and energy on your own PC.
 - **The assistant** (Gemini) answers questions about your library and suggests crates, searches and tools. It can't change anything itself.
 

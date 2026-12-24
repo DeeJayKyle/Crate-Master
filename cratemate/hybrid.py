@@ -299,7 +299,7 @@ For every clip, listen for the first beat of the new section: where the drums, b
 AGAIN_CLIPS, AGAIN_BARS = 6, 6
 
 
-def doubts(sections: list[dict], downbeats: list[float], bars: dict, starts: list[int]) -> list[int]:
+def doubtful_changes(sections: list[dict], downbeats: list[float], bars: dict, starts: list[int]) -> list[int]:
     """The sections (by number, from 1) whose start or name the music itself speaks against."""
     import numpy as np
     n = len(downbeats)

@@ -609,10 +609,25 @@ def _link() -> None:
     from .tracksense import _TS_SR, _decode_mono
 
 
+def _blend(me: dict, t: dict, speed: float) -> tuple[float, str]:
+    """How the end of one song goes over the start of another: points and a reason.
+    Two voices at once spoil it; a long outro over a long intro is the easiest mix."""
+    a, b = me["shape"], t["shape"]
+    if not a or not b:
+        return 0.0, ""
+    # At half or double tempo a bar of one lasts as long as two of the other.
+    both = sum(x == "1" and b["in"][int(i / speed):int(i / speed) + 1] == "1" for i, x in enumerate(a["out"]))
+    if both >= 3:
+        return -14.0, "vocals overlap"
+    room = min(me["outro"] or 0, t["intro"] or 0)
+    return (min(room, 16) / 2, f"{me['outro']}-bar outro into {t['intro']}-bar intro") if room >= 8 else (0.0, "")
+
+
 def next_tracks(path: str, limit: int = 12) -> list[dict]:
     """What mixes well after a track, best first: key by the Camelot wheel, energy the
     same or a step up, a tempo the pitch fader reaches (half and double count), and
-    then genre, mood and sound. Every track says why."""
+    then genre, mood, sound and how this song's outro goes over the other's intro.
+    Every track says why."""
     me = library_query({"paths": [path]}, limit=1)["tracks"]
     if not me:
         raise ValueError("This track isn't in the library list yet. Scan the library first.")
@@ -626,9 +641,10 @@ def next_tracks(path: str, limit: int = 12) -> list[dict]:
     for t in library_query({}, limit=100000)["tracks"]:
         if _path_key(t["path"]) == _path_key(path) or f"{t['artist']}|{t['title']}".lower() == name:
             continue
-        score, why = 0.0, []
+        score, why, speed = 0.0, [], 1
         if me["bpm"] and t["bpm"]:
-            ratio, half = min(((t["bpm"] * k / me["bpm"] - 1, k != 1) for k in (1, 2, 0.5)), key=lambda x: abs(x[0]))
+            ratio, speed = min(((t["bpm"] * k / me["bpm"] - 1, k) for k in (1, 2, 0.5)), key=lambda x: abs(x[0]))
+            half = speed != 1
             if abs(ratio) > 0.08:
                 continue
             score += 30 * (1 - abs(ratio) / 0.08) - 8 * half
@@ -659,6 +675,11 @@ def next_tracks(path: str, limit: int = 12) -> list[dict]:
         if near.get(t["path"], 0) >= 60:
             score += (near[t["path"]] - 50) / 5
             why.append("sounds alike")
+        points, text = _blend(me, t, speed)
+        score += points
+        if text:
+            why.insert(0, text)
         out.append({**{k: t[k] for k in ("path", "artist", "title", "genre", "country", "bpm", "camelot", "energy", "mood",
-                                         "intro", "duration", "rating")}, "score": round(min(100, score)), "why": why})
-    return sorted(out, key=lambda t: (-t["score"], t["artist"].lower()))[:limit]
+                                         "intro", "duration", "rating")}, "score": max(1, round(min(100, score))), "why": why, "raw": score})
+    out.sort(key=lambda t: (-t.pop("raw"), t["artist"].lower()))
+    return out[:limit]

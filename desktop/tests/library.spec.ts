@@ -337,3 +337,12 @@ test("another music folder", async ({ page }) => {
   await page.getByTestId("music-folders").getByRole("button", { name: "Remove" }).click();
   await expect(page.getByTestId("music-folders")).not.toContainText(extra);
 });
+
+test("a song's structure is in the list, plays from any part and sorts it", async ({ page }) => {
+  await open(page, "library");
+  await expect(page.getByTestId("track-row").first()).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Structure" })).toBeVisible();
+  await page.getByRole("button", { name: "Structure" }).click();
+  await page.getByRole("menuitem", { name: "Earliest drop first" }).click();
+  await expect(page.getByRole("columnheader", { name: "Structure" })).toHaveAttribute("aria-sort", "ascending");
+});

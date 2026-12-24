@@ -30,8 +30,9 @@ Answer with ONE JSON object:
  {"reply": "...", "actions": [...]}              to answer.
 Filters (all optional): q (words), genre, mood, camelot (list like ["8A","9A"]), label,
  kind ("audio"/"video"), vocal ("Vocal"/"Inst"), and _min/_max of year, bpm, energy (1-10),
- rating (0-5), intro (bars), e.g. "bpm_min": 122.
- sort: artist title bpm camelot energy year rating added. limit up to 60.
+ rating (0-5), intro and outro (bars), e.g. "bpm_min": 122.
+ sort: artist title bpm camelot energy year rating added intro outro
+ drop_sec (when the first drop comes). limit up to 60.
 Actions (at most 4):
  {"type":"show","label":"...","filters":{...}}                        open the library filtered
  {"type":"crate","label":"...","name":"...","tracks":[ids]}           new Serato crate, in this order

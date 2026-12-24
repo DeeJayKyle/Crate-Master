@@ -66,6 +66,12 @@ export function LibraryPage({ nav }: { nav: Nav }) {
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [edit, setEdit] = useState<Track[] | null>(null);
   const [current, setCurrent] = useState<Track | null>(null);
+  const [from, setFrom] = useState<{ sec: number }>();
+  /** Opens a track; with a time, it plays from there. */
+  const openTrack = (t: Track | null, sec?: number) => {
+    setCurrent(t);
+    setFrom(sec === undefined ? undefined : { sec });
+  };
   const [mixes, setMixes] = useState(false);
   const [more, setMore] = useState(false);
   useEffect(() => {
@@ -73,9 +79,9 @@ export function LibraryPage({ nav }: { nav: Nav }) {
     setF(start.filters);
     setQ(String(start.filters.q ?? ""));
   }, [start]);
-  const play = (path: string) => ask<{ tracks: Track[] }>("library", { filters: { paths: [path] }, limit: 1 }).then((d) => d?.tracks[0] && setCurrent(d.tracks[0]));
+  const play = (path: string, sec?: number) => ask<{ tracks: Track[] }>("library", { filters: { paths: [path] }, limit: 1 }).then((d) => d?.tracks[0] && openTrack(d.tracks[0], sec));
   useEffect(() => {
-    if (start?.play && was === null) play(start.play);
+    if (start?.play && was === null) play(start.play, start.at);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [start]);
   useEffect(() => {
@@ -121,7 +127,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
     openMenu(
       at,
       [
-        one && { label: "Play and check cues", icon: Play, go: () => setCurrent(t) },
+        one && { label: "Play and check cues", icon: Play, go: () => openTrack(t) },
         { label: "Edit tags…", icon: PencilLine, hint: "Enter", go: () => (one ? setEdit([t]) : editAll()) },
         { node: <Stars value={one ? t.rating : 0} label="Rate" onChange={(n) => { closeMenu(); info(paths, { rating: n }); }} /> },
         "-",
@@ -170,7 +176,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
           Not connected: {facets.data.folders.filter((d) => !d.online).map((d) => d.path).join(", ")}. Its tracks stay listed.
         </Callout>
       )}
-      {shown && <Inspector key={shown.path} track={shown} onClose={() => setCurrent(null)} onTags={() => setEdit([shown])} onPlay={play} />}
+      {shown && <Inspector key={shown.path} track={shown} from={from} onClose={() => openTrack(null)} onTags={() => setEdit([shown])} onPlay={play} />}
       {facets.data?.scanned && (
         <div className="card">
           <div className="row">
@@ -315,9 +321,9 @@ export function LibraryPage({ nav }: { nav: Nav }) {
               current={current?.path}
               sort={sort[0]}
               desc={sort[1]}
-              onSort={(c) => setSort([c, sort[0] === c ? !sort[1] : ["rating", "energy", "year"].includes(c)])}
+              onSort={(c, desc) => setSort([c, desc ?? (sort[0] === c ? !sort[1] : ["rating", "energy", "year"].includes(c))])}
               onRate={(t, n) => info([t.path], { rating: n })}
-              onOpen={setCurrent}
+              onOpen={openTrack}
               onEdit={(t) => setEdit([t])}
               onMenu={menu}
             />
