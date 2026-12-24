@@ -141,16 +141,22 @@ def _sqlite_error():
 
 
 _catalog_store: list[CatalogStore] = []
+_catalog_lock = threading.Lock()
 
 
 def catalog() -> CatalogStore:
-    if not _catalog_store or _catalog_store[0].folder != CONFIG_DIR:
-        for old in _catalog_store:
-            old.close()
-        _catalog_store[:] = [CatalogStore(CONFIG_DIR)]
-        import atexit
-        atexit.register(_catalog_store[0].close)
-    return _catalog_store[0]
+    now = _catalog_store[0] if _catalog_store else None
+    if now is None or now.folder != CONFIG_DIR:
+        with _catalog_lock:  # several workers may be the first to ask
+            now = _catalog_store[0] if _catalog_store else None
+            if now is None or now.folder != CONFIG_DIR:
+                if now:
+                    now.close()
+                now = CatalogStore(CONFIG_DIR)
+                _catalog_store[:] = [now]
+                import atexit
+                atexit.register(now.close)
+    return now
 
 
 def _catalog_cache_get(key: str) -> list | None:

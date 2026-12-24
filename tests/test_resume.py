@@ -55,9 +55,12 @@ def place(tmp_path, monkeypatch):
 
 def at(e, stage, current):
     """Wait until Autopilot is at this song of this stage."""
-    e.next(lambda m: m.get("kind") == "autopilot_stage" and m["data"]["n"] == stage
-           and m["data"]["status"] == "running", 60)
-    e.next(lambda m: m.get("event") == "progress" and (m.get("current") or 0) >= current, 60)
+    def when(pred):
+        m = e.next(lambda m: pred(m) or m.get("event") == "task_finished", 60)
+        assert m.get("event") != "task_finished", (m["status"], m["error"], logs(e)[-3000:])
+    when(lambda m: m.get("kind") == "autopilot_stage" and m["data"]["n"] == stage
+         and m["data"]["status"] == "running")
+    when(lambda m: m.get("event") == "progress" and (m.get("current") or 0) >= current)
 
 
 def finished(e, status="done"):
