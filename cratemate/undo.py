@@ -380,6 +380,8 @@ def _describe_action(a: dict) -> str:
         return f"restore {what} on {Path(a['path']).name}"
     if t == "sections":
         return f"restore the sections of {Path(a['path']).name}"
+    if t == "taught":
+        return "forget the genre you gave this artist"
     if t == "playlist":
         return f"restore playlist {Path(a['path']).name}"
     if t == "serato_db":
@@ -418,6 +420,8 @@ def _undo_one(a: dict) -> str | None:
         return _undo_auto_cues(a)
     if t == "sections":
         return _undo_sections(a)
+    if t == "taught":
+        return _undo_taught(a)
     if t in ("crate", "playlist"):
         return _undo_crate(a)
     if t == "serato_db":
@@ -540,8 +544,9 @@ def undo_last_operation(keep_stages: int = 0, yes: bool = False) -> None:
 def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
-    global _undo_sections
+    global _undo_sections, _undo_taught
     from .tracksense import _undo_sections
+    from .evidence import _undo_taught
     global _after_changes, _undo_auto_cues, _undo_crate, _undo_serato_db, serato_running, \
         undo_own_crates, undo_serato_patches
     from .dj_export import _after_changes, _undo_auto_cues, _undo_crate, serato_running

@@ -202,3 +202,49 @@ def test_sections_share_the_phrases_of_the_track():
     assert starts(0, 8.6, 40.9, 57.2) == [0, 4, 20, 28]                 # the phrases start at bar 4
     changes = [1.0 if i == 26 else 0.0 for i in range(72)]              # clearly heard two bars later
     assert cm.snap_sections([{"start_sec": x} for x in (0, 16, 51, 64)], downs, changes) == [0, 8, 26, 32]
+
+
+# ── the second listen ──
+
+MISHEARD = {**ANSWER, "sections": [part("Intro", 0, 15.7, 3), part("Groove", 15.7, 48.6, 6, True),
+                                   part("Drop", 48.6, 63.2, 6), part("Buildup", 63.2, 96.9, 9), part("Outro", 96.9, 127.5, 4)]}
+
+
+def test_a_doubtful_change_is_listened_to_again(lib, google):
+    # Drop and buildup are mixed up: the "drop" has less beat than the groove before it.
+    def clips(g):
+        return [p for p in g.calls[1]["body"]["contents"][0]["parts"] if "inlineData" in p]
+    again = [{"clip": n, "change_sec": 12.0, "clear": True, "before": "Groove", "after": "Buildup"} for n in range(1, 7)]
+    g = google(Reply(MISHEARD), Reply(again))
+    marks = {m["label"]: m["bar"] for m in cm.analyze_tracksense(lib / "A - B.mp3")["marks"]}
+    assert len(g.calls) == 2 and 1 <= len(clips(g)) <= cm.hybrid.AGAIN_CLIPS
+    assert all(base64.b64decode(c["inlineData"]["data"])[:4] == b"OggS" for c in clips(g))
+    assert "24.0" not in marks and "Buildup" in marks
+
+
+def test_what_sounds_right_is_not_asked_twice(lib, google):
+    g = google(Reply(ANSWER))
+    heard(lib)
+    assert len(g.calls) == 1
+
+
+@pytest.mark.parametrize("reply", [Reply(status=503), Reply("not json"), Reply([{"clip": 99}]), Reply({"clip": 1}),
+                                   Reply([{"clip": 1, "change_sec": "x", "clear": True}])])
+def test_the_first_answer_stands_when_the_second_fails(lib, google, reply):
+    google(Reply(MISHEARD), reply)
+    ts = cm.analyze_tracksense(lib / "A - B.mp3")
+    assert ts["version"] == cm.HYBRID_VERSION and len(ts["marks"]) == 5
+
+
+def test_second_answers_move_and_rename():
+    first = ANSWER["sections"]
+    out = cm.take_second_answers(first, {2: {"sec": 44.0, "before": "Groove", "after": "Drop"},
+                                         3: {"sec": 200.0, "before": "Buildup", "after": "Drop"}}, wrong=[3])
+    assert out[2]["start_sec"] == out[1]["end_sec"] == 44.0 and out[2]["label"] == "Buildup"
+    assert out[3]["start_sec"] == 63.2                                   # outside its neighbours: not believed
+    assert first[2]["start_sec"] == 48.6
+
+
+def test_the_genre_it_hears_is_kept(lib, google):
+    google(Reply({**ANSWER, "genre": "Tech House"}))
+    assert cm.analyze_tracksense(lib / "A - B.mp3")["heard_genre"] == "Tech House"

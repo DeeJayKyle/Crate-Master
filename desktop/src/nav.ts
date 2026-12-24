@@ -18,7 +18,7 @@ export const PAGES: PageDef[] = [
   { id: "songs", title: "Compare a song list", short: "Which songs of a list you have, and where to get the rest.", icon: ListChecks, tasks: ["compare_songs"] },
   { id: "playlists", title: "Playlist links", short: "Spotify and YouTube playlists as Serato crates.", icon: Link, tasks: ["playlist", "playlists_refresh", "spotify_login"] },
   { id: "library", title: "Browse library", short: "Search, sort, rate, label and edit your tracks.", icon: Library, tasks: ["scan", "edit_tags"] },
-  { id: "health", title: "Library health", short: "What is missing or broken, with the tool that fixes it.", icon: HeartPulse },
+  { id: "health", title: "Library health", short: "What is missing or broken, with the tool that fixes it.", icon: HeartPulse, tasks: ["settle_tags"] },
   {
     id: "crates",
     title: "Crate Studio",

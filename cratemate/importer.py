@@ -16,6 +16,7 @@ from .core import (
 )
 from .media import MUSIC_EXTENSIONS, VIDEO_EXTENSIONS, open_media
 from .names import parse_filename, smart_title
+from .evidence import keep_what_fits, note_doubts
 from .undo import _fmt_size, _new_trash_session, UndoLog, _save_undo, move_to_trash, tag_snapshot
 from .db import _music_files, save_catalog_cache
 from .audio_quality import _check_numpy
@@ -23,7 +24,7 @@ from .loudness import (
     OTHER_SOUND, quality_rank, quality_text, sound_groups, sound_similarity,
 )
 from .taggers import (
-    CATALOG_CANONICAL_CONF, LookupAhead, gemini_fix_names, lookup_tags, report_source_stats,
+    CATALOG_CANONICAL_CONF, LookupAhead, gemini_fix_names, report_source_stats,
     reset_source_stats, stop_google_prefetch,
 )
 
@@ -142,7 +143,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
                 artist=artist, title=title, mix=mix)
         return None
 
-    # ── 2. Tags: every source asked at once; the first to answer wins ──────
+    # ── 2. Tags: every source asked at once; two must agree ────────────────
     # Genre, year, artist and title come from the sources (plus cover art).
     art_data = None
     genre = UNSORTED_GENRE
@@ -160,8 +161,8 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
         else:
             print(f"    {name}:  no match")
 
-    match = (ahead.get(filepath, artist, title, _log_source) if ahead
-             else lookup_tags(artist, title, log=_log_source))
+    match = (ahead.get(filepath, artist, title, mix, _log_source) if ahead
+             else LookupAhead._look(filepath, artist, title, mix, _log_source))
     sources = dict(match["from"]) if match else {}
     if match:
         got = match["from"]
@@ -279,6 +280,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
         print(f"    Warning: couldn't write tags: {e}")
         if stats:
             stats.errors += 1
+    note_doubts(dest_path, match)
     _report("import_file", file=filepath.name, status="imported",
             artist=artist, title=title, mix=mix, genre=genre,
             art=bool(art_data), dest=str(dest_path), sources=sources, year=year or "")
@@ -333,7 +335,7 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
         name = _library_filename(a, t, m, f.suffix.lower())
         if (dest_dir / name).exists() or (dest_dir / name).with_suffix(".mp3").exists():
             return None
-        return a, t
+        return a, t, m
 
     undo_actions: list[dict] = UndoLog("Import")
     ahead = LookupAhead(files, _upcoming)
@@ -449,8 +451,8 @@ def library_names(filepath: str | Path) -> tuple[str, str, str]:
     return "" if artist.lower() == "unknown artist" else artist, title, mix
 
 
-def _apply_tags(filepath: Path, names: tuple[str, str, str], match: dict | None, dry_run: bool,
-                undo_actions: list[dict], sync: bool = False, fill: bool = False) -> str:
+def _write_match(filepath: Path, names: tuple[str, str, str], match: dict, dry_run: bool,
+                 undo_actions: list[dict], sync: bool = False, fill: bool = False) -> str:
     """Write what the sources found into one file and rename it to match.
     ``sync``: the artist and title tags must follow ``names`` even when no
     source corrects them; ``fill``: what the file says already stays. Returns "updated", "good", "none" or "failed"."""
@@ -460,7 +462,6 @@ def _apply_tags(filepath: Path, names: tuple[str, str, str], match: dict | None,
     except Exception as e:
         print(f"    Error reading file: {e}")
         return "failed"
-    match = dict(match or {})
     if fill and match:
         if (mf.genre or "").strip() not in ("", UNSORTED_GENRE):
             match["genre"] = ""
@@ -468,6 +469,7 @@ def _apply_tags(filepath: Path, names: tuple[str, str, str], match: dict | None,
             match["year"] = ""
         if artist:  # the names stay, and so does the file name
             match["artist"] = match["title"] = ""
+    keep_what_fits(filepath, mf, match)
     # Artist/title: only a source's confident correction (see lookup_tags).
     new_artist = match.get("artist") or artist
     new_base_title = match.get("title") or title_clean
@@ -574,13 +576,25 @@ def _apply_tags(filepath: Path, names: tuple[str, str, str], match: dict | None,
     return "updated"
 
 
+def _apply_tags(filepath: Path, names: tuple[str, str, str], match: dict | None, dry_run: bool,
+                undo_actions: list[dict], sync: bool = False, fill: bool = False) -> str:
+    """_write_match(), and what is doubtful in it goes on the list to check."""
+    match, at = dict(match or {}), len(undo_actions)
+    if match.get("doubts"):
+        match["doubts"] = dict(match["doubts"])
+    status = _write_match(filepath, names, match, dry_run, undo_actions, sync, fill)
+    if not dry_run and status != "failed":
+        note_doubts(next((Path(a["dest"]) for a in undo_actions[at:] if a["type"] == "rename"), filepath), match)
+    return status
+
+
 def fix_tags(library_dir: str | Path, dry_run: bool = False, files: list[Path] | None = None,
              names: dict | None = None, sync=(), fill: bool = False, ready=None) -> dict:
     """Update genre, year, artist and title (and missing cover art) from the
     tag sources.
 
-    Every switched-on source is asked at once; the first to answer tags the
-    file. Artist and title change only on a confident match (casing,
+    Every switched-on source is asked at once; what two of them agree on tags
+    the file (see lookup_tags). Artist and title change only on a confident match (casing,
     punctuation, full credits), and the file is renamed to match, keeping its
     mix. An empty album is filled in. Never touches: duration, BPM, key, track
     number — DJ software analyses those.
@@ -616,12 +630,12 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False, files: list[Path] |
     found: dict[str, dict | None] = {}
 
     progress = _start_progress(len(files), "Fixing tags")
-    ahead = LookupAhead(files, lambda f: who(f)[:2])
+    ahead = LookupAhead(files, who)
     try:
         for i, filepath in enumerate(files, 1):
             progress.set_message(f"Fixing {filepath.name[:40]}")
             print(f"\n  {filepath.name}")
-            match = ahead.get(filepath, *who(filepath)[:2])
+            match = ahead.get(filepath, *who(filepath))
             found[str(filepath)] = match
             at = len(undo_actions)
             counts[_apply_tags(filepath, who(filepath), match, dry_run, undo_actions,

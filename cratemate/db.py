@@ -26,11 +26,11 @@ CATALOG_CACHE_MAX = 5000                # entries kept (newest win)
 TRACKSENSE_CACHE_PREFIX = "tracksense:"
 TRACKSENSE_CACHE_MAX = 200000            # song analyses: two entries per track
 # Analyses, sound fingerprints, and what is known about artists and moods.
-_KEPT_LONG = (TRACKSENSE_CACHE_PREFIX, "sound:", "origin:", "mood:", "care:")
+_KEPT_LONG = (TRACKSENSE_CACHE_PREFIX, "sound:", "origin:", "mood:", "care:", "genre-of:", "cue-style:", "cues-by-us:")
 _CATALOG_KEEP_FIELDS = ("trackName", "artistName", "albumArtist", "collectionName", "albumId",
                         "artistId", "untrusted", "videoId", "official", "peerIds",
                         "albumType", "primaryGenreName", "country", "mood", "channel", "videoTitle", "releaseDate",
-                        "artworkUrl", "tags", "released", "published")
+                        "artworkUrl", "tags", "released", "published", "length", "peerAlbums")
 
 
 class CatalogStore:
@@ -58,6 +58,9 @@ class CatalogStore:
                     key TEXT PRIMARY KEY, t INTEGER, data TEXT) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS failed_tags(
                     path TEXT PRIMARY KEY, missing TEXT, reason TEXT, tries INTEGER, t INTEGER);
+                CREATE TABLE IF NOT EXISTS doubts(
+                    path TEXT, field TEXT, now TEXT, options TEXT, why TEXT, done INTEGER, t INTEGER,
+                    PRIMARY KEY(path, field));
             """)
             self._con = con
             self._import_json()
@@ -385,6 +388,11 @@ def fold_bpm(bpm: float, genre: str = "") -> float:
     that really is fast (Drum & Bass, Hardcore, Singeli) keeps its tempo."""
     low, high = get_bpm_range()
     fast = re.search(r"drum & bass|dnb|jungle|jump up|neurofunk|hard|gabber|singeli|psytrance", genre, re.I)
+    if fast and 75 <= bpm <= 100 and re.search(r"drum & bass|dnb|jungle|jump up|neurofunk", genre, re.I):
+        return round(bpm * 2, 2)  # these are never as slow as half of it
+    if re.search(r"r&b|\bsoul|reggae\b|\broots|lovers rock|\bdub\b|zouk|kizomba|ballad|blues|gospel", genre, re.I) \
+            and "bpm_range" not in load_config() and 125 <= bpm <= 170:
+        return round(bpm / 2, 2)  # nobody dances to these at that speed
     while bpm and bpm < low:
         bpm *= 2
     while bpm and bpm > high and not fast:
@@ -689,11 +697,14 @@ _EDIT_FIELDS = {"artist": "artist", "title": "title", "album": "album", "genre":
 
 
 def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = False,
-              operation: str = "Edit tags") -> int:
+              operation: str = "Edit tags", learn: bool = False) -> int:
     """Write chosen tag values: {path: {field: value}}. With ``rename`` the
     file name follows artist and title (its mix is kept). An "art" value is
-    the address of a cover."""
+    the address of a cover. ``learn``: the user chose these values, so no source changes them
+    again, and a corrected genre is used for the artist's other songs."""
+    from .evidence import same_artist_doubts, teach_genre, user_set
     undo: list[dict] = []
+    taught: dict[tuple, None] = {}
     done = 0
     progress = _start_progress(len(changes), operation)
     try:
@@ -730,6 +741,8 @@ def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = Fa
                     if a:
                         name = _library_filename(a, t, mix, path.suffix, path.parent)
                 if not new and not art and (not name or name == path.name):
+                    if learn and not dry_run:
+                        user_set(p, mf, values)
                     continue
                 _report("tag_change", file=path.name, path=p, dry_run=dry_run, changes=[
                     {"field": f, "old": _field_text(getattr(mf, f, None)),
@@ -737,6 +750,7 @@ def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = Fa
                 done += 1
                 if dry_run:
                     continue
+                old_genre = mf.genre or ""
                 if new or art:
                     snap = tag_snapshot(mf, fields=tuple(new), with_art=bool(art))
                     for f, v in new.items():
@@ -745,6 +759,13 @@ def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = Fa
                         mf.art = art
                     mf.save()
                     undo.append({"type": "tags", "path": p, **snap})
+                if learn:
+                    user_set(p, mf, values)
+                    if "genre" in new:
+                        lesson = teach_genre(mf.artist or artist, old_genre, new["genre"] or "")
+                        if lesson:
+                            undo.append(lesson)
+                            taught[mf.artist or artist, old_genre, new["genre"]] = None
                 if name and name != path.name:
                     dest = _safe_rename(path, name)
                     if dest is None:
@@ -758,6 +779,9 @@ def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = Fa
     finally:
         _end_progress(progress)
         _save_undo(operation, undo)
+    more = sum(same_artist_doubts(*t, but=changes) for t in taught)
+    if more:
+        print(f"  {more} other song(s) by the same artist had that genre too: see “Check these tags”")
     print(f"  {'Would change' if dry_run else 'Changed'} {done} file(s)")
     return done
 

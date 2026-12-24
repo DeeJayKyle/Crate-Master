@@ -27,6 +27,7 @@ export interface AppState {
   history: { operation: string; timestamp: string; count: number; stages?: { stage: string; count: number }[] }[];
   autopilot: AutopilotSettings;
   failed_tags: number;
+  doubts: number;
   trash: { files: number; bytes: number };
   serato: { found: boolean; follow: boolean; waiting: number };
   music_folders: { path: string; online: boolean }[];

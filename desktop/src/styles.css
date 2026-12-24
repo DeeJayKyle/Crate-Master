@@ -2973,3 +2973,24 @@ tr.rejected td {
     animation: none;
   }
 }
+
+/* ── tags to check ── */
+.check-tags {
+  max-height: 420px;
+  overflow-y: auto;
+}
+.check-tags .segmented {
+  flex-wrap: wrap;
+  max-width: 60%;
+}
+.check-tags .link {
+  display: block;
+  max-width: 100%;
+}
+.check-tags .segmented button.on {
+  background: var(--accent);
+  color: #fff;
+}
+.check-tags .segmented button.on .muted {
+  color: inherit;
+}

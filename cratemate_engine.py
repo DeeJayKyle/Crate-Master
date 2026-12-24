@@ -196,7 +196,8 @@ TASKS = {
     "scan": (lambda o: cm.scan_library(), "Scan library"),
     "edit_tags": (lambda o: cm.edit_tags(
         o.get("changes") or {}, bool(o.get("dry_run")), bool(o.get("rename")),
-        str(o.get("operation") or "Edit tags")), "Edit tags"),
+        str(o.get("operation") or "Edit tags"), learn=True), "Edit tags"),
+    "settle_tags": (lambda o: cm.settle_doubts(o.get("choices") or [], bool(o.get("dry_run"))), "Check tags"),
     "serato_backup": (lambda o: cm.backup_serato_now(_library(o)), "Back up Serato"),
     "serato_restore": (lambda o: cm.restore_serato_backup(o.get("file")), "Restore Serato backup"),
     "crate_create": (lambda o: _crate(o, action="create"), "New crate"),
@@ -259,7 +260,7 @@ RESUMABLE = {"look_after", "autopilot", "watch_import", "retry_failed", "loudnes
              "crate_repair_missing", "folders_to_crates", "crates_to_folders", "moods", "sound", "link_countries"}
 
 # After these the library says something else, and the crates CrateMate made follow at once.
-CHANGES_LIBRARY = {"look_after", "scan", "edit_tags", "fix_tags", "retry_failed", "ai_genres", "batch_rename", "moods",
+CHANGES_LIBRARY = {"look_after", "scan", "edit_tags", "settle_tags", "fix_tags", "retry_failed", "ai_genres", "batch_rename", "moods",
                    "autopilot", "import", "dedup", "convert_flac", "tracksense_apply", "undo", "link_countries"}
 
 
@@ -380,6 +381,7 @@ class Engine:
                        "waiting": cm.serato_queue_size()},
             "music_folders": [{"path": str(f), "online": f.is_dir()} for f in cm.music_folders()],
             "autopilot": cm.get_autopilot_settings(),
+            "doubts": cm.catalog().run("SELECT count(*) FROM doubts WHERE done=0")[0][0],
             "failed_tags": cm.catalog().run("SELECT count(*) FROM failed_tags")[0][0],
             "watch": {**cm.get_watch_settings(), "new": self.watch_new},
             "spotify": bool(cm._spotify_state().get("refresh")),
@@ -637,6 +639,9 @@ class Engine:
             target.mkdir(parents=True, exist_ok=True)
         cm.open_folder(target)
         return {"ok": target.exists()}
+
+    def m_doubts(self, p):
+        return cm.doubts()
 
     def m_failed_tags(self, p):
         return cm.failed_tags()

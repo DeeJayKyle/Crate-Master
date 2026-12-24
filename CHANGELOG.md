@@ -1,9 +1,26 @@
 # Changelog
 
-## v3.3.0 — Faster, never loses its place, and fixes problems by itself
+## v3.3.0 — Faster, more precise, and fixes problems by itself
+
+### Tags you can trust
+- **Two sources must agree.** Google, YouTube Music and YouTube are compared for genre and year. Where they contradict each other, Google searches again, is told what each one says, and decides from the pages it finds.
+- **The year is that of the first release,** not of a remaster, a best-of or an upload. A remix gets the year the remix came out.
+- **The right recording.** Live, karaoke, sped-up and other takes no longer pass their tags on, and the length of your file helps to tell versions apart.
+- **Genres are checked against the sound.** A House track at 174 BPM is questioned, and Gemini also says what genre it hears.
+- **Doubtful tags wait in one short list,** “Check these tags” in Library health. They fill an empty tag, but never replace one you have. What you pick stays.
+- **It learns from you.** A genre you correct is used for the artist's other songs too.
+
+### More precise cues
+- **Songs that were cut or edited** get an exact beat grid for each part, so cues stay on the beat after the cut. In a test with 45 songs marked by people, the bars were right in 40 instead of 37.
+- **Half and double speed** also go by genre: R&B, soul or reggae isn't counted at 134 BPM, and Drum & Bass isn't counted at 87.
+- **A second listen where it matters.** Your PC checks what Gemini hears against the drums, bass and changes it measures. Where they don't fit, Gemini gets a few bars around the change again and picks the exact spot.
+- **Your own style.** After five songs with cues you set yourself, new songs get theirs on the same pads and places.
+- Songs analysed before keep their sections.
+
+### Faster, and it never loses its place
 
 - **Pause and go on later.** Every long task has a Pause button. After closing the app, a crash or a power cut, CrateMate goes on where it stopped, and what was done before stays one step you can undo.
-- **Auto-Cue does about half the work per song.** Three short parts are enough to find the beat of a song with a steady tempo; when they leave any doubt, the whole song is heard as before. In a test with 45 songs marked by people, the bars were right as often as before. Autopilot also listens to songs while it still searches tags for others.
+- **Auto-Cue does about half the work per song.** Three short parts are enough to find the beat of a song with a steady tempo; when they leave any doubt, the whole song is heard as before. Autopilot also listens to songs while it still searches tags for others.
 - **Tags are found faster, and songs aren't left out.** Google is asked about several songs in one request. At its limit, CrateMate slows down instead of giving up, and songs that were missed are tried again later by themselves.
 - **Library health fixes what it finds.** Damaged files are repaired where the sound can be saved, and missing names, genres, years and covers are filled in. What you entered yourself is never changed. What can't be repaired is listed with the reason.
 - **Songs missing from Serato crates are found by themselves,** on all your drives. When several files could be the right one, Gemini helps choose, and the length must match too.

@@ -1,6 +1,8 @@
 """From what the models hear (neural.py) to a track's grid, bars, sections,
 energy and vocal strip. Everything here is plain arithmetic on their output."""
 
+import math
+
 SR = 44100
 FPS = 100                 # the resolution loudness is measured at
 VOCAL_GATE_DB = -38       # quieter than this under the loudest moment: no vocal
@@ -72,6 +74,108 @@ def _straight_line(beats):
     return best
 
 
+def _off_line(t, first: float, period: float):
+    import numpy as np
+    return np.abs(t - first - np.round((t - first) / period) * period)
+
+
+def _pieces(beats, least: int = 24) -> list[list[float]]:
+    """[first, period, start, end] of each stretch whose beats lie on a line of its own."""
+    import numpy as np
+    usual = float(np.median(np.diff(beats)))
+    found, s = [], 0
+    while s < len(beats) - least:
+        part = beats[s:s + least]
+        i = np.cumsum(np.append(0, np.round(np.diff(part) / usual)))
+        if len(np.unique(i)) < least * 0.6:
+            s += 4
+            continue
+        per, first = np.polyfit(i, part, 1)
+        ok = _off_line(part, first, per) < 0.03
+        if ok.mean() < 0.85 or abs(per / usual - 1) > 0.08:
+            s += 2
+            continue
+        per, first = np.polyfit(np.round((part - first) / per)[ok], part[ok], 1)
+        e = s + least
+        while e < len(beats) and (_off_line(beats[e:e + 12], first, per) < 0.04).mean() >= 0.5:
+            e = min(len(beats), e + 4)
+            part = beats[s:e]
+            ok = _off_line(part, first, per) < 0.04
+            per, first = np.polyfit(np.round((part - first) / per)[ok], part[ok], 1)
+        while e < len(beats) and _off_line(beats[e], first, per) < 0.04:
+            e += 1  # up to the very cut
+        on = np.flatnonzero(_off_line(beats[s:e], first, per) < 0.04) + s
+        found.append([float(first), float(per), float(beats[on[0]]), float(beats[on[-1]])])
+        s = int(on[-1]) + 1
+    out: list[list[float]] = []
+    for q in found:  # a short disturbance doesn't end a stretch
+        if out and max(_off_line(np.array(q[2:]), *out[-1][:2])) < 0.045:
+            out[-1][3] = q[3]
+        else:
+            out.append(q)
+    return out
+
+
+def _spliced_grid(beats, mix, duration: float, rate: int):
+    """(beats, bpm) of a track with one tempo whose beats were moved here and there, by an
+    edit or an effect: every stretch gets its own exact grid. None when the tempo itself
+    moves, as when people play."""
+    import numpy as np
+    parts = _pieces(beats)
+    long = [q for q in parts if q[3] - q[2] >= 20]
+    if not long or sum(q[3] - q[2] for q in parts) < 0.6 * (beats[-1] - beats[0]):
+        return None
+    period = float(np.average([q[1] for q in long], weights=[q[3] - q[2] for q in long]))
+    bpm = 60 / period
+    if abs(bpm - round(bpm * 2) / 2) < 0.12:
+        bpm = round(bpm * 2) / 2
+        period = 60 / bpm
+    if any(abs(q[1] / period - 1) * (q[3] - q[2]) / 2 > 0.04 for q in long):
+        return None  # the shared tempo would run away from the music
+    out: list[float] = []
+    for q in parts:
+        mine = beats[(beats >= q[2]) & (beats <= q[3])]
+        middle = (q[2] + q[3]) / 2
+        first = middle + float(np.median((mine - middle + period / 2) % period - period / 2))
+        first = _on_the_hits(mix, rate, first, period, q[2] - 0.05, q[3] + 0.05)
+        t = first + period * np.arange(math.ceil((q[2] - first) / period - 0.2),
+                                       math.floor((q[3] - first) / period + 0.2) + 1)
+        if not out:
+            t = np.concatenate([np.arange(t[0] - period, -0.03, -period)[::-1], t])
+        elif t[0] - out[-1] < 0.6 * period:
+            t = t[1:]
+        else:  # the few beats between two stretches
+            gap = t[0] - out[-1]
+            n = max(1, round(gap / period))
+            out += [out[-1] + gap * i / n for i in range(1, n)]
+        out += list(t)
+    out += list(np.arange(out[-1] + period, duration, period))
+    return np.maximum(np.asarray(out), 0.0), round(bpm, 3)
+
+
+def _on_the_hits(mix, rate: int, first: float, period: float, start: float = 0.0, end: float = 1e9) -> float:
+    """``first`` moved to where the hits really start. The beat curve has 20 ms steps;
+    the sound itself says it exactly."""
+    import numpy as np
+    hop = 128 * rate // SR
+    x = mix[max(0, int(start * rate)):max(0, int(min(end, len(mix) / rate) * rate))]
+    x = x.astype(np.float32) / (32768.0 if mix.dtype.kind == "i" else 1.0)
+    n = len(x) // hop
+    if n < 100:
+        return first
+    level = np.log10((np.diff(x[:n * hop], prepend=0).reshape(n, hop) ** 2).mean(axis=1) + 1e-7)
+    jump = np.maximum(np.diff(level, prepend=level[0]), 0)
+    at = (np.arange(n) + 0.5) * hop / rate + max(0, int(start * rate)) / rate
+    phase = (at - first + period / 2) % period - period / 2
+    near = np.abs(phase) < 0.04
+    bins = np.round((phase[near] + 0.04) / 0.002).astype(int)
+    curve = np.bincount(bins, jump[near], 41) / np.maximum(np.bincount(bins, minlength=41), 1)
+    curve = np.convolve(curve, [0.25, 0.5, 0.25], "same")
+    if curve.max() > 2.5 * np.median(curve):
+        first += (int(np.argmax(curve)) * 0.002 - 0.04)
+    return first
+
+
 def beat_grid(beat_odds, mix, duration: float, rate: int = SR):
     """(beat times, bpm, steady). A steady track gets one exact grid, like the
     grids DJ software uses; a drifting one keeps its beats as heard."""
@@ -81,6 +185,9 @@ def beat_grid(beat_odds, mix, duration: float, rate: int = SR):
         raise ValueError("no steady beat found")
     first, period, share = _straight_line(beats)
     if share < 0.8:
+        spliced = _spliced_grid(beats, mix, duration, rate)
+        if spliced:
+            return *spliced, False
         # Fill the holes, so that bars can be counted.
         gap = float(np.median(np.diff(beats)))
         full = [beats[0]]
@@ -98,20 +205,7 @@ def beat_grid(beat_odds, mix, duration: float, rate: int = SR):
         bpm = round(bpm * 2) / 2
         period = 60 / bpm
         first = middle - period * round((middle - first) / period)
-    # The beat curve has 20 ms steps. The sound itself says exactly where hits start.
-    hop = 128 * rate // SR
-    x = mix.astype(np.float32) / (32768.0 if mix.dtype.kind == "i" else 1.0)
-    n = len(x) // hop
-    level = np.log10((np.diff(x[:n * hop], prepend=0).reshape(n, hop) ** 2).mean(axis=1) + 1e-7)
-    jump = np.maximum(np.diff(level, prepend=level[0]), 0)
-    at = (np.arange(n) + 0.5) * hop / rate
-    phase = (at - first + period / 2) % period - period / 2
-    near = np.abs(phase) < 0.04
-    bins = np.round((phase[near] + 0.04) / 0.002).astype(int)
-    curve = np.bincount(bins, jump[near], 41) / np.maximum(np.bincount(bins, minlength=41), 1)
-    curve = np.convolve(curve, [0.25, 0.5, 0.25], "same")
-    if curve.max() > 2.5 * np.median(curve):
-        first += (int(np.argmax(curve)) * 0.002 - 0.04)
+    first = _on_the_hits(mix, rate, first, period)
     first = first % period
     if period - first < 0.03:
         first -= period
@@ -150,8 +244,18 @@ def quick_grid(beat_odds, down_odds, spans, mix, duration: float, rate: int = SR
 
 def bar_starts(beats, down_odds):
     """Indexes of the beats that start a bar: the best path through a count of
-    four, which may skip (an extra half bar) only on strong evidence."""
+    four, which may skip (an extra half bar) only on strong evidence: more of it where
+    the beats are machine-made, but hardly any where such a track was cut."""
     import numpy as np
+    gaps = np.diff(beats)
+    usual = np.median(gaps)
+    even = np.abs(gaps / usual - 1) < 0.02
+    needs = np.full(len(beats), 9.0)
+    if even.mean() > 0.9:
+        needs[:] = 20.0
+        cut = np.flatnonzero(~even) + 1
+        needs[cut] = 2.0
+        needs[np.minimum(cut + 1, len(beats) - 1)] = 2.0
     f = np.clip(np.round(beats * 50).astype(int), 0, len(down_odds) - 1)
     around = np.stack([down_odds[np.clip(f + d, 0, len(down_odds) - 1)] for d in (-2, -1, 0, 1, 2)])
     p = 1 / (1 + np.exp(-np.clip(around.max(axis=0), -8, 8)))
@@ -163,9 +267,9 @@ def bar_starts(beats, down_odds):
     for i in range(1, n):
         come = np.roll(score, 1)          # beat 4 -> beat 1 -> beat 2 ...
         jump = int(np.argmax(score))
-        skip = come < score[jump] - 9.0
+        skip = come < score[jump] - needs[i]
         back[i] = np.where(skip, jump, (np.arange(4) - 1) % 4)
-        score = np.where(skip, score[jump] - 9.0, come) + np.where(np.arange(4) == 0, yes[i], no[i])
+        score = np.where(skip, score[jump] - needs[i], come) + np.where(np.arange(4) == 0, yes[i], no[i])
     s = int(np.argmax(score))
     count = np.zeros(n, int)
     for i in range(n - 1, -1, -1):

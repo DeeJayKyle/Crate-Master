@@ -19,6 +19,7 @@ from .genres import (
     artist_country, country_named, format_country_genre, normalize_country_genre, remember_country,
     split_country_genre,
 )
+from .evidence import remixer_of
 from .importer import _apply_tags, fix_tags, library_names
 from .moods import MOODS
 from .taggers import (
@@ -30,10 +31,6 @@ from .taggers import (
 NEEDED = ("artist", "title", "genre", "year")
 MAX_SPELLINGS = 5
 QUOTA_WAITS = (20, 60)         # seconds, when Google says "too many requests"
-_REMIXER = re.compile(r"^(.*?)(?:'s)?\s+(?:[\w-]+\s+)?(?:remix|edit|rework|bootleg|flip|refix|vip|dub)\b",
-                      re.I)
-_PLAIN_MIX = re.compile(r"^(?:original|extended|radio|club|short|long|clean|dirty|intro|outro|main|"
-                        r"dj|full|vocal|instrumental)\b", re.I)
 
 
 def missing_tags(filepath: str | Path) -> list[str]:
@@ -49,14 +46,6 @@ def missing_tags(filepath: str | Path) -> list[str]:
     if art_size(mf.art) < ART_GOOD_SIZE:
         out.append("cover")
     return out
-
-
-def remixer_of(mix: str) -> str:
-    """"Skrillex Remix" → "Skrillex"; "" for "Extended Mix"."""
-    if not mix or _PLAIN_MIX.match(mix):
-        return ""
-    m = _REMIXER.match(mix)
-    return m.group(1).strip(" -&") if m else ""
 
 
 def spellings(artist: str, title: str, mix: str = "", filepath: Path | None = None
@@ -169,6 +158,8 @@ def recover(filepath: Path, names: tuple[str, str, str], need: list[str], count=
         for f in ("genre", "year"):
             if f in left and found.get(f):
                 out[f], out["from"][f] = found[f], src.get(f, who)
+                if f in (found.get("doubts") or {}):
+                    out.setdefault("doubts", {})[f] = found["doubts"][f]
                 left.discard(f)
         if "cover" in left and found.get("art_url"):
             out["covers"] += found.get("covers") or [(found["art_url"], src.get("art_url", who))]
@@ -193,7 +184,7 @@ def recover(filepath: Path, names: tuple[str, str, str], need: list[str], count=
         if genre:
             out["genre"], out["from"]["genre"] = genre, f"other songs by {remixer or artist}"
             left.discard("genre")
-    if len(out) <= 3:
+    if not any(out.get(f) for f in ("artist", "title", "genre", "year", "art_url")):
         return None
     out["confidence"] = out["confidence"] or 0.6
     out["from"]["names"] = out["from"]["names"] or out["from"].get("genre", "")

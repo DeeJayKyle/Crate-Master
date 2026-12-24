@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ArrowRight, AudioLines, CheckCircle2, CheckSquare, Copy, Disc3, FolderOpen, HeartPulse, Library, ListFilter, ListStart, PencilLine, Play, Plus, RefreshCw, Search, Tag, WandSparkles, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, AudioLines, Check, CheckCircle2, CheckSquare, Copy, Disc3, FolderOpen, HeartPulse, Library, ListFilter, ListStart, PencilLine, Play, Plus, RefreshCw, Search, Tag, WandSparkles, X } from "lucide-react";
 import { KEPT_ASIDE } from "./engine";
 import { Nav, PageHead } from "./pages";
 import { browse, fillField, openPath, refresh, runTask, startAutopilot, toast, useStore } from "./store";
@@ -422,6 +422,73 @@ interface Health {
   crates: { name: string; file: string; missing: number }[];
 }
 
+interface Doubt {
+  path: string;
+  file: string;
+  field: "genre" | "year";
+  now: string;
+  options: { value: string; from: string }[];
+  why: string;
+}
+
+/** Tags the sources can't agree on: pick one, and it stays. */
+function CheckTags({ nav }: { nav: Nav }) {
+  const task = useStore((s) => s.task);
+  const { data } = useEngine<Doubt[]>("doubts", {}, [task?.tid]);
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  if (!data?.length) return null;
+  const id = (d: Doubt) => `${d.field}|${d.path}`;
+  const chosen = data.filter((d) => picked[id(d)]);
+  const save = (choices: { path: string; field: string; value: string }[]) => {
+    setPicked({});
+    runTask("settle_tags", { choices });
+  };
+  return (
+    <div className="card" data-testid="check-tags">
+      <div className="row">
+        <div className="card-title" style={{ margin: 0 }}>
+          Check these tags
+        </div>
+        <span className="badge amber">{data.length.toLocaleString()}</span>
+        <span className="spacer" />
+        <button className="btn" disabled={!!task || !data.some((d) => d.now)} onClick={() => save(data.filter((d) => d.now).map((d) => ({ path: d.path, field: d.field, value: d.now })))}>
+          Keep all as they are
+        </button>
+        <button className="btn primary" disabled={!!task || !chosen.length} onClick={() => save(chosen.map((d) => ({ path: d.path, field: d.field, value: picked[id(d)] })))} data-testid="check-tags-save">
+          <Check size={15} /> Save {chosen.length || ""} {chosen.length === 1 ? "choice" : "choices"}
+        </button>
+      </div>
+      <div className="card-sub">These couldn't be settled for sure. What you pick stays, and a corrected genre is used for the artist's other songs.</div>
+      <div className="check-tags">
+        {data.slice(0, 200).map((d) => (
+          <div className="checklist-item" key={id(d)} data-testid="check-tag">
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <button
+                className="link ellipsis"
+                onClick={() => {
+                  browse({ filters: { paths: [d.path] } });
+                  nav("library");
+                }}
+              >
+                {d.file}
+              </button>
+              <div className="small muted">{d.why}</div>
+            </div>
+            <div className="segmented" role="radiogroup" aria-label={`${d.field === "genre" ? "Genre" : "Year"} of ${d.file}`}>
+              {[...(d.now ? [{ value: d.now, from: "in the file now" }] : []), ...d.options].map((o, i) => (
+                <button key={o.value} role="radio" aria-checked={picked[id(d)] === o.value} title={i || !d.now ? `From ${o.from}` : "In the file now"} className={picked[id(d)] === o.value ? "on" : ""} onClick={() => setPicked((p) => ({ ...p, [id(d)]: p[id(d)] === o.value ? "" : o.value }))}>
+                  {o.value}
+                  {!i && d.now && <span className="small muted">now</span>}
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function HealthPage({ nav }: { nav: Nav }) {
   const { data } = useEngine<Health>("library_health", {});
   const facets = useEngine<Facets>("library_facets", {});
@@ -442,6 +509,7 @@ export function HealthPage({ nav }: { nav: Nav }) {
             <Stat label="Tracks" value={data.total.toLocaleString()} foot={`${app?.music_folders.length ?? 1} music folder(s)`} />
             <Stat label="Crates with missing files" value={data.crates.length} tone={data.crates.length ? "amber" : "green"} />
           </div>
+          <CheckTags nav={nav} />
           <div className="card">
             <div className="row">
               <div className="card-title" style={{ margin: 0 }}>

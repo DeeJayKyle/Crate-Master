@@ -21,7 +21,7 @@ def offline(monkeypatch):
     known = {}
     asked = []
 
-    def lookup(artist, title, want=cm.TAG_FIELDS, log=None):
+    def lookup(artist, title, want=cm.TAG_FIELDS, log=None, **about):
         asked.append((artist, title))
         hit = known.get((artist, title))
         if hit is None:

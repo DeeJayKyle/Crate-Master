@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import core, dsp, neural, structure
 from .core import (
-    AUDIO_EXTENSIONS, CONFIG_DIR, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress,
+    AUDIO_EXTENSIONS, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress,
     _path_key, _report, _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint,
     find_audio_files, get_library_dir, load_config, save_config,
 )
@@ -22,10 +22,11 @@ from .loudness import measure_loudness, true_quality
 from .db import TRACKSENSE_CACHE_PREFIX, camelot_key, catalog, fold_bpm, save_catalog_cache, user_mood
 from .crate_manager import axis_crates_for
 from .genres import artist_country, split_country_genre
+from .evidence import check_by_sound
 from .moods import classify_mood, mood_hint, mood_named
 from .hybrid import (
-    HYBRID_WORKERS, HybridUnavailable, _state_model, gemini_listen, hybrid_off, hybrid_reset, merge_sections,
-    snap_sections,
+    HYBRID_WORKERS, HybridUnavailable, _state_model, doubts, gemini_listen, hybrid_off, hybrid_reset,
+    listen_again, merge_sections, snap_sections, take_second_answers,
 )
 from .dj_export import (
     SERATO_CUE_EXTENSIONS, energy_comment, export_serato_crates,
@@ -566,11 +567,19 @@ def analyze_tracksense_hybrid(filepath: str | Path, tick=None) -> dict:
         ts = measure_track(filepath, sung=False, tick=tick)
     heard = gemini_listen(filepath, ts["duration"], ts["bpm"], tick)
     downs = ts["downbeats"]
-    bars = snap_sections(heard["sections"], downs, ts.pop("bars")["change"])
+    music = ts.pop("bars")
+    sections = heard["sections"]
+    bars = snap_sections(sections, downs, music["change"])
+    unsure = doubts(sections, downs, music, bars)
+    if unsure:
+        again = listen_again(filepath, sections, downs, ts["bpm"], unsure, bars, tick)
+        sections = take_second_answers(sections, again, unsure)
+        bars = snap_sections(sections, downs, music["change"])
     start, end = ts["trim"]
     voices = [[max(start, a), min(end, b)] for a, b in heard["vocal_segments"] if b > start and a < end]
     return {**ts, "version": HYBRID_VERSION, "model": heard["model"], "mood": heard["mood"],
-            "vocal_segments": voices, "marks": merge_sections(heard["sections"], bars, len(downs))}
+            "heard_genre": heard.get("genre", ""),
+            "vocal_segments": voices, "marks": merge_sections(sections, bars, len(downs))}
 
 
 _MEASURING = threading.Semaphore(max(1, min(6, (os.cpu_count() or 2) // 2)))
@@ -1012,6 +1021,7 @@ def generate_magic_cues(track: dict, preset: str = "automatic",
                 "offset": offset, "bar": bar, "sec": downs[bar], "color": color}
 
     if preset in CUE_PRESETS:
+        style = learned_style() if preset == "automatic" else []
         if preset == "automatic":
             # Where to mix comes first, then the big moments and the voice, then the
             # sections by weight and by how much the energy changes there.
@@ -1036,7 +1046,12 @@ def generate_magic_cues(track: dict, preset: str = "automatic",
                 continue
             if c and len(cues) < MAX_CUES and all(c["bar"] != o["bar"] for o in cues):
                 cues.append(c)
-        pinned = False
+        pinned = bool(style)
+        if style:  # your pads first; one this track has no place for gets what matters most here
+            mine = {r["slot"]: cue(r["section"], r["nth"], r["offset"]) for r in style}
+            bars = {c["bar"] for c in mine.values() if c}
+            spare = iter([c for c in cues if c["bar"] not in bars])
+            cues = [{**c, "slot": slot} for slot, own in sorted(mine.items()) if (c := own or next(spare, None))]
     else:
         cues = []
         for r in custom_cue_presets()[preset]["slots"]:
@@ -1118,19 +1133,14 @@ def learn_magic_cue_preset(source: str | Path, preset_name: str = "",
                 print(f"  {C_YELLOW}{f.name}: {e}{C_RESET}")
                 continue
             used += 1
-            for c in cues:
-                seen[c["slot"]] = seen.get(c["slot"], 0) + 1
-                for rule in _cue_rules_at(track, c["sec"]):
-                    v = votes.setdefault(c["slot"], {})
-                    v[rule] = v.get(rule, 0) + 1
+            _count_votes(votes, seen, [(c["slot"], _cue_rules_at(track, c["sec"])) for c in cues])
             progress.update(i)
     finally:
         _end_progress(progress)
         save_catalog_cache()
     slots, support = [], []
     for slot in sorted(votes):
-        # Ties go to the simplest rule: on the section's start, then nearest.
-        rule, n = min(votes[slot].items(), key=lambda kv: (-kv[1], abs(kv[0][2]), kv[0][1]))
+        rule, n = _usual_place(votes[slot])
         if used >= 4 and n / seen[slot] < 0.25:
             print(f"  Pad {slot}: no clear pattern")
             continue
@@ -1147,6 +1157,90 @@ def learn_magic_cue_preset(source: str | Path, preset_name: str = "",
     print(f"\n  {C_GREEN}Saved cue preset “{name}”{C_RESET}")
     _report("tracksense_preset", name=name, slots=slots, support=support, tracks=used)
     return {"name": name, "slots": slots, "support": support, "tracks": used}
+
+
+def _count_votes(votes: dict, seen: dict, places: list) -> None:
+    """Add one track's cues, [(pad, [rule, ...])], to the count per pad."""
+    for slot, rules in places:
+        seen[slot] = seen.get(slot, 0) + 1
+        for rule in rules:
+            v = votes.setdefault(slot, {})
+            v[tuple(rule)] = v.get(tuple(rule), 0) + 1
+
+
+def _usual_place(votes: dict) -> tuple[tuple, int]:
+    """Ties go to the simplest rule: on the section's start, then nearest."""
+    return min(votes.items(), key=lambda kv: (-kv[1], abs(kv[0][2]), kv[0][1]))
+
+
+# ── the user's own style, learned while listening ──
+#
+# Where a track has cues the user set (or moved), Auto-Cue keeps them and notes which section
+# each pad is on. Once enough tracks show a pattern, the automatic cues follow it.
+
+STYLE_TRACKS = 5                # so many tracks, before it is a habit
+_STYLE_PREFIX, _WROTE_PREFIX = "cue-style:", "cues-by-us:"
+_style: dict = {"catalog": None, "rules": []}
+
+
+def _sound_of(filepath: Path) -> str:
+    return _tracksense_cached(filepath)[0].rpartition(":")[2]
+
+
+def _places(cues: list[dict]) -> list[list]:
+    return sorted([int(c["slot"]), round(float(c["sec"]), 1)] for c in cues)
+
+
+def note_our_cues(filepath: Path, cues: list[dict]) -> None:
+    catalog()[_WROTE_PREFIX + _sound_of(filepath)] = {"t": int(time.time()), "cues": _places(cues)}
+
+
+def _set_by_user(filepath: Path, cues: list[dict]) -> bool:
+    ours = catalog().get(_WROTE_PREFIX + _sound_of(filepath))
+    if ours:
+        return len(ours["cues"]) != len(cues) or any(
+            a[0] != b[0] or abs(a[1] - b[1]) > 0.25 for a, b in zip(ours["cues"], _places(cues)))
+    # Written before CrateMate kept count: then they have its names.
+    names = "|".join(map(re.escape, [*_CUE_WEIGHT, *_POINTS]))
+    return not all(re.fullmatch(rf"(?:{names})(?: [+-] \d+)?", c.get("name") or "") for c in cues)
+
+
+def note_own_cues(filepath: Path, track: dict, cues: list[dict]) -> None:
+    """Remember where the user set the cues of this track, if it was the user."""
+    cues = [c for c in cues if c["slot"] <= MAX_CUES]
+    if len(cues) < 2 or not _set_by_user(filepath, cues):
+        return
+    catalog()[_STYLE_PREFIX + _sound_of(filepath)] = {
+        "t": int(time.time()), "places": [[c["slot"], _cue_rules_at(track, c["sec"])] for c in cues]}
+    _style["catalog"] = None
+
+
+def learned_style() -> list[dict]:
+    """The user's own pads as rules like those of a cue preset; [] while there is no habit."""
+    if _style["catalog"] is catalog():
+        return _style["rules"]
+    save_catalog_cache()
+    rows = catalog().run("SELECT data FROM cache WHERE key>=? AND key<?", (_STYLE_PREFIX, _STYLE_PREFIX + "\uffff"))
+    votes, seen, rules = {}, {}, []
+    for (data,) in rows:
+        _count_votes(votes, seen, json.loads(data).get("places") or [])
+    if len(rows) >= STYLE_TRACKS:
+        for slot in sorted(votes):
+            rule, n = _usual_place(votes[slot])
+            if n >= 3 and n >= 0.5 * seen[slot] and seen[slot] >= 0.4 * len(rows):
+                rules.append({"slot": slot, "section": rule[0], "nth": rule[1], "offset": rule[2]})
+    _style.update(catalog=catalog(), rules=rules if len(rules) > 1 else [])
+    return _style["rules"]
+
+
+def _own_first(files: list[Path]) -> list[Path]:
+    """Tracks with cues first, so that the rest of the library gets the style they show."""
+    def has(f: Path) -> bool:
+        try:
+            return bool(read_serato_cues(f))
+        except Exception:  # noqa: BLE001 — its own turn says what is wrong
+            return False
+    return files if learned_style() or len(files) < STYLE_TRACKS else sorted(files, key=lambda f: not has(f))
 
 
 def _cue_rules_at(track: dict, sec: float) -> list[tuple[str, int, int]]:
@@ -1255,6 +1349,8 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
         print("  No audio files found")
         return {"quick": {}, "tracks": 0, "failed": 0, "kept": 0, "cued": 0, "commented": 0, "crates": [],
                 "crate_error": ""}
+    if preset == "automatic" and write_cues and not overwrite_cues:
+        files = _own_first(files)
     if not quiet:  # Autopilot's later steps go on with what the first one found out
         hybrid_reset()
     now = tracksense_status()
@@ -1332,10 +1428,13 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
                     print(f"  {C_YELLOW}{ts['note'][0].upper() + ts['note'][1:]}: quick analysis on this PC instead{C_RESET}")
                 notes[ts["note"]] = notes.get(ts["note"], 0) + 1
             try:
+                can_cue = f.suffix.lower() in SERATO_CUE_EXTENSIONS
+                there = read_serato_cues(f) if can_cue else []
+                own = bool(there)
+                if own:
+                    note_own_cues(f, build_sections(ts), there)
                 track = tracksense_payload(f, ts, preset, pin_to_slots,
                                            (edits or {}).get(str(f)))
-                can_cue = f.suffix.lower() in SERATO_CUE_EXTENSIONS
-                own = bool(read_serato_cues(f)) if can_cue else False
                 track["has_cues"], track["can_cue"] = own, can_cue
                 will = write_cues and can_cue and (overwrite_cues or not own)
                 say(f"  {f.name}  {C_DIM}{track['bpm']:g} BPM · E{track['peak_energy']} · "
@@ -1349,6 +1448,7 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
                 if write_comments:
                     say(f"    comment: {track['comment_preview']}")
                 if not dry_run:
+                    check_by_sound(f, ts)
                     status = "analyzed"
                     key = _tracksense_cached(f)[0]
                     marks = ((edits or {}).get(str(f)) or {}).get("sections")
@@ -1363,6 +1463,7 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
                         if action:
                             undo_actions.append(action)
                             cued += 1
+                            note_our_cues(f, track["cues"])
                             status = "written"
                         elif result == "kept":
                             status = "kept"

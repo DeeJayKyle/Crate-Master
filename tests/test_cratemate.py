@@ -852,17 +852,26 @@ def _racers(cm, monkeypatch, answers, order, late=()):
     return finished
 
 
-def test_the_first_source_with_genre_and_year_tags_the_file(cm, monkeypatch):
-    finished = _racers(cm, monkeypatch, {
+def test_two_sources_must_agree(cm, monkeypatch):
+    _racers(cm, monkeypatch, {
         "YouTube Music": _src("YouTube Music", year="2018", art_url="ytm"),   # first, no genre
         "YouTube": _src("YouTube", genre="Tech House", year="2018"),
         "Google Search": _src("Google Search", genre="House", year="2018"),
     }, order=["YouTube Music", "YouTube"], late=["Google Search"])
     m = cm.lookup_tags("Fisher", "Losing It")
-    assert (m["genre"], m["from"]["names"], m["from"]["genre"]) == (
-        "Australian Tech House", "YouTube", "YouTube")
+    assert (m["genre"], m["year"], m["from"]["genre"]) == ("Australian Tech House", "2018", "YouTube")  # the exact one
     assert (m["art_url"], m["from"]["art_url"]) == ("ytm", "YouTube Music")
-    assert "Google Search" not in finished               # not waited for: moved on
+    assert not m.get("doubts")
+
+
+def test_agreed_tags_do_not_wait_for_the_last_source(cm, monkeypatch):
+    finished = _racers(cm, monkeypatch, {
+        "Google Search": _src("Google Search", genre="Afrobeats", year="2026"),
+        "YouTube": _src("YouTube", genre="Afrobeat", year="2025"),
+    }, order=["Google Search", "YouTube"], late=["YouTube Music"])
+    m = cm.lookup_tags("Joshua Baraka", "YoYo")
+    assert (m["genre"], m["year"], m["from"]["names"]) == ("Ugandan Afrobeat", "2025", "Google Search")
+    assert "YouTube Music" not in finished               # moved on
 
 
 def test_the_first_answer_wins_even_when_all_are_in(cm, monkeypatch):
@@ -880,14 +889,16 @@ def test_the_first_answer_wins_even_when_all_are_in(cm, monkeypatch):
     assert cm.lookup_tags("Fisher", "Losing It")["from"]["names"] == "YouTube"
 
 
-def test_google_answer_does_not_wait_for_youtube(cm, monkeypatch):
+def test_a_source_that_hangs_holds_nothing_up(cm, monkeypatch):
+    monkeypatch.setattr(cm, "AGREE_WAIT", 0.3)
+    monkeypatch.setattr(cm, "COUNTRY_WAIT", 0.3)
     finished = _racers(cm, monkeypatch, {
         "Google Search": _src("Google Search", genre="Afrobeats", year="2026"),
         "YouTube": _src("YouTube", genre="House", year="2020"),
     }, order=["Google Search"], late=["YouTube", "YouTube Music"])
     m = cm.lookup_tags("Joshua Baraka", "YoYo")
     assert (m["genre"], m["year"], m["from"]["names"]) == ("Ugandan Afrobeat", "2026", "Google Search")
-    assert finished == ["Google Search"]                 # YouTube moved on
+    assert finished == ["Google Search"]
 
 
 def test_youtube_tags_the_file_when_google_has_nothing(cm, monkeypatch):

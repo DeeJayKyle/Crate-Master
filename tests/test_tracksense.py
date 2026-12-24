@@ -634,3 +634,45 @@ def test_engine_protocol(lib, config):
         assert "L" in state.get("result", state)["cue_presets"]["custom"]
     finally:
         e.proc.kill()
+
+
+# ── the style of the cues you set yourself ──
+
+def test_automatic_cues_follow_your_own(lib, songs, club_ts, track, monkeypatch):
+    monkeypatch.setattr(cm.tracksense, "analyze_tracksense", lambda f, **k: json.loads(json.dumps(club_ts)))
+    monkeypatch.setattr(cm.tracksense, "measure_loudness", lambda f: {})
+    downs = track["downbeats"]
+    mine = [{"slot": 1, "name": "in", "sec": downs[40], "color": "#FF0000"},
+            {"slot": 5, "name": "warn", "sec": downs[32], "color": "#FF0000"}]     # 8 bars before the drop
+    sound = Path(songs[".mp3"]).read_bytes()
+    own = [lib / f"DJ - Mine {i}.mp3" for i in range(5)]
+    for i, f in enumerate(own):
+        f.write_bytes(sound + bytes([65 + i]) * 40)
+        cm.write_serato_cues(f, mine)
+    new = lib / "DJ - A new one.mp3"
+    new.write_bytes(sound + b"n" * 40)
+    before = {f: f.read_bytes() for f in own}
+    cm.auto_cue(lib)
+    assert {f: f.read_bytes() for f in own} == {f: before[f] for f in own} or all(
+        [c["sec"] for c in cm.read_serato_cues(f)] == pytest.approx([downs[40], downs[32]], abs=0.01) for f in own)
+    # The new one was cued in the same run, in the same style, on the same pads.
+    got = {c["slot"]: c["sec"] for c in cm.read_serato_cues(new)}
+    assert got == pytest.approx({1: downs[40], 5: downs[32]}, abs=0.01)
+    # A preset picked by name is that preset.
+    assert len(cm.generate_magic_cues(track, "mix_points")) > 2
+
+
+def test_our_own_cues_teach_nothing(lib, songs, club_ts, track, monkeypatch):
+    monkeypatch.setattr(cm.tracksense, "analyze_tracksense", lambda f, **k: json.loads(json.dumps(club_ts)))
+    monkeypatch.setattr(cm.tracksense, "measure_loudness", lambda f: {})
+    sound = Path(songs[".mp3"]).read_bytes()
+    for i in range(6):
+        (lib / f"DJ - {i}.mp3").write_bytes(sound + bytes([65 + i]) * 40)
+    cm.auto_cue(lib)
+    cm.auto_cue(lib)
+    assert cm.learned_style() == []
+    f = lib / "DJ - 0.mp3"
+    cues = cm.read_serato_cues(f)
+    assert not cm.tracksense._set_by_user(f, cues)
+    cues[0]["sec"] += 4                                                  # moved by hand: now it is theirs
+    assert cm.tracksense._set_by_user(f, cues)

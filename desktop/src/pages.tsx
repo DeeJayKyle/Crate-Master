@@ -337,8 +337,8 @@ export function Dashboard({ nav }: { nav: Nav }) {
           </div>
           {!health ? (
             <p className="small muted">Checked after your library was scanned.</p>
-          ) : todo.length ? (
-            todo.map((i) => (
+          ) : todo.length || app?.doubts ? (
+            [...(app?.doubts ? [{ id: "doubts", title: "Tags to check", count: app.doubts }] : []), ...todo].map((i) => (
               <div className="checklist-item" key={i.id}>
                 <span className="todo-count">{i.count.toLocaleString()}</span>
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -347,6 +347,7 @@ export function Dashboard({ nav }: { nav: Nav }) {
                 <button
                   className="btn ghost sm"
                   onClick={() => {
+                    if (i.id === "doubts") return nav("health");
                     browse({ filters: { issue: i.id } });
                     nav("library");
                   }}

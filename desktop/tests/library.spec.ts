@@ -1,4 +1,5 @@
 import { expect, Locator, Page, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -63,6 +64,34 @@ test("health lists problems and opens them", async ({ page }) => {
   await expect(page.getByTestId("fix-all")).toBeEnabled();
   await page.getByTestId("issue-no_genre").getByRole("button", { name: "Show" }).click();
   await expect(page.getByTestId("library-total")).toHaveText("4 track(s)");
+});
+
+test("a doubtful tag waits for a choice, and the choice can be undone", async ({ page }) => {
+  const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
+  execFileSync(python, ["-c", `import sys; sys.path.insert(0, sys.argv[1])
+import cratemate as cm
+f = next(f for f in cm.find_audio_files(sys.argv[2]) if "Skrillex" in f.name)
+cm.note_doubts(f, {"doubts": {"genre": {"why": "The sources name different genres", "options": [{"value": "Dubstep", "from": "Google Search"}, {"value": "Trance", "from": "YouTube"}]}}})
+cm.catalog().close()`, path.resolve(".."), lib], { env: { ...process.env, CRATEMATE_CONFIG_DIR: path.join(root, "config") } });
+  await open(page, "dashboard");
+  await page.reload();
+  await expect(page.getByText("Tags to check")).toBeVisible();
+  await open(page, "health");
+  const row = page.getByTestId("check-tag");
+  await expect(row).toContainText("The sources name different genres");
+  await expect(page.getByTestId("check-tags-save")).toBeDisabled();
+  await row.getByRole("radio", { name: "Trance" }).click();
+  await expect(page.getByTestId("check-tags-save")).toHaveText("Save 1 choice");
+  await page.getByTestId("check-tags-save").click();
+  await expect(page.getByTestId("check-tags")).toBeHidden();
+  await open(page, "library");
+  await page.getByTestId("library-search").fill("skrillex");
+  await expect(page.getByTestId("tracks")).toContainText("Trance");
+  await undo(page);
+  await open(page, "library");
+  await page.getByTestId("library-search").fill("skrillex");
+  await expect(page.getByTestId("library-total")).toHaveText("1 track(s)");
+  await expect(page.getByTestId("tracks")).not.toContainText("Trance");
 });
 
 const studio = async (page: Page) => {

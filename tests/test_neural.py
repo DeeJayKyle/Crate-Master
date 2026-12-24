@@ -418,3 +418,40 @@ def test_stem_energy_and_vocal_flags_per_section():
     assert by["Verse"]["has_vocals"] and not by["Instrumental"]["has_vocals"]
     flat = cm.build_sections({**structure.analyse(heard, mix), "bar_stems": None})
     assert flat["sections"][1]["stem_energy"] is None      # an analysis without the models
+
+
+# ── songs that were cut, and songs that are played ──
+
+def peaks_at(times, seconds, fps=50):
+    """A beat curve with a peak at each time."""
+    at = np.arange(int(seconds * fps)) / fps
+    return 12 * np.exp(-0.5 * (np.abs(at[:, None] - np.asarray(times)[None]).min(1) / 0.02) ** 2) - 6
+
+
+def test_a_cut_song_gets_an_exact_grid_on_each_side():
+    beat, silent = 60 / 126, np.zeros(200 * 8000, np.float32)
+    first, second = 0.30 + beat * np.arange(210), 100.17 + beat * np.arange(205)
+    rng = np.random.default_rng(3)
+    true = np.concatenate([first[first < 99.9], second])
+    off = structure.beat_grid(peaks_at(true + rng.normal(0, 0.006, len(true)), 200), silent, 200, 8000)
+    beats, bpm, steady = off
+    assert bpm == 126 and not steady                                     # one grid for Serato would be wrong
+    mine = beats[beats < true[-1] + 0.1]
+    assert np.abs(mine[:, None] - true[None]).min(1).max() < 0.01
+
+
+def test_people_playing_are_followed_beat_by_beat():
+    pace = 0.5 + 0.03 * np.sin(np.arange(380) / 40)
+    true = 0.5 + np.cumsum(pace)
+    beats, _, steady = structure.beat_grid(peaks_at(true, 192), np.zeros(192 * 8000, np.float32), 192, 8000)
+    assert not steady and np.abs(beats[:, None] - true[None]).min(1)[2:-4].max() < 0.03
+
+
+def test_the_count_of_four_survives_a_weak_stretch():
+    beats = 0.5 * np.arange(400)
+    down = np.full(int(200 * 50) + 9, -4.0)
+    for i in range(0, 400):  # for a while the third beat sounds like the first
+        if i % 4 == (2 if 250 < i < 268 else 0):
+            down[int(round(beats[i] * 50))] = 1.2
+    ones = structure.bar_starts(beats, down)
+    assert set(np.diff(ones)) == {4} and ones[0] == 0
