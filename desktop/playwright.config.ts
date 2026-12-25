@@ -27,7 +27,7 @@ if (fresh) {
   fs.mkdirSync(path.join(root, "config"), { recursive: true });
   fs.mkdirSync(path.join(root, "_Serato_", "Subcrates"), { recursive: true });
   // Upkeep starts by itself after a minute: its repairs would be what "undo latest" takes back.
-  fs.writeFileSync(path.join(root, "config", "config.json"), JSON.stringify({ look_after: false, library_dir: lib, serato_dir: path.join(root, "_Serato_") }));
+  fs.writeFileSync(path.join(root, "config", "config.json"), JSON.stringify({ look_after: false, djay_library: path.join(root, "djay"), library_dir: lib, serato_dir: path.join(root, "_Serato_") }));
 }
 
 // Other ports let two test files run side by side.

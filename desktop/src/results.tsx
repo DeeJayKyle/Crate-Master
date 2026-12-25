@@ -238,14 +238,15 @@ function ConvertResults({ run }: { run: Run }) {
     <>
       <div className="grid grid-3" style={{ marginBottom: 16 }}>
         <Stat label={run.options.dry_run ? "Would convert" : "Converted"} value={done.length} tone="green" />
-        <Stat label={run.options.dry_run ? "Estimated saving" : "Space saved"} value={formatBytes(saved)} tone="accent" />
+        {run.name === "convert_videos" ? <Stat label="Have an MP4 already" value={of(run, "convert").filter((r) => r.status === "exists").length} />
+          : <Stat label={run.options.dry_run ? "Estimated saving" : "Space saved"} value={formatBytes(saved)} tone="accent" />}
         <Stat label="Skipped / failed" value={rows.length - done.length} />
       </div>
-      <Table head={["Status", "File", "FLAC", "MP3"]} count={rows.length}>
+      <Table head={["Status", "File", "Before", "After"]} count={rows.length}>
         {rows.slice(0, LIMIT).map((d, i) => (
           <tr key={i}>
             <td>
-              <StatusBadge s={d.status === "exists" ? "mp3_exists" : d.status === "preview" ? "preview_convert" : d.status} />
+              <StatusBadge s={d.status === "exists" ? (run.name === "convert_videos" ? "mp4_exists" : "mp3_exists") : d.status === "preview" ? "preview_convert" : d.status} />
             </td>
             <td>{d.file}</td>
             <td className="num muted">{formatBytes(d.before)}</td>
@@ -257,6 +258,7 @@ function ConvertResults({ run }: { run: Run }) {
   );
 }
 STATUS.cued = ["Has cues, kept", "amber"];
+STATUS.mp4_exists = ["MP4 exists", ""];
 STATUS.mp3_exists = ["MP3 exists", ""];
 STATUS.preview_convert = ["Would convert", "accent"];
 
@@ -268,6 +270,7 @@ export function RunResults({ run }: { run: Run }) {
   else if (has("clean_plan")) body = <CleanPlan plan={last(run, "clean_plan")} />;
   else if (has("rename_plan")) body = <RenamePlan plan={last(run, "rename_plan")} />;
   else if (has("loudness")) body = <LoudnessResults run={run} />;
+  else if (has("djay_song")) body = <DjayResults run={run} />;
   else if (has("dj_exports")) body = <Exports files={last(run, "dj_exports").files} />;
   else if (has("convert")) body = <ConvertResults run={run} />;
 
@@ -308,6 +311,57 @@ function LoudnessResults({ run }: { run: Run }) {
             <td>{r.error ? <span className="badge red" title={r.error}>Not changed</span> : r.fake ? <span className="badge amber">{r.quality || "Likely fake"}</span> : <span className="muted">{r.quality || "—"}</span>}</td>
           </tr>
         ))}
+      </Table>
+    </>
+  );
+}
+
+const DJAY: Record<string, [string, string]> = {
+  written: ["Copied", "green"], same: ["Already there", ""], kept: ["Your cues kept", "amber"], tags: ["BPM or key only", ""],
+  missing: ["File not found", "red"], no_place: ["Can't hold cues", "amber"], failed: ["Not changed", "red"],
+};
+
+function DjayResults({ run }: { run: Run }) {
+  const rows = of(run, "djay_song");
+  const sum = last(run, "djay_done");
+  const n = (...s: string[]) => rows.filter((r) => s.includes(r.status)).length;
+  const order = ["failed", "missing", "no_place", "written", "kept", "tags", "same"];
+  const list = [...rows].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
+  return (
+    <>
+      <div className="grid grid-3" style={{ marginBottom: 16 }}>
+        <Stat label={run.options.dry_run ? "Would get cues" : "Got cues"} value={n("written")} tone="green" />
+        <Stat label="Had them, or kept their own" value={n("same", "kept")} />
+        <Stat label="Couldn't be done" value={n("failed", "missing", "no_place")} tone={n("failed", "missing", "no_place") ? "amber" : undefined} />
+      </div>
+      {sum?.left_out > 0 && <div className="small muted" style={{ marginBottom: 10 }}>{sum.left_out} loop(s) or cues after the 8th were left out.</div>}
+      {sum?.video > 0 && <Callout>{sum.video} of these are MKV or WebM videos, which Serato can't open. Tools → Videos to MP4 makes files it can, with the cues.</Callout>}
+      {sum?.crate_error && <Callout>No crates yet: {sum.crate_error}</Callout>}
+      {sum?.crates?.length > 0 && (
+        <div className="small" style={{ marginBottom: 10 }} data-testid="djay-crates">
+          {run.options.dry_run ? "Would fill" : "Filled"} {sum.crates.length} crate(s): {sum.crates.slice(0, 12).map((c: { name: string; added: number }) => `${c.name} (${c.added})`).join(", ")}
+          {sum.crates.length > 12 && " …"}
+        </div>
+      )}
+      {sum?.empty?.length > 0 && <div className="small muted" style={{ marginBottom: 10 }}>No songs found in: {sum.empty.join(", ")}. Smart playlists can't be copied.</div>}
+      <Table head={["Status", "Song", "Cues"]} count={rows.length}>
+        {list.slice(0, LIMIT).map((r, i) => {
+          const [text, tone] = DJAY[r.status] ?? [r.status, ""];
+          return (
+            <tr key={i} data-testid="djay-row">
+              <td><span className={`badge ${tone}`} title={r.error || undefined}>{run.options.dry_run && r.status === "written" ? "Would copy" : text}</span></td>
+              <td>{r.file}</td>
+              <td className="small">
+                {[...r.cues, ...(r.loops ?? [])].map((c: { slot: number; name: string; color: string; sec: number; end?: number }) => (
+                  <span key={`${c.end ? "loop" : "cue"}${c.slot}`} style={{ marginRight: 10, whiteSpace: "nowrap", display: "inline-block" }}>
+                    <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 4, background: c.color, marginRight: 4 }} />
+                    {c.name || `${c.end ? "Loop" : "Cue"} ${c.slot}`} <span className="muted">{Math.floor(c.sec / 60)}:{String(Math.floor(c.sec % 60)).padStart(2, "0")}</span>
+                  </span>
+                ))}
+              </td>
+            </tr>
+          );
+        })}
       </Table>
     </>
   );

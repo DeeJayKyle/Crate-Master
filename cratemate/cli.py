@@ -27,7 +27,7 @@ from .genres import get_genre_rules, set_genre_rules
 from .waterfall import get_search_settings, set_search_settings
 from .audio_quality import _check_numpy, analyze_bitrate_quality, analyze_sound, similar_tracks
 from .importer import (
-    batch_convert_flac, batch_rename_library, clean_source_folder,
+    batch_convert_flac, batch_convert_videos, batch_rename_library, clean_source_folder,
     process_folder, remove_duplicates,
 )
 from .dj_export import (
@@ -47,6 +47,7 @@ from .serato_db import sync_all_databases
 from .tracksense import CUE_PRESETS, auto_cue, custom_cue_presets, learn_magic_cue_preset, quick_listening
 from .playlists import compare_song_list, import_playlist
 from .loudness import tag_loudness
+from .djay import link_djay
 from .exports import export_dj_software
 from .healing import fix_all_tags, link_countries, retry_failed
 from .pipeline import clean_names, import_watched, refresh_own_crates, run_autopilot
@@ -711,6 +712,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--traktor", action="store_true", help="The same as a Traktor .nml file")
     parser.add_argument("--loudness", nargs="*", metavar="PATH",
                         help="Measure loudness and write LUFS and ReplayGain tags")
+    parser.add_argument("--djay", action="store_true",
+                        help="Copy the cues djay Pro set into your files, for Serato (with --overwrite-cues: "
+                             "also over cues of your own)")
     parser.add_argument("--retry-tags", action="store_true",
                         help="Search again for tracks whose tags couldn't be found")
     parser.add_argument("--version", action="version", version=f"CrateMate {VERSION}")
@@ -733,6 +737,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Delete source files that already have a copy in the library")
     parser.add_argument("--convert-flac", action="store_true",
                         help="Batch-convert all FLAC files in the library to 320kbps MP3")
+    parser.add_argument("--convert-videos", action="store_true",
+                        help="Turn MKV and WebM videos of the library into MP4s, which Serato can open")
+    parser.add_argument("--keep-videos", action="store_true",
+                        help="Keep the original videos after --convert-videos")
     parser.add_argument("--keep-flac", action="store_true",
                         help="Keep the original FLACs after --convert-flac")
     parser.add_argument("--mp3", action="store_true",
@@ -1045,11 +1053,11 @@ def main(argv: list[str] | None = None):
 
     actions = [name for name, on in (
         ("folder", bool(args.targets)), ("--retry-tags", args.retry_tags),
-        ("--loudness", args.loudness is not None),
+        ("--loudness", args.loudness is not None), ("--djay", args.djay),
         ("--rekordbox/--traktor", (args.rekordbox or args.traktor) and not args.targets),
         ("--fix-tags", args.fix_tags), ("--remove-dupes", args.remove_dupes),
         ("--clean-source", bool(args.clean_source)),
-        ("--convert-flac", args.convert_flac), ("--ai-genres", args.ai_genres),
+        ("--convert-flac", args.convert_flac), ("--convert-videos", args.convert_videos), ("--ai-genres", args.ai_genres),
         ("--batch-rename", args.batch_rename), ("--clean-names", args.clean_names), ("--undo", args.undo is not None), ("--history", args.history),
         ("--empty-trash", args.empty_trash),
         ("--tracksense", args.tracksense is not None),
@@ -1071,6 +1079,7 @@ def main(argv: list[str] | None = None):
                             ("--stage", args.stage, "--undo"),
                             ("--lossless", args.lossless, "--detect-fakes"),
                             ("--keep-flac", args.keep_flac, "--convert-flac"),
+                            ("--keep-videos", args.keep_videos, "--convert-videos"),
                             ("--convert-cued", args.convert_cued, "--convert-flac"),
                             ("--by", args.by, "--sort-crate"),
                             ("--cascade", args.cascade, "--crate-delete"),
@@ -1120,6 +1129,10 @@ def main(argv: list[str] | None = None):
             print(f"Not a directory: {source}")
             sys.exit(1)
         clean_source_folder(source, library_dir, args.dry_run)
+        return
+
+    if args.convert_videos:
+        batch_convert_videos(library_dir, args.dry_run, keep_original=args.keep_videos)
         return
 
     if args.convert_flac:
@@ -1190,6 +1203,9 @@ def main(argv: list[str] | None = None):
     try:
         if args.retry_tags:
             retry_failed(args.dry_run)
+            return
+        if args.djay:
+            link_djay(args.dry_run, args.overwrite_cues)
             return
         if args.loudness is not None:
             tag_loudness(args.loudness or [library_dir], args.dry_run, quality=True)

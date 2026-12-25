@@ -20,7 +20,7 @@ import {
   Undo2,
 } from "lucide-react";
 import { RunResults } from "./results";
-import { AppState, SearchSettings, browse, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setKey, setLibrary, setLookAfter, startAutopilot, useStore } from "./store";
+import { AppState, DjayLink, SearchSettings, browse, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setKey, setLibrary, setLookAfter, startAutopilot, useStore } from "./store";
 import { Need, ToolDef } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
@@ -30,6 +30,7 @@ import { pageOfTask, pageById } from "./nav";
 import { GenresPage } from "./genres";
 import { MusicFoldersCard } from "./library";
 import { ask, useEngine } from "./tracks";
+import { pickFolder } from "./engine";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
 
 export type Nav = (page: string) => void;
@@ -88,6 +89,27 @@ export function PageHead({ icon, title, sub }: { icon: React.ReactNode; title: s
 
 // ── tool page ───────────────────────────────────────────────────────────────
 
+/** djay Pro's library: where it is, and the switch that keeps the cues in step. */
+function DjayCard() {
+  const { data, reload } = useEngine<DjayLink>("djay", {});
+  if (!data) return null;
+  const set = (change: Partial<DjayLink>) => ask("djay", change).then(reload);
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <div className="card-title">djay Pro's library</div>
+      {data.path ? (
+        <p className="mono small" style={{ marginTop: 0 }} data-testid="djay-path">{data.path}</p>
+      ) : (
+        <Callout>CrateMate didn't find it. Choose the folder “djay” in your Music folder.</Callout>
+      )}
+      <button className="btn sm" style={{ marginBottom: 12 }} onClick={async () => { const f = await pickFolder("The folder “djay” in your Music folder"); if (f) set({ path: f }); }} data-testid="djay-choose">
+        <FolderOpen size={14} /> Choose the folder…
+      </button>
+      <Option title="Copy new cues by itself" help="While CrateMate is open and Serato is closed: when djay's library changes, only the songs that changed there. What you undo or change in Serato afterwards stays that way." on={data.auto} disabled={!data.path} onChange={(auto) => set({ auto })} />
+    </div>
+  );
+}
+
 export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
   const app = useStore((s) => s.app);
   const task = useStore((s) => s.task);
@@ -124,7 +146,7 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
   const start = (dry: boolean) => {
     const options: Record<string, unknown> = { dry_run: dry };
     for (const o of tool.options ?? []) {
-      options[o.key] = !!opts[o.key] && missing(o.needs, app).length === 0;
+      options[o.key] = !!(opts[o.key] ?? o.default) && missing(o.needs, app).length === 0;
     }
     if (tool.folder) {
       const f = folder.trim();
@@ -163,6 +185,8 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
         </Callout>
       )}
 
+      {tool.id === "djay" && <DjayCard />}
+
       <div className="cols">
         <div className="card">
           {tool.folder && (
@@ -188,7 +212,7 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
                 key={o.key}
                 title={o.title}
                 help={o.help}
-                on={!!opts[o.key] && miss.length === 0}
+                on={!!(opts[o.key] ?? o.default) && miss.length === 0}
                 disabled={miss.length > 0}
                 onChange={(v) => setOpts({ ...opts, [o.key]: v })}
                 badge={

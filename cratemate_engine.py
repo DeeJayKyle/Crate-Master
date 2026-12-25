@@ -172,6 +172,8 @@ TASKS = {
         bool(o.get("dry_run"))), "Export for DJ software"),
     "tracksense_analyze": (lambda o: _task_tracksense(o, True), "Auto-cue"),
     "tracksense_apply": (lambda o: _task_tracksense(o, bool(o.get("dry_run"))), "Auto-cue"),
+    "djay_link": (lambda o: cm.link_djay(bool(o.get("dry_run")), bool(o.get("replace")), bool(o.get("auto")),
+                                         o.get("crates") is not False), "djay Pro link"),
     "tracksense_learn_preset": (lambda o: cm.learn_magic_cue_preset(
         o.get("source") or "", str(o.get("name") or ""), _library(o)), "Learn cue preset"),
     "import": (_task_import, "Import"),
@@ -186,6 +188,8 @@ TASKS = {
         _library(o), bool(o.get("dry_run")), keep_original=bool(o.get("keep")),
         convert_cued=bool(o.get("cued"))),
         "Convert FLAC to MP3"),
+    "convert_videos": (lambda o: cm.batch_convert_videos(
+        _library(o), bool(o.get("dry_run")), keep_original=bool(o.get("keep"))), "Convert videos to MP4"),
     "ai_genres": (lambda o: cm.ai_genre_tag(
         _library(o), bool(o.get("dry_run")), organize=bool(o.get("organize"))),
         "AI genre tagging"),
@@ -257,12 +261,12 @@ UNCANCELLABLE = {"undo", "empty_trash", "serato_restore", "crate_create", "crate
 
 # Long work that goes on by itself after a crash, a power cut or a closed window.
 RESUMABLE = {"look_after", "autopilot", "watch_import", "retry_failed", "loudness", "dj_exports", "tracksense_apply", "import",
-             "fix_tags", "dedup", "convert_flac", "ai_genres", "clean_names", "batch_rename", "scan", "clean_source",
+             "fix_tags", "dedup", "convert_flac", "convert_videos", "ai_genres", "clean_names", "batch_rename", "scan", "clean_source",
              "crate_repair_missing", "folders_to_crates", "crates_to_folders", "moods", "sound", "link_countries"}
 
 # After these the library says something else, and the crates CrateMate made follow at once.
 CHANGES_LIBRARY = {"look_after", "scan", "edit_tags", "settle_tags", "fix_tags", "retry_failed", "ai_genres", "batch_rename", "moods",
-                   "autopilot", "watch_import", "import", "dedup", "convert_flac", "tracksense_apply", "undo", "link_countries"}
+                   "autopilot", "watch_import", "import", "dedup", "convert_flac", "convert_videos", "tracksense_apply", "djay_link", "clean_names", "undo", "link_countries"}
 
 
 class Engine:
@@ -275,6 +279,7 @@ class Engine:
         self._closing = False
         self._later = False          # the running task makes room and goes on afterwards
         self._look_at = time.time() + 60  # when to look for problems to fix
+        self._link_at = 0.0          # when djay's library may be read again by itself
         self._confirms: dict[int, dict] = {}
         self._confirm_seq = 0
         self._confirm_lock = threading.Lock()
@@ -633,6 +638,10 @@ class Engine:
         if cm.watch_new_files():
             self._start("watch_import", {})
             return
+        if time.time() >= self._link_at and not cm.serato_running() and cm.djay_has_news():
+            self._link_at = time.time() + 300
+            self._start("djay_link", {"auto": True})
+            return
         # Never while Serato plays: the disk and the processor are needed there.
         if time.time() >= self._look_at and cm.get_look_after() and not cm.serato_running():
             self._look_at = time.time() + 1800
@@ -661,6 +670,13 @@ class Engine:
     def m_set_quick_listening(self, p):
         cm.quick_listening(bool(p.get("on")))
         return cm.tracksense_status()
+
+    def m_djay(self, p):
+        """Where djay's library is, and whether its cues are copied by themselves. Changed by
+        {"path"} and {"auto"}."""
+        if p.get("path") is not None:
+            cm.djay_database(str(p["path"]))
+        return cm.set_djay_auto(bool(p["auto"])) if p.get("auto") is not None else cm.get_djay_link()
 
     def m_set_look_after(self, p):
         on = cm.set_look_after(bool(p.get("on")))
