@@ -95,7 +95,7 @@ function DjayCard() {
   if (!data) return null;
   const set = (change: Partial<DjayLink>) => ask("djay", change).then(reload);
   return (
-    <div className="card">
+    <div className="card" style={{ marginBottom: 16 }}>
       <div className="card-title">djay Pro's library</div>
       {data.path ? (
         <p className="mono small" style={{ marginTop: 0 }} data-testid="djay-path">{data.path}</p>
