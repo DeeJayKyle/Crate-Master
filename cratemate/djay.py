@@ -28,7 +28,8 @@ from .media import MUSIC_EXTENSIONS, open_media
 from .undo import UndoLog, _save_undo
 from .db import _TRACK_SELECT, _db, catalog, save_catalog_cache
 from .dj_export import (
-    NOT_IN_SERATO, SERATO_CUE_EXTENSIONS, _drive_root, export_serato_crates, find_serato_dirs, parse_serato_crate,
+    NOT_IN_SERATO, SERATO_CUE_EXTENSIONS, _drive_root, export_serato_crates, find_serato_dirs, older_cues_match,
+    parse_serato_crate,
     read_serato_marks, save_track,
 )
 from .serato_db import serato_library_index
@@ -502,7 +503,9 @@ def _copy(f: Path, song: dict, cues: list[dict], loops: list[dict], replace: boo
         status = "no_place"
     elif cues or loops:
         there, looped = read_serato_marks(f)
-        if cues and not _same(there, cues) and (not there or replace or _is_ours(f, there)):
+        if cues and _same(there, cues):
+            new_cues = None if older_cues_match(f) else cues  # written before CrateMate wrote both tags
+        elif cues and (not there or replace or _is_ours(f, there)):
             new_cues = cues
         if loops and not _same(looped, loops) and (not looped or replace):
             new_loops = loops

@@ -191,6 +191,26 @@ def test_mp3_with_an_info_frame_is_50_ms_later(place):
     assert [p[1] for p in pads(f)] == [1.55, 9.3, 20.05]
 
 
+def test_the_older_tag_is_written_and_completed(place):
+    """Serato takes an MP3's first five cues from "Serato Markers_"."""
+    f = place.song("A.mp3")
+    place.djay({"title": "A", "addresses": [address(f)], "cues": [*CUES, [6, 2.0, "Six", 1], [4, 5.0, "Loop", 1, 7.0]]})
+    cm.link_djay()
+    old = cm._RawTags(f).get("Serato Markers_")
+    rows = [old[6 + 22 * i:28 + 22 * i] for i in range(14)]
+    assert len(old) == 318 and [r[0] for r in rows] == [0, 0, 0, 127, 127, 0] + [127] * 8
+    assert rows[0].hex() == "0000000b5c7f7f7f7f7f007f7f7f7f7f" + "00017d7f" + "0100" and rows[5][20] == 3
+    tags = cm._RawTags(f)
+    tags.drop("Serato Markers_")  # as v3.6.0 left it
+    tags.save()
+    assert not cm.older_cues_match(f) and cm.link_djay()["written"] == 1 and cm.older_cues_match(f)
+    assert cm._RawTags(f).get("Serato Markers_") == old and cm.link_djay()["same"] == 1
+    cm.undo_last_operation(yes=True)
+    assert cm._RawTags(f).get("Serato Markers_") is None and pads(f)
+    cm.undo_last_operation(yes=True)
+    assert not pads(f)
+
+
 def test_by_itself_only_what_changed_in_djay(place, monkeypatch):
     a, b = place.song("A.mp3"), place.song("B.mp3")
     songs = [{"title": "A", "addresses": [address(a)]}, {"title": "B", "addresses": [address(b)]}]
