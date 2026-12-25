@@ -181,11 +181,3 @@ def test_a_mood_of_your_own_counts_more(world):
     cm.organize_library_crates()
     assert "Majje" in crates(world)["Mood%%Dark & Club"]
 
-
-def test_measured_tempo_lands_in_the_range():
-    assert cm.get_bpm_range() == [75, 155]
-    assert cm.fold_bpm(62) == 124 and cm.fold_bpm(200) == 100 and cm.fold_bpm(128) == 128
-    assert cm.fold_bpm(174, "UK Drum & Bass") == 174
-    assert cm.set_bpm_range(90, 180) == [90, 180] and cm.fold_bpm(80) == 160
-    with pytest.raises(ValueError):
-        cm.set_bpm_range(100, 120)

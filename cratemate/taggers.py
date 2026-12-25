@@ -1,46 +1,37 @@
-"""Tag sources: online lookups, Gemini, genres and mood."""
+"""YouTube lookups, the genre list, and what Gemini is asked. How they work together to tag
+a song is in waterfall.py."""
 
-import base64
 import json
-import os
 import re
 import shutil
-import subprocess
 import threading
 import time
 from pathlib import Path
 
 
 from .core import (
-    HOOKS, OperationCancelled,
     requests,
-    CONFIG_DIR, C_BOLD, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, GEMINI_API_KEY,
-    GEMINI_BATCH_SIZE, GEMINI_MODEL, _DEDUP_FEAT, _DEDUP_MIX, _DEDUP_NORM, _SUBPROCESS_FLAGS,
-    _end_progress, _report, _start_progress, _tool_path, ffmpeg_install_hint,
+    CONFIG_DIR, C_DIM, C_RED, C_RESET, C_YELLOW, GEMINI_API_KEY,
+    GEMINI_BATCH_SIZE, GEMINI_FALLBACK, GEMINI_MODEL, GEMINI_MODEL_CHOSEN, _DEDUP_FEAT, _DEDUP_MIX, _DEDUP_NORM,
+    _end_progress, _report, _start_progress,
     load_config, parse_library_filename, save_config,
 )
 from .media import open_media
 from .names import safe_component
 from .undo import UndoLog, _save_undo, tag_snapshot
 from .db import (
-    TRACKSENSE_CACHE_PREFIX, _catalog_cache, _catalog_cache_get, _catalog_cache_put,
-    _music_files, catalog, library_query, set_track_info,
+    _catalog_cache, _catalog_cache_get, _catalog_cache_put,
+    _music_files, library_query, save_catalog_cache, set_track_info,
 )
-
-from .genres import (
-    artist_country, country_genre_from_words, get_genre_world, normalize_country_genre, regional_styles, remember_country,
-)
-from .evidence import AGREE, judge, remixer_of, use_taught
+from .genres import country_genre_from_words, normalize_country_genre
+from .evidence import remixer_of
 from .moods import MOODS
 
-# ── TAG SOURCES (YOUTUBE MUSIC, YOUTUBE, GOOGLE SEARCH) ───────────────────
+# ── YOUTUBE MUSIC AND YOUTUBE ─────────────────────────────────────────────
 #
-# Genre, year, artist and title come from three sources: YouTube Music
-# (album tracks), YouTube (videos and their tags) and Google Search (AI) —
-# Gemini answering from a live Google search. All are asked at once, and two
-# must agree on a tag. BPM, key and the rest are left to DJ
-# software (Serato, Rekordbox). Every source's results are normalised into
-# one record shape so the same matcher scores them all.
+# Free, and asked first: albums give the year, and the tags of videos the genre and
+# country. Results are normalised into one record shape so one matcher scores them all.
+# BPM and key are left to DJ software (Serato, Rekordbox).
 
 # Genres the app files tracks under (YouTube tags and Gemini map onto these).
 ELECTRONIC_GENRES = [
@@ -63,8 +54,8 @@ DEFAULT_GENRES = [g for g in ELECTRONIC_GENRES if g != "Other"] + [
     "Afrobeats", "Amapiano", "Gqom", "Bongo Flava", "Hip Hop", "R&B",
     "Dancehall", "Reggae", "Reggaeton",
 ]
-_catalog_state = {"ytmusic_disabled": False, "google_disabled": False,
-                  "google_quota": False, "net_errors": 0, "google_structured": True, "ytmusic_client": None}
+_catalog_state = {"ytmusic_disabled": False, "gemini_disabled": False, "quota": False,
+                  "net_errors": 0, "google_structured": True, "ytmusic_client": None, "model": ""}
 
 
 def _ytmusic_client():
@@ -572,423 +563,6 @@ def youtube_search(artist: str, title: str) -> dict | None:
     return _catalog_lookup("YouTube", _youtube_query, artist, title, details=_youtube_details)
 
 
-GOOGLE_SEARCH_PROMPT = """Search Google for this music track and report its details.
-Artist: {artist}
-Title: {title}
-
-Reply with only a JSON object, no other text:
-{{"found": true, "artist": "...", "title": "...", "country": "...", "genre": "...", "base_genre": "...", "canonical_genre": "...", "year": "YYYY"}}
-
-- artist and title: as officially released (spelling and capitalisation); the title without remix or mix info.
-- genre: the track's main genre as listed by its label, or Beatport, given as exactly one of: {genres}. Pick the closest; use "" if none fits.
-- country: the country the main artist (or the song's scene) is from, in English: "Uganda", "Nigeria", "DR Congo", "Jamaica", "United States". Look the artist up; the label's or the listener's country doesn't count.
-- base_genre: the kind of music, without the country. Be specific, and listen to the difference between melodic and uptempo: Afrosoul is not Afrobeats, Roots Reggae is not Dancehall. Use the scene's own name where it has one: {styles}.
-- canonical_genre: country and genre together, e.g. "Ugandan Reggae", "Kenyan Pop", "Naija Afrosoul", "Rwanda Afrobeats", "US Hip-Hop"; a style named after its home keeps its name ("Gengetone", "Amapiano").
-- year: the year the track was first released (not a re-release, remaster, compilation or upload date). When the title names a remix or edit, the year that remix came out.
-- If the search results don't clearly identify this exact track, reply {{"found": false}}. Never guess.
-"""
-
-
-# Several songs in one request: the same questions, one answer for each.
-GOOGLE_BATCH_PROMPT = "Search Google for each of these {count} music tracks. Search for every one " \
-    "separately, and report the details of each.\n{songs}\n\nReply with only a JSON array holding one object " \
-    "per track, no other text:\n[{{\"n\": 1, " + GOOGLE_SEARCH_PROMPT.split("no other text:\n{{", 1)[1].replace(
-        "}}\n", "}}, ...]\n- n: the number of the track in the list above.\n", 1).replace(
-        'reply {{"found": false}}', 'answer {{"n": 1, "found": false}} for it')
-GOOGLE_SONGS = 5          # songs in one request; more, and Gemini searches for only some of them
-
-# Google lookups run ahead of the file being processed, several at a time
-# (prefetch_google), so most files find their answer already waiting.
-GOOGLE_PARALLEL = int(os.environ.get("CRATEMATE_GOOGLE_PARALLEL", "4") or 4)
-_google_inflight: dict = {}
-_google_lock = threading.Lock()
-_google_prefetch = {"pool": None}
-
-
-# The follow-up search for tracks still missing tags: searches harder.
-GOOGLE_DEEP_PROMPT = GOOGLE_SEARCH_PROMPT.replace(
-    "Search Google for this music track and report its details.",
-    "Search Google thoroughly for this music track and report its details. The first "
-    "search didn't settle it, so try several searches: Beatport, Traxsource, Juno, "
-    "Apple Music, Spotify, Bandcamp, SoundCloud, the label's and the artist's own pages, "
-    "and other spellings of the artist and title (without 'feat.', with '&' or 'x', "
-    "accents removed).")
-
-# Waits (seconds) before retrying Google after "too many requests" or a server error.
-# Its limits count per minute, so after these there is room again.
-GOOGLE_RETRY_WAITS = (2, 6, 15, 30, 45)
-GOOGLE_PATIENCE = sum(GOOGLE_RETRY_WAITS)
-
-
-def _google_key(artist_q: str, title_q: str, deep: bool = False) -> str:
-    return f"google{'-deep' if deep else ''}3:{artist_q} {title_q}".strip().lower()
-
-
-def _google_query(artist_q: str, title_q: str, deep: bool = False) -> list:
-    """Gemini with Google Search grounding: Gemini searches Google for the
-    track and answers from the results. Uses the Gemini API key. `deep` is
-    the harder follow-up search for tracks still missing tags."""
-    if not GEMINI_API_KEY or _catalog_state["google_disabled"]:
-        return []
-    cache_key = _google_key(artist_q, title_q, deep)
-    cached = _catalog_cache_get(cache_key)
-    if cached is not None:
-        return cached
-    with _google_lock:
-        fut = _google_inflight.get(cache_key)
-    if fut is None and _catalog_cache_get(cache_key) is not None:
-        return _catalog_cache_get(cache_key)  # it came in just now
-    if fut is not None:  # already being looked up ahead: wait for that answer
-        try:
-            return fut.result(timeout=GOOGLE_PATIENCE + 60) or []
-        except Exception:
-            return []
-    return _google_fetch_inner(artist_q, title_q, cache_key, deep)
-
-
-def prefetch_google(pairs) -> None:
-    """Start Google lookups for upcoming (artist, title) pairs, GOOGLE_SONGS in each
-    request and GOOGLE_PARALLEL requests at a time, so the answers are ready when
-    each file is reached."""
-    if (not GEMINI_API_KEY or _catalog_state["google_disabled"]
-            or "Google Search" not in [n for n, _ in _active_tag_sources()]):
-        return
-    from concurrent.futures import Future, ThreadPoolExecutor
-    pool = _google_prefetch.get("pool")
-    if pool is None:
-        pool = ThreadPoolExecutor(max_workers=max(1, GOOGLE_PARALLEL),
-                                  thread_name_prefix="cm-google-ahead")
-        _google_prefetch["pool"] = pool
-    songs = []
-    for artist, title in pairs:
-        if not title:
-            continue
-        # The same query lookup_tags will make (see _catalog_lookup).
-        a = re.sub(r"\s*\([^)]+\)\s*$", "", artist).strip() if artist else ""
-        key = _google_key(a, title)
-        if _catalog_cache_get(key) is not None:
-            continue
-        with _google_lock:
-            if key in _google_inflight:
-                continue
-            _google_inflight[key] = Future()
-        songs.append((a, title, key))
-    for i in range(0, len(songs), GOOGLE_SONGS):
-        pool.submit(_google_fetch_many, songs[i:i + GOOGLE_SONGS])
-
-
-def _google_fetch_many(songs: list[tuple[str, str, str]]) -> None:
-    """One request for several songs. What it doesn't answer clearly is asked on its own."""
-    got: dict[str, list] = {}
-    try:
-        if len(songs) > 1 and not _catalog_state["google_disabled"]:
-            prompt = GOOGLE_BATCH_PROMPT.format(
-                count=len(songs), genres=", ".join(get_genre_list()), styles=google_styles(),
-                songs="\n".join(
-                    f"{n}. Artist: {a or '(unknown)'} | Title: {t}" for n, (a, t, _) in enumerate(songs, 1)))
-            rows = _google_ask(prompt, many=True)
-            for row in rows if isinstance(rows, list) else ():
-                n = row.get("n") if isinstance(row, dict) else None
-                if not str(n).isdigit() or not 0 < int(n) <= len(songs):
-                    continue
-                _, title, key = songs[int(n) - 1]
-                if row.get("found") and _title_similarity(strip_version_info(str(row.get("title") or "")),
-                                                          strip_version_info(title)) < 0.5:
-                    continue  # the numbers got mixed up
-                got[key] = _google_record(row)
-                _catalog_cache_put(key, got[key])
-    except Exception as e:  # noqa: BLE001 — each is asked on its own then
-        print(f"    Google Search (AI) failed: {str(e)[:120]}")
-    for _, _, key in songs:  # those that have an answer needn't wait for the rest
-        if key in got:
-            _google_answered(key, got[key])
-    for a, t, key in songs:
-        if key not in got:
-            try:
-                _google_answered(key, _google_fetch_inner(a, t, key))
-            except Exception:  # noqa: BLE001
-                _google_answered(key, [])
-
-
-def _google_answered(key: str, results: list) -> None:
-    with _google_lock:
-        fut = _google_inflight.pop(key, None)
-    if fut is not None and not fut.done():
-        fut.set_result(results)
-
-
-def stop_google_prefetch() -> None:
-    """Drop Google lookups that haven't started (cancelled or finished run)."""
-    pool = _google_prefetch.pop("pool", None)
-    _google_prefetch["pool"] = None
-    if pool is not None:
-        pool.shutdown(wait=False, cancel_futures=True)
-    with _google_lock:
-        left = list(_google_inflight.values())
-        _google_inflight.clear()
-    for fut in left:
-        if not fut.done():
-            fut.set_result([])
-
-
-# The strict answer format (structured output) for Google Search (AI).
-GOOGLE_ANSWER_SCHEMA = {
-    "type": "OBJECT",
-    "properties": {
-        "found": {"type": "BOOLEAN"},
-        "artist": {"type": "STRING"},
-        "title": {"type": "STRING"},
-        "country": {"type": "STRING"},
-        "genre": {"type": "STRING"},
-        "base_genre": {"type": "STRING"},
-        "canonical_genre": {"type": "STRING"},
-        "year": {"type": "STRING"},
-    },
-    "required": ["found"],
-}
-
-
-class _Gate:
-    """All Google requests go through here: a few at a time and, once Google says
-    "too many requests", slower for everyone until it is content again."""
-
-    def __init__(self):
-        self.lock, self.slots = threading.Lock(), threading.BoundedSemaphore(max(1, GOOGLE_PARALLEL))
-        self.reset()
-
-    def reset(self) -> None:
-        self.until, self.gap, self.told = 0.0, 0.0, False
-
-    def turn(self) -> None:
-        while True:
-            with self.lock:
-                now = time.monotonic()
-                if now >= self.until:
-                    self.until = now + self.gap
-                    return
-                left = self.until - now
-            time.sleep(min(left, 0.5))
-            if _catalog_state["google_disabled"]:
-                return
-
-    def refused(self, wait: float) -> None:
-        with self.lock:
-            self.until = max(self.until, time.monotonic() + wait)
-            self.gap = min(6.0, max(0.5, self.gap * 2)) if wait else 0.0
-            told, self.told = self.told, True
-        if not told:
-            print("    Google Search (AI) is at its limit for the moment: going slower, no song is left out")
-
-    def answered(self) -> None:
-        with self.lock:
-            self.gap = self.gap * 0.85 if self.gap > 0.1 else 0.0
-
-
-_google_gate = _Gate()
-
-
-def _google_wait(resp, wait: float) -> float | None:
-    """How long Google wants us to wait; None when its limit for today is used up."""
-    try:
-        wait = max(wait, min(60, int(resp.headers.get("Retry-After", 0))))
-    except (TypeError, ValueError, AttributeError):
-        pass
-    try:
-        details = (resp.json().get("error") or {}).get("details") or []
-        if any("perday" in str(v.get("quotaId", "")).lower() for d in details for v in d.get("violations") or ()):
-            return None
-        asked = [float(str(d["retryDelay"]).rstrip("s")) for d in details if d.get("retryDelay")]
-        return max([wait, *(min(60.0, a) for a in asked)])
-    except (AttributeError, TypeError, ValueError):
-        return wait
-
-
-def _google_post(prompt: str, structured: bool = True, many: bool = False):
-    """POST one grounded request; retries "too many requests" (429) and
-    server errors (5xx), as long as Google asks to wait. Returns the response.
-    `structured` asks for the strict answer format (GOOGLE_ANSWER_SCHEMA)."""
-    config = {"temperature": 0}
-    if structured:
-        row = GOOGLE_ANSWER_SCHEMA
-        config.update(responseMimeType="application/json", responseSchema=row if not many else {
-            "type": "ARRAY", "items": {**row, "properties": {"n": {"type": "INTEGER"}, **row["properties"]},
-                                       "required": ["n", "found"]}})
-    resp = None
-    for n, wait in enumerate((*GOOGLE_RETRY_WAITS, None)):
-        _google_gate.turn()
-        if _catalog_state["google_disabled"]:
-            return None
-        with _google_gate.slots:
-            resp = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{GEMINI_MODEL}:generateContent",
-                headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
-                json={"contents": [{"parts": [{"text": prompt}]}],
-                      "tools": [{"google_search": {}}],
-                      "generationConfig": config},
-                timeout=60 if many else 25,
-            )
-        if resp.status_code == 429:
-            wait = _google_wait(resp, wait) if wait is not None else None
-            if wait is None:
-                return resp
-            _google_gate.refused(wait)
-        elif resp.status_code >= 500:
-            if wait is None or n >= 3:
-                return resp
-            time.sleep(wait)
-        else:
-            _google_gate.answered()
-            return resp
-    return resp
-
-
-def _google_ask(prompt: str, many: bool = False):
-    """Google's answer as JSON, {} or [] when it holds nothing usable, None when there is none."""
-    if _catalog_state["google_disabled"]:
-        return None
-    try:
-        resp = _google_post(prompt, _catalog_state.get("google_structured", True), many)
-        if resp is not None and resp.status_code == 400 \
-                and _catalog_state.get("google_structured", True):
-            # This model can't combine a strict answer format with Google
-            # Search: ask for plain JSON text from now on.
-            _catalog_state["google_structured"] = False
-            resp = _google_post(prompt, False, many)
-        if resp is None:
-            return None
-        if resp.status_code == 429:
-            # Still refused after all the waiting, or today's limit is used up.
-            if not _catalog_state["google_disabled"]:
-                today = _google_wait(resp, 0) is None
-                _catalog_state["google_disabled"], _catalog_state["google_quota"] = True, "day" if today else True
-                if today:
-                    catalog()["google:rest"] = {"t": int(time.time())}
-                    catalog().save()
-                print("    Google Search (AI): Gemini's limit " + ("for today " if today else "") +
-                      "is reached. Songs without all their tags are searched again later")
-            return None
-        if resp.status_code >= 500:
-            print(f"    Google Search (AI) is having problems (HTTP {resp.status_code}) — "
-                  f"what is missing will be searched again")
-            return None  # not cached: a later run asks again
-        resp.raise_for_status()
-        cand = (resp.json().get("candidates") or [{}])[0]
-    except requests.exceptions.HTTPError as e:
-        # The key or model was refused: every request would fail the same way.
-        if _catalog_state["google_disabled"]:
-            return None
-        _catalog_state["google_disabled"] = True
-        print("    Google Search (AI) unavailable — skipping it for the rest of this run")
-        _report_gemini_error(e)
-        return None
-    except (requests.ConnectionError, requests.Timeout):
-        _catalog_state["net_errors"] += 1
-        print("    Google Search (AI) didn't answer in time")
-        return None
-    except Exception as e:
-        print(f"    Google Search (AI) failed: {str(e)[:120]}")
-        return None
-    text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts") or []
-                   if isinstance(p, dict))
-    grounding = cand.get("groundingMetadata") or {}
-    empty: list | dict = [] if many else {}
-    # Only answers that came from an actual Google search are used.
-    if not (grounding.get("groundingChunks") or grounding.get("webSearchQueries")):
-        return empty
-    m = re.search(r"\[.*\]" if many else r"\{.*\}", text, re.DOTALL)
-    try:
-        data = json.loads(m.group(0)) if m else empty
-    except json.JSONDecodeError:
-        data = empty
-    return data if isinstance(data, type(empty)) else empty
-
-
-def google_rests() -> bool:
-    """Today's searches were used up a short while ago."""
-    return time.time() - (catalog().get("google:rest") or {}).get("t", 0) < 3 * 3600
-
-
-def _google_record(data: dict) -> list:
-    """One song's answer in the form the other sources use."""
-    if not (data.get("found") and data.get("title")):
-        return []
-    year = str(data.get("year") or "").strip()[:4]
-    if year.isdigit() and int(year) > time.localtime().tm_year:
-        year = ""  # a release year can't be in the future
-    said = google_genre(data)
-    return [{
-        "trackName": str(data.get("title") or "").strip(),
-        "artistName": str(data.get("artist") or "").strip(),
-        # "Afrobeats / Afro-Pop" → "Afrobeats": always a genre from the list
-        "primaryGenreName": said["genre"],
-        "country": said["country"],
-        "releaseDate": year if year.isdigit() else "",
-    }]
-
-
-def _google_fetch_inner(artist_q: str, title_q: str, cache_key: str,
-                        deep: bool = False, prompt: str = "") -> list:
-    data = _google_ask(prompt or (GOOGLE_DEEP_PROMPT if deep else GOOGLE_SEARCH_PROMPT).format(
-        artist=artist_q or "(unknown)", title=title_q,
-        genres=", ".join(get_genre_list()), styles=google_styles()))
-    if data is None:
-        return []
-    _catalog_cache_put(cache_key, _google_record(data))
-    return _catalog_cache[cache_key]
-
-
-def google_styles() -> str:
-    """The styles to name in a prompt: with a genre list of your own, only that."""
-    return ", ".join(get_genre_list() if "genres" in load_config() else regional_styles())
-
-
-def google_genre(data: dict) -> dict:
-    """Country and genre from Google's answer: the first of its names that fits the list."""
-    got = {"country": "", "genre": ""}
-    for field in ("canonical_genre", "base_genre", "genre"):
-        got = normalize_country_genre(str(data.get(field) or ""), str(data.get("country") or ""))
-        if got["genre"]:
-            break
-    return got
-
-
-def google_search(artist: str, title: str) -> dict | None:
-    """Look a track up with Google Search (AI) — Gemini grounded in Google
-    Search results. See _catalog_lookup."""
-    return _catalog_lookup("Google Search", _google_query, artist, title)
-
-
-def google_search_deep(artist: str, title: str) -> dict | None:
-    """The follow-up Google Search (AI) for a track still missing tags."""
-    return _catalog_lookup("Google Search",
-                           lambda a, t: _google_query(a, t, deep=True), artist, title)
-
-
-_SETTLE = """
-Other sources disagree about this track:
-{said}
-{length}Find out which is right, from pages that say so: the label's or the artist's own page, Discogs, Beatport,
-Wikipedia, Apple Music. Later years are often re-releases, remasters or uploads of the same song; a different
-song with the same title may have an earlier one. Report what the evidence supports, also when it is neither."""
-
-
-def google_settle(artist: str, title: str, disputes: dict[str, list[dict]], length: float = 0) -> dict | None:
-    """Gemini searches again for what the sources disagree about, and is told what each says."""
-    said = "\n".join(f"- {f}: " + "; ".join(f"{o['value']} ({o['from']})" for o in options)
-                     for f, options in disputes.items())
-    lasts = f"The recording lasts {int(length) // 60}:{int(length) % 60:02d}. " if length else ""
-    prompt = (GOOGLE_DEEP_PROMPT.format(artist=artist or "(unknown)", title=title, genres=", ".join(get_genre_list()),
-                                        styles=google_styles())
-              + _SETTLE.format(said=said, length=lasts))
-    key = f"google-settle:{artist} {title} {said}".lower()
-
-    def query(a: str, t: str) -> list:
-        known = _catalog_cache_get(key)
-        return known if known is not None else _google_fetch_inner(a, t, key, prompt=prompt)
-    return _catalog_lookup("Google Search", query, artist, title)
-
-
 # From here on a source is sure enough that it means this very song.
 CATALOG_CANONICAL_CONF = 0.8
 
@@ -1040,334 +614,6 @@ def _artist_tokens(s: str) -> list[str]:
             for p in _ARTIST_SEP.split(s or "") if p.strip()]
 
 
-# The tag sources. All are asked at the same time for every file, as a team:
-# a tag that two of them agree on is taken (see lookup_tags). Google also searches a few files ahead.
-TAG_SOURCES = (("Google Search", "google_search"),
-               ("YouTube Music", "ytmusic_search"),
-               ("YouTube", "youtube_search"))
-TAG_SOURCE_NAMES = tuple(n for n, _ in TAG_SOURCES)
-
-
-def tag_source_ready(name: str) -> bool:
-    """False for a source that needs a key the user hasn't set."""
-    if name == "Google Search":
-        return bool(GEMINI_API_KEY)  # Google Search (AI) runs through Gemini
-    return True
-
-
-def _active_tag_sources() -> list[tuple[str, str]]:
-    """All of them; Google needs its key. None in tests that mustn't go online."""
-    if os.environ.get("CRATEMATE_OFFLINE"):
-        return []
-    return [(n, fn) for n, fn in TAG_SOURCES if tag_source_ready(n)]
-
-
-# What the online sources supply, and nothing else: names, covers, albums, BPM and key are
-# never looked up. (The artist's country is part of the genre: "Ugandan Reggae".)
-TAG_FIELDS = ("genre", "year")
-
-# A few workers per source: all sources are asked at the same time, each for
-# a few files at once, and a slow source never builds up a backlog (unstarted
-# requests are cancelled).
-_source_pools: dict = {}
-_SOURCE_WORKERS = {"Google Search": 12}  # most only wait for an answer that is on its way (see _Gate)
-
-
-def _source_pool(name: str):
-    if name not in _source_pools:
-        from concurrent.futures import ThreadPoolExecutor
-        _source_pools[name] = ThreadPoolExecutor(
-            max_workers=_SOURCE_WORKERS.get(name, 5), thread_name_prefix=f"cm-{name.replace(' ', '')}")
-    return _source_pools[name]
-
-
-# How the sources did during the current operation (reset at its start).
-_source_stats: dict[str, dict] = {}
-_source_stats_lock = threading.Lock()
-
-
-def reset_source_stats() -> None:
-    with _source_stats_lock:
-        _source_stats.clear()
-    # A source that was down or over its limit gets another chance in each run.
-    for k in _catalog_state:
-        if k.endswith("_disabled") or k in ("google_quota", "net_errors"):
-            _catalog_state[k] = 0 if k == "net_errors" else False
-    _google_gate.reset()
-
-
-def _stat(name: str, **inc) -> None:
-    with _source_stats_lock:
-        st = _source_stats.setdefault(name, {"asked": 0, "answered": 0, "matched": 0,
-                                             "won": 0, "rescued": 0, "seconds": 0.0})
-        for k, v in inc.items():
-            st[k] += v
-
-
-def source_stats() -> list[dict]:
-    """Per source: lookups asked, answered, matched, won and average answer time."""
-    with _source_stats_lock:
-        rows = []
-        for name in TAG_SOURCE_NAMES:
-            st = _source_stats.get(name)
-            if not st or not st["asked"]:
-                continue
-            avg = st["seconds"] / st["answered"] if st["answered"] else None
-            rows.append({"source": name, "asked": st["asked"], "answered": st["answered"],
-                         "matched": st["matched"], "won": st["won"],
-                         "rescued": st["rescued"],
-                         "avg_seconds": round(avg, 2) if avg is not None else None})
-        return rows
-
-
-def report_source_stats() -> None:
-    """Print and report the tag-source summary for the operation that just ran."""
-    rows = source_stats()
-    if not rows:
-        return
-    print(f"\n  {C_BOLD}Tag sources{C_RESET}  {C_DIM}(won = tagged the file first){C_RESET}")
-    for r in sorted(rows, key=lambda r: -r["won"]):
-        avg = f"{r['avg_seconds']:.1f}s" if r["avg_seconds"] is not None else "—"
-        print(f"  {r['source']:<14} won {r['won']:>4}  matched {r['matched']:>4}/"
-              f"{r['answered']:<4}  avg answer {avg}"
-              + (f"  filled missing tags for {r['rescued']}" if r["rescued"] else ""))
-    _report("source_stats", sources=rows)
-
-
-AGREE_WAIT = 8.0    # seconds the other sources get to confirm an answer that has everything
-COUNTRY_WAIT = 6.0  # seconds the other sources get to say where a new artist is from
-
-
-def link_country(artist: str, match: dict, answers: list[dict]) -> None:
-    """Put the artist's country into the genre: "Reggae" → "Ugandan Reggae"."""
-    known = artist_country(artist)
-    said = next((a["country"] for a in answers if a.get("country")), "")
-    by_search = next((a["country"] for a in answers if a.get("country") and a.get("source") == "Google Search"), "")
-    country = by_search or known or said
-    if by_search or said and not known:
-        remember_country(artist, country, sure=bool(by_search))
-    if match.get("genre"):
-        got = normalize_country_genre(match["genre"], country)
-        match["genre"], country = got["genre"] or match["genre"], got["country"]
-    match["country"] = country
-
-
-def lookup_tags(artist: str, title: str, want=TAG_FIELDS, log=None, mix: str = "", length: float = 0) -> dict | None:
-    """Ask every switched-on tag source at the same time, as a team: what two of them
-    agree on tags the file.
-
-    The rest are not waited for once genre and year are agreed, nor longer than
-    AGREE_WAIT seconds after one of them had everything. Where they contradict each
-    other, Google searches again and is shown what each says (google_settle); what is
-    still open is in "doubts" (see evidence.py). A genre you corrected on another song of
-    the artist counts more than a source that repeats the mistake. Tags nobody
-    had are looked for harder (google_search_deep). The result's `from` maps each
-    tag to its source; None when no source matches.
-
-    ``mix`` and ``length`` (seconds) say which recording it is: a remix has its own year,
-    and a live take of another length is not this file.
-    """
-    from concurrent.futures import FIRST_COMPLETED, wait
-    sources = _active_tag_sources()
-    google_on = "Google Search" in [n for n, _ in sources]
-    order = [n for n, _ in sources]
-    ask = f"{title} ({mix})" if remixer_of(mix) else title
-
-    def run(name, fn):
-        t0 = time.monotonic()
-        _asked_for.length = length
-        try:
-            found = globals()[fn](artist, ask)
-        except Exception as e:
-            print(f"    lookup failed: {str(e)[:120]}")
-            found = None
-        landed.append(name)
-        # Counted even when the file was already tagged by another source.
-        _stat(name, answered=1, matched=1 if found else 0, seconds=time.monotonic() - t0)
-        return found
-
-    def complete(found):
-        return bool(found) and all(found.get(f) for f in want)
-
-    def agreed() -> bool:
-        return all(sum(bool(r.get(f)) for _, r in arrived) > 1 and AGREE[f](arrived)[2]
-                   for f in want)
-
-    landed: list[str] = []  # who answered first, also when several are in at once
-    futures = {}
-    for n, fn in sources:
-        _stat(n, asked=1)
-        futures[_source_pool(n).submit(run, n, fn)] = n
-    arrived: list[tuple[str, dict]] = []   # matches, in the order they came back
-    winner = None
-    pending = set(futures)
-    origin = artist_country(artist) or not ("genre" in want and get_genre_world()["link_country"])
-    late = None  # there is a complete answer: the others get this long to confirm it
-    while pending:
-        if winner is not None:
-            confirmed = agreed()
-            if confirmed and (origin or set(futures[f] for f in pending) == {"YouTube Music"}):
-                break  # YouTube Music never knows where an artist is from
-            late = late or time.monotonic() + (COUNTRY_WAIT if confirmed else AGREE_WAIT)
-            if time.monotonic() >= late:
-                break
-        done, pending = wait(pending, timeout=30 if late is None else max(0.01, late - time.monotonic()),
-                             return_when=FIRST_COMPLETED)
-        if not done:  # a source hung: give up on what's left
-            break
-        for fut in sorted(done, key=lambda f: landed.index(futures[f])):
-            name, found = futures[fut], fut.result()
-            if log:
-                log(name, found)
-            if not found:
-                continue
-            arrived.append((name, found))
-            origin = origin or found.get("country")
-            if winner is None and complete(found):
-                winner = (name, found)
-    for fut in pending:
-        if fut.cancel():  # not started yet: dropped
-            _stat(futures[fut], asked=-1)
-        # running: finishes in the background into the cache
-
-    merged = None
-    if winner is None:
-        # Nobody had everything: the first answer with any wanted tag wins.
-        winner = next(((n, f) for n, f in arrived if any(f.get(x) for x in want)),
-                      arrived[0] if arrived else None)
-    if winner is not None:
-        name, found = winner
-        _stat(name, won=1)
-        merged = {k: v for k, v in found.items() if k not in TAG_FIELDS}
-        merged["from"] = {"names": name}
-        answers = [winner] + [a for a in arrived if a[1] is not found]
-        for f in want:
-            for src, res in answers:
-                if res.get(f):
-                    merged[f] = res[f]
-                    merged["from"][f] = src
-                    break
-
-        def settle(disputes: dict) -> dict | None:
-            if not google_on or not GEMINI_API_KEY or _catalog_state["google_disabled"]:
-                return None
-            t0 = time.monotonic()
-            _stat("Google Search", asked=1)
-            got = google_settle(artist, ask, disputes, length)
-            _stat("Google Search", answered=1, matched=1 if got else 0, seconds=time.monotonic() - t0)
-            if log:
-                log("Google Search (deciding)", got)
-            return got
-        judge(merged, sorted(answers, key=lambda a: order.index(a[0]) if a[0] in order else 9), want, settle)
-        link_country(artist, merged, [r for _, r in answers])
-
-    # Tags still missing (genre or year): Google fills only the gaps — a
-    # deeper search when it already took part, otherwise (saving searches)
-    # a normal search first, then the deeper one if still needed.
-    tries = ["google_search_deep"] if "Google Search" in order else \
-        ["google_search", "google_search_deep"]
-    for fn in tries:
-        missing = [f for f in ("genre", "year") if f in want and not (merged or {}).get(f)]
-        if merged and "genre" in want and "Google Search" not in order and fn == "google_search" and \
-                not merged.get("country") and get_genre_world()["link_country"]:
-            missing.append("country")  # one search settles it for all of the artist's songs
-        if not (missing and google_on and GEMINI_API_KEY
-                and not _catalog_state["google_disabled"]):
-            break
-        t0 = time.monotonic()
-        _stat("Google Search", asked=1)
-        g = globals()[fn](artist, ask)
-        _stat("Google Search", answered=1, matched=1 if g else 0,
-              seconds=time.monotonic() - t0)
-        filled = [f for f in want if g and g.get(f) and not (merged or {}).get(f)]
-        if merged and g and g.get("country") and not merged.get("country"):
-            link_country(artist, merged, [g])
-        if filled:
-            if log:
-                log("Google Search (follow-up)", g)
-            if merged is None:
-                _stat("Google Search", won=1)
-                merged = {k: v for k, v in g.items() if k not in TAG_FIELDS}
-                merged["from"] = {"names": "Google Search"}
-            for f in filled:
-                merged[f] = g[f]
-                merged["from"][f] = "Google Search"
-            link_country(artist, merged, [g])
-            if any(f in filled for f in missing):
-                _stat("Google Search", rescued=1)
-    if merged and "genre" in want:
-        use_taught(artist, merged)
-    return merged
-
-
-class LookupAhead:
-    """Looks up the next files while earlier ones are being written, several
-    at a time, and has Google search for the ones after them in groups.
-    ``names(file)`` gives (artist, title, mix), or None to skip a file."""
-
-    WORKERS = 12
-    GOOGLE_AHEAD = GOOGLE_PARALLEL * GOOGLE_SONGS * 2
-
-    def __init__(self, files, names):
-        from concurrent.futures import ThreadPoolExecutor
-        self._files, self._names, self._at = list(files), names, 0
-        self._jobs: dict = {}
-        self._who: dict = {}
-        self._group: list = []
-        self._asked = 0
-        self._pool = ThreadPoolExecutor(self.WORKERS, thread_name_prefix="cm-lookup")
-
-    def _fill(self) -> None:
-        while self._asked < min(len(self._files), self._at + self.GOOGLE_AHEAD):
-            f = self._files[self._asked]
-            self._asked += 1
-            self._who[f] = who = self._names(f)
-            if who:
-                self._group.append((who[0], f"{who[1]} ({who[2]})" if remixer_of(who[2]) else who[1]))
-            if len(self._group) >= GOOGLE_SONGS or self._group and self._asked == len(self._files):
-                prefetch_google(self._group)
-                self._group = []
-        while self._at < len(self._files) and len(self._jobs) < self.WORKERS * 2:
-            f = self._files[self._at]
-            self._at += 1
-            who = self._who.pop(f, None)
-            if who:
-                lines: list = []
-                self._jobs[f] = (who, lines, self._pool.submit(
-                    self._look, f, *who, lambda n, r, to=lines: to.append((n, r))))
-
-    @staticmethod
-    def _look(f, artist: str, title: str, mix: str, log) -> dict | None:
-        try:
-            length = open_media(f).length or 0
-        except Exception:  # noqa: BLE001 — the name alone then
-            length = 0
-        return lookup_tags(artist, title, log=log, mix=mix, length=length)
-
-    def get(self, f, artist: str, title: str, mix: str = "", log=None) -> dict | None:
-        """The match for ``f``; looked up now if it wasn't searched ahead."""
-        from concurrent.futures import TimeoutError
-        self._fill()
-        who, lines, job = self._jobs.pop(f, (None, [], None))
-        if who != (artist, title, mix):
-            return self._look(f, artist, title, mix, log)
-        while True:
-            try:
-                found = job.result(timeout=0.3)
-                break
-            except TimeoutError:
-                if job.done():
-                    raise
-                if HOOKS.cancelled and HOOKS.cancelled():  # also while Google makes us wait
-                    raise OperationCancelled() from None
-        for name, res in lines if log else ():
-            log(name, res)
-        return found
-
-    def close(self) -> None:
-        self._pool.shutdown(wait=False, cancel_futures=True)
-
-
 # ── GEMINI AI NAME FIXING ──────────────────────────────────────────────────
 
 GEMINI_PROMPT = """You are a music filename parser for a DJ library organizer.
@@ -1414,6 +660,29 @@ Parse these filenames:
 """
 
 
+def gemini_model() -> str:
+    """The model in use: GEMINI_MODEL, or its stand-in once Google said it doesn't have it."""
+    return _catalog_state["model"] or GEMINI_MODEL
+
+
+def gemini_post(prompt, config: dict, timeout: float = 60, **more):
+    """One request to Gemini; the answer as it came. ``prompt``: text or a list of parts."""
+    for _ in range(2):
+        model = gemini_model()
+        resp = requests.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            # Key goes in a header, not the URL — otherwise any HTTP
+            # error message (printed to the console) would leak it.
+            headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
+            json={"contents": [{"parts": [{"text": prompt}] if isinstance(prompt, str) else prompt}],
+                  "generationConfig": config, **more}, timeout=timeout)
+        if resp.status_code != 404 or GEMINI_MODEL_CHOSEN or model == GEMINI_FALLBACK:
+            break
+        _catalog_state["model"] = GEMINI_FALLBACK
+        print(f"    {model} isn't available for this key: using {GEMINI_FALLBACK}")
+    return resp
+
+
 def _report_gemini_error(e: "requests.exceptions.HTTPError") -> bool:
     """Explain a Gemini API error in plain terms. Returns True when retrying
     further batches is pointless (bad model name, key, or permissions)."""
@@ -1427,7 +696,7 @@ def _report_gemini_error(e: "requests.exceptions.HTTPError") -> bool:
             pass
     print(f"    {C_RED}Gemini API error {status}{C_RESET}" + (f": {detail}" if detail else ""))
     if status == 404:
-        print(f"    {C_YELLOW}The model '{GEMINI_MODEL}' wasn't found. Set GEMINI_MODEL in "
+        print(f"    {C_YELLOW}The model '{gemini_model()}' wasn't found. Set GEMINI_MODEL in "
               f"{CONFIG_DIR / '.env'} to a current model (see "
               f"https://ai.google.dev/gemini-api/docs/models){C_RESET}")
         return True
@@ -1454,22 +723,8 @@ def gemini_fix_names(filenames):
               f"({len(batch)} files)...")
 
         try:
-            resp = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{GEMINI_MODEL}:generateContent",
-                # Key goes in a header, not the URL — otherwise any HTTP
-                # error message (printed to the console) would leak it.
-                headers={"Content-Type": "application/json",
-                         "x-goog-api-key": GEMINI_API_KEY},
-                json={
-                    "contents": [{"parts": [{"text": GEMINI_PROMPT + json.dumps(batch_stems)}]}],
-                    "generationConfig": {
-                        "responseMimeType": "application/json",
-                        "temperature": 0.1,
-                    },
-                },
-                timeout=30,
-            )
+            resp = gemini_post(GEMINI_PROMPT + json.dumps(batch_stems),
+                               {"responseMimeType": "application/json", "temperature": 0.1}, timeout=60)
             resp.raise_for_status()
 
             # Extract the text response
@@ -1504,116 +759,6 @@ def gemini_fix_names(filenames):
 # ── GENRE ORGANIZATION VIA GEMINI AI ─────────────────────────────────────────
 
 
-def gemini_genre_prompt() -> str:
-    """The AI genre-tagging prompt, with the genre list from Settings."""
-    extra = [] if "genres" in load_config() else [g for g in regional_styles() if g not in get_genre_list()]
-    return GEMINI_GENRE_PROMPT.replace("{genre_list}", ", ".join(extra + get_genre_list() + ["Other"]))
-
-
-GEMINI_GENRE_PROMPT = """You are a music genre classifier for a DJ library.
-
-Classify each track into exactly ONE genre from this list:
-{genre_list}
-
-Also name the country the main artist is from, in English ("Uganda", "Nigeria", "DR Congo", "United States"); "" if you don't know. Never put the country in the genre.
-
-Each track has: artist, title, mix, and a "hints" field containing genre words taken from the tags of the track's YouTube videos.
-
-IMPORTANT — classification priority:
-1. When hints are provided, use them as your PRIMARY signal. Map the hint genres/styles to the closest match in the list above.
-2. Use your own music knowledge only to break ties or when hints are empty.
-3. YouTube tags are written by uploaders: trust a specific hint, but let your own knowledge overrule one that clearly doesn't fit the artist.
-
-Rules:
-- Pick exactly ONE genre from the list for each track
-- Prefer specific subgenres over broad parent genres (e.g. "Deep House" over "House")
-- Use "Other" only when no genre in the list fits and hints are empty
-- Return ONLY a JSON array in input order
-
-Example:
-Input: [{"artist": "Fisher", "title": "Losing It", "mix": "", "hints": "youtube tags: Tech House"}, {"artist": "Leod", "title": "Vortex", "mix": "", "hints": ""}]
-Output: [{"genre": "Tech House", "country": "Australia"}, {"genre": "Techno", "country": ""}]
-
-Classify these tracks:
-"""
-
-
-def gemini_classify_genres(tracks: list[tuple[str, str, str]],
-                            hints: list[str] | None = None) -> list[str | None]:
-    """Classify tracks into electronic music genres using Gemini AI.
-
-    Takes a list of (artist, title, mix) tuples and optional genre hints
-    from YouTube video tags. Returns a list of genre strings (same length
-    as input). Tracks whose batch failed get None, so callers can leave
-    their existing genre alone instead of overwriting it with "Other".
-    """
-    if not GEMINI_API_KEY:
-        print("  Gemini API key not set — cannot classify genres")
-        return []
-
-    results: list[str | None] = [None] * len(tracks)
-    total_batches = (len(tracks) + GEMINI_BATCH_SIZE - 1) // GEMINI_BATCH_SIZE
-
-    for i in range(0, len(tracks), GEMINI_BATCH_SIZE):
-        batch = tracks[i:i + GEMINI_BATCH_SIZE]
-        batch_hints = hints[i:i + GEMINI_BATCH_SIZE] if hints else [""] * len(batch)
-        batch_dicts = [
-            {"artist": a, "title": t, "mix": m, "hints": h}
-            for (a, t, m), h in zip(batch, batch_hints)
-        ]
-        batch_num = i // GEMINI_BATCH_SIZE + 1
-
-        print(f"  Batch {batch_num}/{total_batches}: {len(batch)} tracks...", end="", flush=True)
-
-        try:
-            resp = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{GEMINI_MODEL}:generateContent",
-                # Key goes in a header, not the URL — otherwise any HTTP
-                # error message (printed to the console) would leak it.
-                headers={"Content-Type": "application/json",
-                         "x-goog-api-key": GEMINI_API_KEY},
-                json={
-                    "contents": [{"parts": [{"text": gemini_genre_prompt() + json.dumps(batch_dicts)}]}],
-                    "generationConfig": {
-                        "responseMimeType": "application/json",
-                        "temperature": 0.1,
-                    },
-                },
-                timeout=30,
-            )
-            resp.raise_for_status()
-
-            text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-            parsed = json.loads(text)
-
-            if not isinstance(parsed, list) or len(parsed) != len(batch):
-                print(f"  {C_RED}mismatch ({len(parsed) if isinstance(parsed, list) else '?'}"
-                      f" results for {len(batch)} tracks){C_RESET}")
-                continue
-
-            for j, entry in enumerate(parsed):
-                if isinstance(entry, dict) and "genre" in entry:
-                    raw, who = str(entry["genre"] or "").strip(), batch[j][0]
-                    country = str(entry.get("country") or "") or artist_country(who)
-                    got = normalize_country_genre(raw, country)
-                    if got["genre"] and entry.get("country") and got["country"]:
-                        remember_country(who, got["country"])
-                    results[i + j] = got["genre"] or "Other"
-
-            print(f"  {C_GREEN}classified{C_RESET}")
-
-        except requests.exceptions.HTTPError as e:
-            if _report_gemini_error(e):
-                break  # same error for every batch — don't repeat it
-        except (json.JSONDecodeError, KeyError, IndexError) as e:
-            print(f"  {C_RED}parse error: {e}{C_RESET}")
-        except Exception as e:
-            print(f"  {C_RED}failed: {e}{C_RESET}")
-
-    return results
-
-
 def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
                   organize: bool = False) -> None:
     """Classify library tracks by genre using Gemini AI and update tags.
@@ -1638,37 +783,27 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
         tracks.append((artist, title, mix))
 
     total = len(files)
-    print(f"\n  AI Genre Tagging (Gemini + YouTube tags)")
-
-    # Enrich tracks with genre hints from YouTube video tags
-    print(f"  Collecting genre words from YouTube for {total} tracks...\n")
-    hints: list[str] = []
-
-    enrich_progress = _start_progress(total, "Looking up genre hints")
-    for i, (artist, title, mix) in enumerate(tracks, 1):
-        label = artist if artist else title
-        enrich_progress.set_message(f"Looking up {label[:40]}")
-        hint_parts: list[str] = []
-        yt = youtube_search(artist, title)
-        if yt and yt.get("genre"):
-            hint_parts.append(f"youtube tags: {yt['genre']}")
-        hints.append(" | ".join(hint_parts))
-        enrich_progress.update(i)
-
-    _end_progress(enrich_progress)
-    enriched_count = sum(1 for h in hints if h)
-    print(f"\n  API coverage: {enriched_count}/{total} tracks have genre hints")
-
-    total_batches = (total + GEMINI_BATCH_SIZE - 1) // GEMINI_BATCH_SIZE
-    print(f"  Classifying {total} tracks in {total_batches} batch(es)...\n")
-
-    # Classify via Gemini with API hints
-    genres = gemini_classify_genres(tracks, hints=hints)
+    print(f"\n  AI genre tagging: {total} tracks\n")
+    genres: list[str | None] = []
+    who = {str(f): t for f, t in zip(files, tracks)}
+    progress = _start_progress(total, "Finding genres")
+    reset_source_stats()
+    ahead = LookupAhead(files, lambda f: who[str(f)])
+    try:
+        for i, f in enumerate(files, 1):
+            progress.set_message(f"Looking up {f.name[:40]}")
+            genres.append((ahead.get(f, *who[str(f)]) or {}).get("genre") or None)
+            progress.update(i)
+    finally:
+        ahead.close()
+        _end_progress(progress)
+        save_catalog_cache()
+    report_source_stats()
     if not genres:
         return
     failed = sum(1 for g in genres if g is None)
     if failed == len(genres):
-        print(f"\n  {C_RED}Gemini classified no tracks — nothing changed.{C_RESET}")
+        print(f"\n  {C_RED}No genre was found — nothing changed.{C_RESET}")
         return
     if failed:
         print(f"\n  {C_YELLOW}{failed} track(s) could not be classified and will be left as-is.{C_RESET}")
@@ -1679,7 +814,7 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
         if g is not None:
             genre_counts[g] = genre_counts.get(g, 0) + 1
 
-    print(f"\n  Genre breakdown:")
+    print("\n  Genre breakdown:")
     for genre, count in sorted(genre_counts.items(), key=lambda x: -x[1]):
         bar = "█" * min(count, 40)
         print(f"    {genre:<22} {count:>4}  {C_DIM}{bar}{C_RESET}")
@@ -1789,11 +924,7 @@ def _gemini_json(prompt, schema: dict | None = None, timeout: int = 60):
     for wait in (0, 3, 10):
         time.sleep(wait)
         try:
-            r = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}"
-                ":generateContent", timeout=timeout,
-                headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
-                json={"contents": [{"parts": parts}], "generationConfig": config})
+            r = gemini_post(parts, config, timeout)
         except requests.RequestException as e:
             raise ValueError(f"Gemini can't be reached ({e.__class__.__name__}).") from None
         if r.status_code != 429 and r.status_code < 500:
@@ -1812,43 +943,9 @@ def _gemini_json(prompt, schema: dict | None = None, timeout: int = 60):
 
 # ── MOOD ────────────────────────────────────────────────────────────────────
 
-def _mood_clip(path: Path) -> bytes:
-    """25 seconds from the track's main part, as a small mono MP3."""
-    start = None
-    cache = catalog()
-    known = cache.get(f"{TRACKSENSE_CACHE_PREFIX}file:{path}") or {}
-    ts = analysis_of(known.get("key"))
-    if ts:
-        try:
-            s = build_sections(ts)["sections"]
-            main = next((x for x in s if x["label"] in ("Main Drop", "Drop", "Chorus")), None)
-            start = max(0.0, main["start_sec"] - 6) if main else None
-        except (ValueError, KeyError):
-            pass
-    if start is None:
-        try:
-            length = open_media(path).length or 0
-        except Exception:  # noqa: BLE001
-            length = 0
-        start = max(0.0, min(length * 0.35, length - 25))
-    try:
-        r = subprocess.run(
-            [_tool_path("ffmpeg"), "-v", "error", "-ss", f"{start:.2f}", "-t", "25", "-i", str(path),
-             "-map", "0:a:0", "-map_metadata", "-1", "-ac", "1", "-ar", "24000", "-b:a", "48k",
-             "-f", "mp3", "pipe:1"], stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
-            **_SUBPROCESS_FLAGS)
-    except FileNotFoundError:
-        raise ValueError(f"FFmpeg not found. {ffmpeg_install_hint()}") from None
-    except (OSError, subprocess.TimeoutExpired):
-        raise ValueError("couldn't read the audio") from None
-    if len(r.stdout) < 1000:
-        raise ValueError("couldn't read the audio")
-    return r.stdout
-
-
 def detect_moods(paths: list[str] | None = None, again: bool = False, limit: int = 0) -> int:
-    """Have Gemini listen to 25 seconds of each track and name its mood. The
-    clip has no name or tags in it. Moods are kept in the library list only."""
+    """Have Gemini name the mood of each track, from its artist and title: no sound is
+    sent. Moods are kept in the library list only."""
     if not GEMINI_API_KEY:
         raise ValueError("This needs a Gemini API key. Add it in Settings.")
     if paths:
@@ -1861,42 +958,25 @@ def detect_moods(paths: list[str] | None = None, again: bool = False, limit: int
     if not tracks:
         print("  Every track has a mood already")
         return 0
-    schema = {"type": "OBJECT", "properties": {"mood": {"type": "STRING", "enum": MOODS}},
-              "required": ["mood"]}
-    done = failed = 0
-    progress = _start_progress(len(tracks), "Listening for moods")
+    done = 0
+    progress = _start_progress(len(tracks), "Finding moods")
+    reset_source_stats()
+    files = [Path(p) for p in tracks]
+    ahead = LookupAhead(files, parse_library_filename)
     try:
-        for i, p in enumerate(tracks, 1):
-            name = Path(p).name
-            progress.update(i - 1, f"Listening to {name[:40]}")
-            try:
-                clip = base64.b64encode(_mood_clip(Path(p))).decode()
-            except ValueError as e:
-                print(f"    {C_YELLOW}{name}: {e}{C_RESET}")
-                _report("mood", path=p, file=name, mood="", error=str(e))
-                continue
-            try:
-                got = _gemini_json([
-                    {"text": "Listen to this clip from a DJ's track and choose the one mood that "
-                             "fits a dance floor best: " + ", ".join(MOODS)},
-                    {"inline_data": {"mime_type": "audio/mp3", "data": clip}}], schema)
-                mood = got.get("mood") if isinstance(got, dict) else None
-                if mood not in MOODS:
-                    raise ValueError("Gemini's answer couldn't be read.")
-            except ValueError as e:
-                _report("mood", path=p, file=name, mood="", error=str(e))
-                failed += 1
-                if failed >= 3:  # a key or quota problem: every track would fail
-                    raise
-                continue
-            failed = 0
-            set_track_info([p], mood=mood)
-            done += 1
-            print(f"    {name}: {mood}")
-            _report("mood", path=p, file=name, mood=mood)
+        for i, f in enumerate(files, 1):
+            progress.update(i - 1, f"Asking about {f.name[:40]}")
+            mood = (ahead.get(f, *parse_library_filename(f)) or {}).get("mood")
+            if mood in MOODS:
+                set_track_info([str(f)], mood=mood)
+                done += 1
+                print(f"    {f.name}: {mood}")
+            _report("mood", path=str(f), file=f.name, mood=mood or "", error="" if mood else "no answer")
             progress.update(i)
     finally:
+        ahead.close()
         _end_progress(progress)
+        save_catalog_cache()
     print(f"  Found the mood of {done} track(s)")
     return done
 
@@ -1904,5 +984,5 @@ def detect_moods(paths: list[str] | None = None, again: bool = False, limit: int
 def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
-    global analysis_of, build_sections
-    from .tracksense import analysis_of, build_sections
+    global LookupAhead, report_source_stats, reset_source_stats
+    from .waterfall import LookupAhead, report_source_stats, reset_source_stats

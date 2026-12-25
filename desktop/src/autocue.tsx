@@ -42,7 +42,8 @@ export interface Track {
   file: string;
   status: string;
   error?: string;
-  bpm: number;
+  /** As Serato wrote it into the file. */
+  bpm?: number | null;
   steady: boolean;
   duration: number;
   downbeats: number[];
@@ -62,7 +63,7 @@ export interface Track {
   /** Its sections were corrected by hand. */
   corrected?: boolean;
   /** What found the sections. */
-  source?: "hybrid" | "models" | "offline";
+  source?: "models" | "offline" | "earlier";
   has_cues: boolean;
   can_cue: boolean;
 }
@@ -257,8 +258,8 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
         <div className="card">
           <div className="card-title">How it works</div>
           <ol className="steps">
-            <li>Finds the tempo, beats and bars, then where the music changes.</li>
-            <li>{HOW[app?.tracksense.using ?? "hybrid"]}</li>
+            <li>Finds the bars, then where the music changes. BPM and key stay as Serato wrote them.</li>
+            <li>{HOW[app?.tracksense.using ?? "models"]}</li>
             <li>Click a section in the preview to rename, split or merge it, or to move cues.</li>
             <li>Writes cues, comments and crates when you press “Write cues & tags”.</li>
           </ol>
@@ -320,8 +321,7 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
 }
 
 const HOW = {
-  hybrid: "Gemini listens and names each section, scores its energy 1–10 and marks where vocals are. Each one is then put on a real downbeat.",
-  models: "Models on this PC name each section, score its energy 1–10 and mark where vocals are.",
+  models: "Models on this PC separate vocals, drums, bass and the rest, name each section, score its energy 1–10 and mark where vocals are. Nothing is sent anywhere.",
   offline: "Names each section from loudness and bass, scores its energy 1–10 and marks where vocals are.",
 };
 
@@ -432,11 +432,11 @@ function TrackCard({ track: t, edit, editable, skip, onSkip, onEdit }: { track: 
         {t.has_cues && t.status === "preview" && <span className="badge">Has its own cues</span>}
         {!t.can_cue && <span className="badge">No cues in this file type</span>}
         {!t.steady && (
-          <span className="badge amber" title="The tempo drifts, so no beatgrid is written">
+          <span className="badge amber" title="The tempo drifts, so bars are followed one by one">
             Tempo drifts
           </span>
         )}
-        <span className="badge">{Math.round(t.bpm * 10) / 10} BPM</span>
+        {!!t.bpm && <span className="badge">{Math.round(t.bpm * 10) / 10} BPM</span>}
         <span className="badge energy" style={{ "--e": t.peak_energy } as React.CSSProperties} title="Peak energy, 1–10">
           E{t.peak_energy}
         </span>
@@ -445,7 +445,7 @@ function TrackCard({ track: t, edit, editable, skip, onSkip, onEdit }: { track: 
         </span>
         <span className="badge">{t.vocal_tag === "Vocal" ? "Vocal" : "Instrumental"}</span>
         {t.source === "offline" && (
-          <span className="badge amber" title="Found with the quick analysis on this PC, so names are often wrong. With a Gemini key they are much better.">
+          <span className="badge amber" title="Found with the quick analysis on this PC, so names are often wrong. The listening models, which come with the installer, are much better.">
             Quick analysis
           </span>
         )}

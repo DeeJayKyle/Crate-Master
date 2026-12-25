@@ -12,7 +12,7 @@ function NeedKey({ nav }: { nav: Nav }) {
   return (
     <Callout
       action={
-        <button className="btn sm" onClick={() => nav("settings/general")}>
+        <button className="btn sm" onClick={() => nav("settings/online")}>
           Open settings
         </button>
       }

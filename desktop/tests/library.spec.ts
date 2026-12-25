@@ -13,6 +13,7 @@ test.describe.configure({ mode: "serial" });
 async function open(page: Page, hash: string) {
   await page.goto(`/#/${hash}`);
   await expect(page.getByText("Engine ready")).toBeVisible();
+  await expect(page.getByTestId("splash")).toHaveCount(0); // the start screen has gone
 }
 const toast = (page: Page, text: string) => expect(page.getByTestId("toast").filter({ hasText: text }).last()).toBeVisible();
 

@@ -1,4 +1,5 @@
-"""Auto-Cue: beats, sections, energy, vocals, and the cue points made from them."""
+"""TrackSense: bars, sections, energy, vocals, and the cue points made from them. All of it
+happens on this computer; no sound ever leaves it. Tempo and key come from Serato."""
 
 import hashlib
 import json
@@ -18,19 +19,14 @@ from .core import (
 from .media import REMUXED, VIDEO_EXTENSIONS, content_id, open_media, sound_hash
 from .safety import alone, reading
 from .undo import UndoLog, _save_undo
-from .loudness import measure_loudness, true_quality
-from .db import TRACKSENSE_CACHE_PREFIX, camelot_key, catalog, fold_bpm, save_catalog_cache, user_mood
+from .loudness import measure_loudness
+from .db import TRACKSENSE_CACHE_PREFIX, camelot_key, catalog, save_catalog_cache, user_mood
 from .crate_manager import axis_crates_for
 from .genres import artist_country, split_country_genre
-from .evidence import check_by_sound
 from .moods import classify_mood, mood_named
-from .hybrid import (
-    HYBRID_WORKERS, HybridUnavailable, _state_model, doubtful_changes, gemini_listen, hybrid_off, hybrid_reset,
-    listen_again, merge_sections, snap_sections, take_second_answers,
-)
 from .dj_export import (
     SERATO_CUE_EXTENSIONS, energy_comment, export_serato_crates,
-    read_serato_cues, resolve_cue_targets, write_energy_comment, write_serato_cues,
+    read_serato_cues, resolve_cue_targets, save_track,
 )
 
 # ── SONG SECTIONS & CUE POINTS ──────────────────────────────────────────────
@@ -56,11 +52,10 @@ _KIND_OF = {"Main Drop": "Drop", "Fade Out": "Outro", "Vocal Break": "Breakdown"
             "Break": "Breakdown", "Solo": "Instrumental", "Post-Chorus": "Instrumental"}
 # Raise one to have tracks analysed that way again. Each way has a number of its own, as
 # results are stored under it.
-HYBRID_VERSION = 5              # Gemini listens, this PC measures
-TRACKSENSE_VERSION = 4          # the listening models
-_SIMPLE_VERSION = 6             # quick, on this PC alone
-_LISTENS = {"hybrid": "with Gemini", "models": "with the models on this PC",
-            "offline": "the quick way on this PC"}
+TRACKSENSE_VERSION = 7          # the listening models
+_SIMPLE_VERSION = 8             # the quick way
+_OLD_VERSIONS = (5, 4)          # before 3.4, and still good: nobody needs to wait for them again
+_LISTENS = {"models": "with the models on this PC", "offline": "the quick way on this PC"}
 TRACKSENSE_MIN_SECS = 30
 TRACKSENSE_MAX_SECS = 20 * 60    # longer files are mixes, not songs
 VOCAL_SHARE = 0.2               # of a section's bars, to call it vocal
@@ -143,7 +138,7 @@ def _tracksense_cached(filepath: Path) -> tuple[str, dict | None]:
         sound = _audio_fingerprint(filepath)
         key = ""
     # A track is analysed once: whichever good analysis there is counts, before a quick one.
-    keys = [f"{TRACKSENSE_CACHE_PREFIX}{v}:{sound}" for v in (HYBRID_VERSION, TRACKSENSE_VERSION, _SIMPLE_VERSION)]
+    keys = [f"{TRACKSENSE_CACHE_PREFIX}{v}:{sound}" for v in (TRACKSENSE_VERSION, *_OLD_VERSIONS, _SIMPLE_VERSION)]
     best = next((k for k in keys if k in catalog()), keys[0])
     if key != best:
         _remember_audio(filepath, best)
@@ -151,18 +146,14 @@ def _tracksense_cached(filepath: Path) -> tuple[str, dict | None]:
 
 
 def _usable_mode() -> str:
-    """How tracks are listened to now: with Gemini. Without a key the models do it; a lost
-    connection doesn't turn seconds per track into minutes."""
-    if not hybrid_off():
-        return "hybrid"
-    return "models" if not core.GEMINI_API_KEY and neural.neural_ready() else "offline"
+    """How tracks are listened to: by the models where they are installed. Never online."""
+    return "models" if neural.neural_ready() else "offline"
 
 
 def tracksense_status() -> dict:
     """For the app and the start of a run."""
     return {"using": _usable_mode(), "models": neural.neural_ready(), "beats": neural.beats_ready(),
-            "hardware": neural.hardware_mode() if neural.beats_ready() else "",
-            "hybrid_off": hybrid_off(), "model": _state_model()}
+            "hardware": neural.hardware_mode() if neural.beats_ready() else ""}
 
 
 # ── corrections: sections put right by hand stay right ──
@@ -179,7 +170,10 @@ def analysis_of(key: str | None) -> dict | None:
     """A stored analysis with the user's corrections in place of what was heard."""
     entry = catalog().get(key) if key else None
     ts = entry.get("ts") if isinstance(entry, dict) else None
-    return _corrected(key, ts) if isinstance(ts, dict) else None
+    if not isinstance(ts, dict):
+        return None
+    # Versions before 3.4 measured tempo and key too. Those are Serato's now.
+    return _corrected(key, {k: v for k, v in ts.items() if k not in ("bpm", "camelot")})
 
 
 def _corrected(key: str, ts: dict) -> dict:
@@ -244,32 +238,13 @@ def _fold(env, fps: float, period: float, bins: int):
     return total / np.maximum(np.bincount(idx, minlength=bins), 1)
 
 
-def _beat_grid(y, onset, beats):
-    """(beat times, bpm, steady). A steady track gets one exact grid, as DJ
-    software uses; a drifting one keeps the beats as they were tracked."""
+def _beat_grid(y, tempo: float):
+    """(beat times, steady) along the tempo Serato wrote into the file, which is often rounded:
+    it is followed to the exact value that fits the whole track, and the beat put on the kick."""
     import numpy as np
-    dur = len(y) / _TS_SR
-    fps = _TS_SR / _TS_HOP
-    period0 = float(np.median(np.diff(beats)))
-    bpm0 = 60.0 / period0
     from scipy.ndimage import uniform_filter1d
-    from scipy.signal import butter, find_peaks, sosfilt, zoom_fft
-    # Tempos whose beats, halves and quarters line up over the whole track.
-    env = (onset - onset.mean()).astype(np.float32)
-
-    def strength(bpms):
-        total = np.zeros(len(bpms))
-        for h in (1, 2, 4):
-            out = np.abs(zoom_fft(env, [h * bpms[0] / 60, h * bpms[-1] / 60], len(bpms), fs=fps, endpoint=True))
-            total += out / (out.max() + 1e-9)
-        return total
-
-    step = 60.0 * 0.08 / dur
-    wide = np.arange(bpm0 * 0.96, bpm0 * 1.04, step)
-    score = strength(wide)
-    peaks, _ = find_peaks(np.pad(score, 1))
-    top = wide[peaks[np.argsort(-score[peaks - 1])[:6]] - 1]
-
+    from scipy.signal import butter, sosfilt
+    dur = len(y) / _TS_SR
     # Sound jumps in 3 ms steps. With the right tempo they keep the same
     # position against the grid in every part (compared at sixteenth notes).
     block = 64
@@ -279,20 +254,18 @@ def _beat_grid(y, onset, beats):
     hits = np.flatnonzero(flux)
     size = max(int(ffps * 15), 1)
 
-    def hold(bpm):
-        turn = flux[hits] * np.exp(-2j * np.pi * 4 * hits / ffps * bpm / 60)
+    def hold(pace):
+        turn = flux[hits] * np.exp(-2j * np.pi * 4 * hits / ffps * pace / 60)
         n = len(flux) // size + 1
         re_, im = (np.bincount(hits // size, v, n) for v in (turn.real, turn.imag))
         return float(np.hypot(re_.sum(), im.sum()) / (np.hypot(re_, im).sum() + 1e-9))
 
-    best = max(top, key=hold)
-    for width in (step, step / 8):
-        best = max(best + np.linspace(-width, width, 17), key=hold)
-    bpm = float(best)
-    if abs(bpm - round(bpm * 2) / 2) < 3.0 / dur:
-        bpm = round(bpm * 2) / 2
-    period = 60.0 / bpm
-    steady = hold(bpm) > 0.8
+    step = 60.0 * 0.08 / dur
+    pace = max(np.arange(tempo - 0.6, tempo + 0.6, step), key=hold)
+    pace = float(max(pace + np.linspace(-step, step, 17), key=hold))
+    if hold(tempo) >= 0.98 * hold(pace):  # it was exact
+        pace = tempo
+    period = 60.0 / pace
 
     # Exact position of the beat.
     low = sosfilt(butter(2, 130, "low", fs=_TS_SR, output="sos"), y)
@@ -310,18 +283,23 @@ def _beat_grid(y, onset, beats):
     def kick(p):  # how much the low end jumps at p
         return lows[near(p + 0.045 / period, 0.035)].mean() - lows[near(p - 0.03 / period, 0.025)].mean()
 
-    # The tracker often locks to off-beat hats. The kick tells which it is.
+    # The sharpest hit may be an off-beat hat. The kick tells which it is.
     p1 = centers[int(np.argmax(sharp))]
     phase = max((p1, (p1 + 0.5) % 1), key=lambda p: kick(p)
                 + 0.1 * sharp[near(p, 0.05)].max() / (sharp.max() + 1e-9))
     phase = centers[int(np.argmax(np.where(near(phase, 0.05), sharp, -1)))]
     phase = (phase + 0.0075 / period) % 1  # a jump shows up this much early
+    first = phase * period
+    beats = np.arange(first - period if period - first < 0.03 else first, dur, period)
+    return np.maximum(beats, 0.0), hold(pace) > 0.8
 
-    if steady:
-        first = phase * period
-        return np.maximum(np.arange(first - period if period - first < 0.03 else first,
-                                    dur, period), 0.0), round(bpm, 3), True
-    return np.asarray(beats), round(bpm0, 2), False
+
+def _serato_bpm(filepath: Path) -> float:
+    """The tempo in the file's own tags, as Serato wrote it; 0 when there is none."""
+    try:
+        return float(open_media(filepath).bpm or 0)
+    except Exception:  # noqa: BLE001 — no readable tags
+        return 0.0
 
 
 def _novelty_phase(novelty, cycle: int) -> int:
@@ -468,121 +446,96 @@ def classify_sections(segs: list[dict], dance: bool) -> list[str]:
     return out
 
 
-def analyze_tracksense(filepath: str | Path, use_cache: bool = True, tick=None, wait: bool = False) -> dict:
-    """Beats, bars, sections, energy and vocal activity of one track, in the way chosen
-    in Settings; the quick analysis on this PC when that isn't possible. ``tick(share, stage)`` hears how
-    far it is and may raise to stop. Raises ValueError with a readable reason
-    when a track can't be analysed. ``wait``: rather leave it for later (HybridUnavailable)
-    than take the quick analysis while Gemini can't be used. Results are cached by the audio's hash in
-    catalog.db.
+def analyze_tracksense(filepath: str | Path, use_cache: bool = True, tick=None) -> dict:
+    """Bars, sections, energy and vocal activity of one track, all found on this computer: by
+    the listening models, or the quick way where they aren't installed. ``tick(share, stage)``
+    hears how far it is and may raise to stop. Raises ValueError with a readable reason when a
+    track can't be analysed. Results are cached by the audio's hash in catalog.db.
     """
     filepath = Path(filepath)
     with alone(f"sections:{filepath}"):  # it may be listened to already, ahead of its turn
-        return _analyze(filepath, use_cache, tick, wait)
+        return _analyze(filepath, use_cache, tick)
 
 
-def _analyze(filepath: Path, use_cache: bool, tick, wait: bool) -> dict:
+def _analyze(filepath: Path, use_cache: bool, tick) -> dict:
     key, cached = _tracksense_cached(filepath)
-    mode, note = _usable_mode(), ""
+    mode = _usable_mode()
     sound = key.rpartition(":")[2]
     quick = f"{TRACKSENSE_CACHE_PREFIX}{_SIMPLE_VERSION}:{sound}"
     if cached and use_cache and (key != quick or mode == "offline"):
         return json.loads(json.dumps(cached))
-    if mode == "hybrid":
-        try:
-            ts = analyze_tracksense_hybrid(filepath, tick)
-        except HybridUnavailable as e:
-            if wait:
-                raise
-            mode, note = "offline", str(e)
-            if cached and use_cache:
-                return {**json.loads(json.dumps(cached)), "note": note}
     if mode == "models":
-        y = neural.decode_stereo(filepath, TRACKSENSE_MAX_SECS + 5)
+        with reading(filepath):
+            y = neural.decode_stereo(filepath, TRACKSENSE_MAX_SECS + 5)
         _check_length(y.shape[1] / neural.SR)
         if float(abs(y).max()) < 1e-3:
             raise ValueError("silent file")
-        heard = neural.listen(y, tick)
+        heard = neural.worker.do(neural.listen, y, tick)
         ts = {"version": TRACKSENSE_VERSION, **structure.analyse(heard, y.mean(axis=0))}
-    elif mode == "offline":
+    else:
         ts = _simple_analysis(filepath, tick=tick)
-    # Stored as what it is: after a quick one, a later run still asks Gemini.
+    # Stored as what it is: a quick one is done again once the models are there.
     key = f"{TRACKSENSE_CACHE_PREFIX}{ts['version']}:{sound}"
     # The finished list too, for anything that reads catalog.db.
     ts["sections"] = [{k: v for k, v in s.items() if k != "color"}
                       for s in build_sections(ts)["sections"]]
     catalog()[key] = {"t": int(time.time()), "ts": ts}
     _remember_audio(filepath, key)
-    return {**json.loads(json.dumps(_corrected(key, ts))), **({"note": note} if note else {})}
+    return json.loads(json.dumps(_corrected(key, ts)))
 
 
 def _listeners(mode: str) -> int:
-    """How many tracks at once. The models use the whole machine for one track; a second one is
-    prepared. Gemini takes many, while the tracks after them are being measured."""
-    return 2 if mode == "models" else HYBRID_WORKERS if mode == "hybrid" else max(1, min(4, (os.cpu_count() or 2) - 1))
+    """How many tracks at once. The models hear one at a time, on a thread of their own (see
+    neural.worker); meanwhile the next ones are decoded and the last one is worked out."""
+    return 3 if mode == "models" else max(1, min(4, (os.cpu_count() or 2) - 1))
 
 
 class ListenAhead:
-    """Listens to songs while something else still goes on with others, such as the search
-    for tags. What it finds is kept, so the later steps have it at once."""
+    """Listens to songs in the background, in the order given, while something else goes on
+    with others, such as the search for their tags."""
 
     def __init__(self):
         from concurrent.futures import ThreadPoolExecutor
         self._stop = threading.Event()
-        hybrid_reset()
+        self._jobs: dict = {}
+        self._stage: dict = {}
         self._pool = ThreadPoolExecutor(_listeners(_usable_mode()), thread_name_prefix="cm-ahead")
 
     def add(self, f: Path) -> None:
-        if f.suffix.lower() in AUDIO_EXTENSIONS and not self._stop.is_set():
-            self._pool.submit(self._listen, f)
+        if f.suffix.lower() in AUDIO_EXTENSIONS and f not in self._jobs and not self._stop.is_set():
+            self._jobs[f] = self._pool.submit(self._listen, f)
 
-    def _listen(self, f: Path) -> None:
+    def _listen(self, f: Path) -> dict:
         def tick(share: float = 0, stage: str = "") -> None:
             core._hold()
             if self._stop.is_set():
-                raise RuntimeError("stopped")
-        try:
-            tick()
-            measure_loudness(f)
-            true_quality(f)
-            if not hybrid_off() or _usable_mode() != "hybrid":
-                analyze_tracksense(f, tick=tick, wait=True)
-        except Exception:  # noqa: BLE001 — its own step says what is wrong with it
-            pass
+                raise RuntimeError("cancelled")
+            self._stage[f] = f"{stage}... {share:.0%}"
+        tick()
+        ts = analyze_tracksense(f, tick=tick)
+        self._stage.pop(f, None)
+        return {**ts, "lufs": (measure_loudness(f) or {}).get("lufs")}
 
-    def close(self, now: bool = False) -> None:
-        """Take on nothing new. ``now``: also stop what is running."""
-        if now:
-            self._stop.set()
+    def take(self, f: Path, waiting=lambda stage: None) -> dict:
+        """What was heard in a track, once it is there. ``waiting(stage)`` is called while it
+        isn't, and may raise. Raises what kept the track from being analysed."""
+        import concurrent.futures
+        self.add(f)
+        job = self._jobs.pop(f, None)
+        if job is None:
+            raise ValueError("not an audio file")
+        while True:
+            try:
+                return job.result(timeout=0.3)
+            except concurrent.futures.TimeoutError:
+                if job.done():
+                    raise
+                waiting(self._stage.get(f))
+
+    def close(self) -> None:
+        """Stop what is running, and take on nothing new. What is finished is kept."""
+        self._stop.set()
         self._pool.shutdown(wait=False, cancel_futures=True)
-
-
-def analyze_tracksense_hybrid(filepath: str | Path, tick=None) -> dict:
-    """Gemini names the sections, vocals, energy and mood; the bars are measured here, and
-    every section starts on one of them. Raises HybridUnavailable when Gemini can't be used."""
-    filepath = Path(filepath)
-    if hybrid_off():
-        raise HybridUnavailable(hybrid_off())
-    with _MEASURING:  # the network waits for many tracks at once, the processor doesn't
-        ts = measure_track(filepath, sung=False, tick=tick)
-    heard = gemini_listen(filepath, ts["duration"], ts["bpm"], tick)
-    downs = ts["downbeats"]
-    music = ts.pop("bars")
-    sections = heard["sections"]
-    bars = snap_sections(sections, downs, music["change"])
-    unsure = doubtful_changes(sections, downs, music, bars)
-    if unsure:
-        again = listen_again(filepath, sections, downs, ts["bpm"], unsure, bars, tick)
-        sections = take_second_answers(sections, again, unsure)
-        bars = snap_sections(sections, downs, music["change"])
-    start, end = ts["trim"]
-    voices = [[max(start, a), min(end, b)] for a, b in heard["vocal_segments"] if b > start and a < end]
-    return {**ts, "version": HYBRID_VERSION, "model": heard["model"], "mood": heard["mood"],
-            "heard_genre": heard.get("genre", ""),
-            "vocal_segments": voices, "marks": merge_sections(sections, bars, len(downs))}
-
-
-_MEASURING = threading.Semaphore(max(1, min(6, (os.cpu_count() or 2) // 2)))
 
 
 def _check_length(dur: float) -> None:
@@ -592,24 +545,10 @@ def _check_length(dur: float) -> None:
         raise ValueError("longer than 20 minutes — looks like a mix, not a song")
 
 
-def _fold_bars(downbeats, bpm: float, change, genre: str):
-    """Counts bars at half or double speed where the tempo is outside the range set in
-    Settings. Of every two bars, the one where the music changes more starts the long one."""
-    import numpy as np
-    want = fold_bpm(bpm, genre)
-    while want < bpm * 0.75:
-        bpm, downbeats = bpm / 2, downbeats[_novelty_phase(change, 2)::2]
-        change = change[_novelty_phase(change, 2)::2]
-    while want > bpm * 1.5:
-        half = np.append(np.diff(downbeats), 240 / bpm) / 2
-        bpm, downbeats = bpm * 2, np.stack([downbeats, downbeats + half], 1).ravel()
-    return downbeats, round(bpm, 3)
-
-
-def measure_track(filepath: Path, sung: bool = True, tick=None) -> dict:
-    """Beats, bars, loudness and changes, measured on this PC. ``sung``: also look for
-    voices. The beat model finds the beats and bars where it is installed; without it
-    they come from the kick and the changes in the music, which goes wrong more often."""
+def measure_track(filepath: Path, tick=None) -> dict:
+    """Bars, loudness, voices and changes. The beat model finds the bars where it is
+    installed; without it they follow the tempo Serato wrote into the file, from the kick and
+    the changes in the music, which goes wrong more often."""
     import numpy as np
 
     say = tick or (lambda share, text: None)
@@ -627,6 +566,9 @@ def measure_track(filepath: Path, sung: bool = True, tick=None) -> dict:
     audible = np.flatnonzero(rms_db > max(top_db - 45, -70))
     t0, t1 = audible[0] / fps, min(dur, (audible[-1] + 1) / fps)
 
+    tempo = 0.0 if neural.beats_ready() else _serato_bpm(filepath)
+    if not neural.beats_ready() and not 30 <= tempo <= 300:
+        raise ValueError("no BPM in the file yet: analyse it in Serato first, or install the listening models")
     mel_db = dsp.db(dsp.mel(power))
     onset = dsp.onset(mel_db)
     bar_at = None
@@ -637,19 +579,16 @@ def measure_track(filepath: Path, sung: bool = True, tick=None) -> dict:
         def enough(beat, down, spans) -> bool:
             quick.append(structure.quick_grid(beat, down, spans, y, dur, _TS_SR))
             return quick[0] is not None
-        beat_odds, down_odds = neural.beat_odds(y, _TS_SR, enough)
+        beat_odds, down_odds = neural.worker.do(neural.beat_odds, y, _TS_SR, enough)
         if quick and quick[0]:
-            beats, bpm, ones = quick[0]
+            beats, beat_len, ones = quick[0]
             steady, bar_at = True, beats[ones]
         else:
-            beats, bpm, steady = structure.beat_grid(beat_odds, y, dur, _TS_SR)
+            beats, beat_len, steady = structure.beat_grid(beat_odds, y, dur, _TS_SR)
             bar_at = beats[structure.bar_starts(beats, down_odds)]
     else:
-        beats = dsp.beat_track(onset, fps) / fps
-        if len(beats) < 32:
-            raise ValueError("no steady beat found")
-        beats, bpm, steady = _beat_grid(y, onset, beats)
-    beat_len = 60.0 / bpm
+        beats, steady = _beat_grid(y, tempo)
+        beat_len = float(np.median(np.diff(beats)))
     beats = beats[(beats >= t0 - 0.06) & (beats < t1 - beat_len * 0.5)]
     if len(beats) < 32:
         raise ValueError("no steady beat found")
@@ -660,7 +599,7 @@ def measure_track(filepath: Path, sung: bool = True, tick=None) -> dict:
     chroma = dsp.chroma(power)
     mfcc = dsp.mfcc(mel_db, 13)[1:]
     flat = dsp.flatness(mag)
-    vocal = _vocal_activity(mag, freqs) if sung else np.zeros(mag.shape[1])
+    vocal = _vocal_activity(mag, freqs)
     fb = np.clip(np.round(np.append(beats, beats[-1] + beat_len) * fps).astype(int),
                  0, mag.shape[1] - 1)
 
@@ -689,12 +628,6 @@ def measure_track(filepath: Path, sung: bool = True, tick=None) -> dict:
     # Up to three beats before the first downbeat belong to an earlier bar.
     if len(downbeats) > 1 and len(beats) - at[-1] < 3:
         downbeats, at = downbeats[:-1], at[:-1]
-    try:
-        genre = open_media(filepath).genre or ""
-    except Exception:  # noqa: BLE001 — no readable tags
-        genre = ""
-    downbeats, bpm = _fold_bars(downbeats, bpm, change[at], genre)
-    beat_len = 60.0 / bpm
     n_bars = len(downbeats)
     if n_bars < 8:
         raise ValueError("too short to find sections")
@@ -723,17 +656,17 @@ def measure_track(filepath: Path, sung: bool = True, tick=None) -> dict:
     # A club beat: low-end hits on all four beats of the bar.
     low_on = np.maximum(np.diff(np.maximum(bass, bass.max() - 40), prepend=bass[0]), 0)
     folded = _fold(low_on, fps, beat_len, 8) if steady else np.ones(8)
-    dance = bool(steady and folded.max() > 2.2 * folded.mean() and 100 <= bpm <= 180)
+    dance = bool(steady and folded.max() > 2.2 * folded.mean() and 1 / 3 <= beat_len <= 0.6)
 
     end = float(edges_t[-1]) if t1 < edges_t[-1] + bar_len else float(t1)
     return {
-        "bpm": bpm, "steady": steady, "dance": dance, "duration": round(dur, 2),
+        "steady": steady, "dance": dance, "duration": round(dur, 2),
         "downbeats": [round(float(d), 3) for d in downbeats],
         "bar_energy": [round(float(e), 3) for e in energy],
         "trim": [round(float(t0), 3) if t0 > beat_len else 0.0,
                  round(max(end, float(t1)), 3) if dur - max(end, t1) > beat_len else round(dur, 2)],
-        "camelot": structure.camelot_of(y, _TS_SR), "sound": structure.sound_of(y, sr=_TS_SR),
-        "vocal_segments": _vocal_segments(vocal, fps, t0, t1) if sung else [],
+        "sound": structure.sound_of(y, sr=_TS_SR),
+        "vocal_segments": _vocal_segments(vocal, fps, t0, t1),
         # For naming the sections; not stored.
         "bars": {"change": nov / (nov.max() + 1e-9), "level": level, "bass": basslv, "sung": b_voc,
                  "hits": np.clip(b_on / ref_on, 0, 1.5),
@@ -741,12 +674,12 @@ def measure_track(filepath: Path, sung: bool = True, tick=None) -> dict:
     }
 
 
-def _simple_analysis(filepath: Path, measured: dict | None = None, tick=None) -> dict:
-    """The quick analysis on this PC: sections from where the mix changes and how loud,
+def _simple_analysis(filepath: Path, tick=None) -> dict:
+    """The quick analysis: sections from where the mix changes and how loud,
     deep and sung each part is."""
     import numpy as np
     from scipy.signal import find_peaks
-    ts = measured or measure_track(filepath, tick=tick)
+    ts = measure_track(filepath, tick)
     bars = ts["bars"]
     nov, level = bars["change"], bars["level"]
     n_bars = len(ts["downbeats"])
@@ -846,7 +779,7 @@ def build_sections(ts: dict, marks: list[dict] | None = None) -> dict:
         "mix_out": {"bar": mix_out, "sec": downs[mix_out]},
         "vocal_in": None if vocal_in is None else {"bar": vocal_in, "sec": downs[vocal_in]},
         "vocal_out": None if vocal_out is None else {"bar": vocal_out, "sec": downs[vocal_out]},
-        "bpm": ts["bpm"], "steady": ts["steady"], "duration": ts["duration"],
+        "steady": ts["steady"], "duration": ts["duration"],
         "downbeats": downs, "sections": out, "vocal_segments": vocals,
         "peak_energy": max((s["energy_1_to_10"] for s in music), default=1),
         "average_energy": round(sum(s["energy_1_to_10"] * (s["end_sec"] - s["start_sec"])
@@ -884,7 +817,7 @@ def track_mood(ts: dict | None, energy: int | None, bpm: float | None, camelot: 
     """The mood from everything known: the analysis when there is one, or the energy
     comment and the genre."""
     if ts and mood_named(ts.get("mood") or ""):
-        return ts["mood"]  # Gemini listened to the whole track
+        return ts["mood"]  # from an analysis of before 3.4
     sung, lift = (None if not vocal else 0.35 if vocal == "Vocal" else 0.05), 0.0
     if ts:
         try:
@@ -1292,8 +1225,9 @@ def _cue_rules_at(track: dict, sec: float) -> list[tuple[str, int, int]]:
 # ── the tool ──
 
 def tracksense_payload(filepath: Path, ts: dict, preset: str = "automatic",
-                       pin_to_slots: bool = True, edit: dict | None = None) -> dict:
-    """Everything the preview shows for one track. ``edit`` holds changes made
+                       pin_to_slots: bool = True, edit: dict | None = None, tags: dict | None = None) -> dict:
+    """Everything the preview shows for one track. ``tags``: values about to be written, which count
+    instead of the file's. ``edit`` holds changes made
     there: {"sections": [{label, bar, energy?}] (empty: as detected), "cues": [{slot, bar, name?}]}."""
     edit = edit or {}
     if edit.get("sections") == []:  # back to what was heard
@@ -1306,9 +1240,10 @@ def tracksense_payload(filepath: Path, ts: dict, preset: str = "automatic",
     for s in track["sections"]:
         s["cue_slot"] = by_bar.get(s["start_bar"]) if s["label"] != "Trim" else None
     track["lufs"] = ts.get("lufs")
-    track["source"] = {HYBRID_VERSION: "hybrid", TRACKSENSE_VERSION: "models"}.get(ts.get("version"), "offline")
-    track["model"] = ts.get("model", "")
-    facts = _facts(Path(filepath), track, ts)
+    track["source"] = "models" if ts.get("version") == TRACKSENSE_VERSION else \
+        "earlier" if ts.get("version") in _OLD_VERSIONS else "offline"
+    facts = _facts(Path(filepath), track, ts, tags)
+    track["bpm"], track["camelot"] = facts["bpm"], facts["camelot"]  # Serato's; None and "" without
     return {"path": str(filepath), "file": Path(filepath).name, **track, "cues": cues,
             "mood": facts["mood"], "country": facts["country"], "genre": facts["genre"], "year": facts["year"],
             "can_cue": Path(filepath).suffix.lower() in SERATO_CUE_EXTENSIONS,
@@ -1317,21 +1252,22 @@ def tracksense_payload(filepath: Path, ts: dict, preset: str = "automatic",
                               axis_crates_for(facts)]}
 
 
-def _facts(filepath: Path, track: dict, ts: dict) -> dict:
-    """What the crates go by: tags, where the artist is from, and the analysis."""
+def _facts(filepath: Path, track: dict, ts: dict, tags: dict | None = None) -> dict:
+    """What the crates go by: tags (Serato's BPM and key among them), where the artist is
+    from, and the analysis."""
     try:
         mf = open_media(filepath)
-        artist, genre, year = mf.artist or "", mf.genre or "", mf.year or None
-        bpm, camelot = mf.bpm, camelot_key(mf.initial_key)
+        now = {f: getattr(mf, f, None) for f in ("artist", "genre", "year", "bpm", "initial_key", "mood")}
     except Exception:  # noqa: BLE001 — no readable tags: only what was heard counts
-        artist = genre = camelot = ""
-        year = bpm = None
-    bpm = float(bpm) if bpm else fold_bpm(track["bpm"], genre)
-    camelot = camelot or ts.get("camelot") or ""
-    mood = user_mood(filepath) or track_mood(ts, track["peak_energy"], bpm, camelot, track["vocal_tag"], genre)
-    return {"genre": genre, "country": split_country_genre(genre)[0] or artist_country(artist), "year": year,
-            "energy": track["peak_energy"], "bpm": bpm, "mood": mood, "intro": track["intro_bars"],
-            "vocal": track["vocal_tag"]}
+        now = {}
+    now.update(tags or {})
+    genre = now.get("genre") or ""
+    bpm, camelot = float(now["bpm"]) if now.get("bpm") else None, camelot_key(now.get("initial_key"))
+    mood = user_mood(filepath) or mood_named(now.get("mood") or "") or \
+        track_mood(ts, track["peak_energy"], bpm, camelot, track["vocal_tag"], genre)
+    return {"genre": genre, "country": split_country_genre(genre)[0] or artist_country(now.get("artist") or ""),
+            "year": now.get("year") or None, "energy": track["peak_energy"], "bpm": bpm, "camelot": camelot, "mood": mood,
+            "intro": track["intro_bars"], "vocal": track["vocal_tag"]}
 
 
 def _bar_text(track: dict) -> str:
@@ -1341,6 +1277,96 @@ def _bar_text(track: dict) -> str:
 
 def _clock(sec: float) -> str:
     return f"{int(sec) // 60}:{int(sec) % 60:02d}"
+
+
+class CueWriter:
+    """Turns what was heard in a track into cues and an energy comment, and saves them with
+    whatever else there is to write for it: each file is written once. Counts what it did."""
+
+    def __init__(self, dry_run: bool = False, preset: str = "automatic", pin_to_slots: bool = True,
+                 write_cues: bool = True, overwrite: bool | None = None, write_comments: bool = True,
+                 edits: dict | None = None, quiet: bool = False):
+        self.dry_run, self.quiet, self.edits = dry_run, quiet, edits or {}
+        self.preset, self.pin, self.cues, self.comments = resolve_cue_preset(preset), pin_to_slots, write_cues, write_comments
+        self.overwrite = bool(load_config().get("overwrite_existing_cues", False)) if overwrite is None else overwrite
+        self.done = self.kept = self.failed = self.cued = self.commented = 0
+        self.ahead = ListenAhead()
+
+    def hear(self, files: list[Path], i: int, waiting=lambda stage: None) -> dict | None:
+        """What is heard in ``files[i]``, while the next ones are begun. None, and said why,
+        when it can't be analysed. ``waiting(stage)`` is called meanwhile, and may raise."""
+        for f in files[i:i + _listeners(_usable_mode()) + 1]:
+            self.ahead.add(f)
+        f = files[i]
+        if f.suffix.lower() not in AUDIO_EXTENSIONS:
+            return None
+        try:
+            return self.ahead.take(f, lambda stage: waiting(f"{f.name[:30]}: {stage or 'waiting for its turn'}"))
+        except (OSError, ValueError, RuntimeError, MemoryError) as e:  # one bad file must not stop the run
+            reason = str(e) or e.__class__.__name__
+            self.failed += 1
+            print(f"  {f.name}\n    {C_YELLOW}no cues: {reason}{C_RESET}")
+            _report("tracksense_track", path=str(f), file=f.name, status="failed", error=reason)
+            return None
+
+    def close(self) -> None:
+        self.ahead.close()
+
+    def say(self, text: str) -> None:
+        if not self.quiet:
+            print(text)
+
+    def write(self, f: Path, ts: dict, undo: list, tags: dict | None = None) -> dict | None:
+        """One track: ``tags`` ({field: value}), cues and comment in a single save. Returns what
+        the preview shows, None when the file couldn't be written."""
+        status, error, track = "preview", "", None
+        try:
+            can_cue = f.suffix.lower() in SERATO_CUE_EXTENSIONS
+            there = read_serato_cues(f) if can_cue else []
+            own = bool(there)
+            if own:
+                note_own_cues(f, build_sections(ts), there)
+            edit = self.edits.get(str(f)) or {}
+            track = tracksense_payload(f, ts, self.preset, self.pin, edit, tags)
+            track["has_cues"], track["can_cue"] = own, can_cue
+            will = self.cues and can_cue and (self.overwrite or not own)
+            tempo = f"{track['bpm']:g} BPM · " if track["bpm"] else ""
+            self.say(f"  {f.name}  {C_DIM}{tempo}E{track['peak_energy']} · {track['vocal_tag']}{C_RESET}")
+            self.say(f"    {_bar_text(track)}")
+            if self.cues:
+                self.say("    cues: " + (", ".join(
+                    f"{c['slot']} {c['name']} {_clock(c['sec'])}" for c in track["cues"])
+                    if will else "kept — this track has cues of its own" if own
+                    else f"not possible in {f.suffix[1:].upper()} files"))
+            if self.comments:
+                self.say(f"    comment: {track['comment_preview']}")
+            if not self.dry_run:
+                status = "analyzed"
+                key = _tracksense_cached(f)[0]
+                if edit.get("sections") is not None and (action := save_sections(f, ts, edit["sections"])):
+                    undo.append(action)
+                    status = "written"
+                result, action = save_track(f, tags, track["cues"] if self.cues and can_cue else None,
+                                            track["comment_preview"] if self.comments else "", self.overwrite)
+                if action:
+                    undo.append(action)
+                    status = "written"
+                    self.commented += "comments" in action or "comments" in action.get("tags", {})
+                    _remember_audio(f, key)  # new tags, same sound
+                if result == "written":
+                    self.cued += 1
+                    note_our_cues(f, track["cues"])
+                elif result == "kept" and status == "analyzed":
+                    status = "kept"
+            self.kept += bool(self.cues and own and not self.overwrite)
+            self.done += 1
+        except Exception as e:  # noqa: BLE001 — e.g. the file is open in Serato
+            status, error = "failed", str(e) or e.__class__.__name__
+            self.failed += 1
+            print(f"    {C_RED}{f.name} not changed: {error}{C_RESET}")
+        if not self.quiet or error:
+            _report("tracksense_track", **(track or {"path": str(f), "file": f.name}), status=status, error=error)
+        return None if error else track
 
 
 def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
@@ -1353,13 +1379,10 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
     the whole library when empty. ``edits``: {path: edit}, see
     tracksense_payload. ``exclude``: paths to leave alone.
     ``quiet``: only say what changed. Returns what the summary reports."""
-    import concurrent.futures
     library_dir = Path(library_dir)
-    preset = resolve_cue_preset(preset)
-    if overwrite_cues is None:
-        overwrite_cues = bool(load_config().get("overwrite_existing_cues", False))
     if not check_ffmpeg():
         raise ValueError(f"FFmpeg not found. {ffmpeg_install_hint()}")
+    out = CueWriter(dry_run, preset, pin_to_slots, write_cues, overwrite_cues, write_comments, edits, quiet)
     if targets:
         files = list({_path_key(str(f)): f for t in targets
                       for f in resolve_cue_targets(t, library_dir)}.values())
@@ -1369,147 +1392,38 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
     files = [f for f in files if _path_key(str(f)) not in skip]
     if not files:
         print("  No audio files found")
-        return {"quick": {}, "tracks": 0, "failed": 0, "kept": 0, "cued": 0, "commented": 0, "crates": [],
+        return {"tracks": 0, "failed": 0, "kept": 0, "cued": 0, "commented": 0, "crates": [],
                 "crate_error": ""}
-    if preset == "automatic" and write_cues and not overwrite_cues:
+    if out.preset == "automatic" and write_cues and not out.overwrite:
         files = _own_first(files)
-    if not quiet:  # Autopilot's later steps go on with what the first one found out
-        hybrid_reset()
     now = tracksense_status()
-    mode, models, hybrid = now["using"], now["using"] == "models", now["using"] == "hybrid"
-    def say(text: str) -> None:
-        if not quiet:
-            print(text)
-
-    say(f"\n  Finding song sections in {len(files)} track(s)"
-          f"  {C_DIM}· cue preset: {CUE_PRESETS.get(preset, preset)}"
-          f" · {_LISTENS[mode]}{C_RESET}")
-    if not hybrid:
-        why = now["hybrid_off"]
-        say(f"  {C_YELLOW}{why[0].upper() + why[1:]}: listening {_LISTENS[mode]}"
-            f"{' (less accurate)' if mode == 'offline' else ''}{C_RESET}")
+    out.say(f"\n  Finding song sections in {len(files)} track(s)"
+            f"  {C_DIM}· cue preset: {CUE_PRESETS.get(out.preset, out.preset)}"
+            f" · {_LISTENS[now['using']]}{C_RESET}")
+    if now["using"] == "offline":
+        out.say(f"  {C_YELLOW}The listening models aren't installed: the quick way is less accurate{C_RESET}")
     if not quiet:
         _report("tracksense_mode", **now)
     if dry_run:
         print("  DRY RUN — no files will be changed\n")
 
-    done = kept = failed = cued = commented = 0
     undo_actions: list[dict] = UndoLog("Auto-cue & energy")
     members: dict[str, list[Path]] = {}
     flow: dict[str, dict] = {}
     plan: list[dict] = []
     crate_error = ""
-    workers = _listeners(mode)
-    notes: dict[str, int] = {}
-    stages: dict[int, str] = {}
-    stop = threading.Event()
-
-    def listen(j: int) -> dict:
-        def tick(share: float, stage: str) -> None:
-            core._hold()
-            if stop.is_set():
-                raise RuntimeError("cancelled")
-            stages[j] = f"{stage}... {share:.0%}"
-        ts = analyze_tracksense(files[j], tick=tick)
-        return {**ts, "lufs": (measure_loudness(files[j]) or {}).get("lufs")}
-
-    pool = concurrent.futures.ThreadPoolExecutor(workers)
-    pending: dict[int, "concurrent.futures.Future"] = {}
     progress = _start_progress(len(files), "Finding sections")
     try:
         for i, f in enumerate(files):
-            # A few tracks are analysed ahead, on other processor cores.
-            for j in range(i, min(len(files), i + workers + (not models))):
-                if j not in pending:
-                    pending[j] = pool.submit(listen, j)
             progress.file = f.name
             progress.update(i, f"Listening to {f.name[:40]}")
-            job = pending.pop(i)
-            while True:  # keeps Cancel responsive during a long track
-                try:
-                    ts = job.result(timeout=0.3)
-                    break
-                except concurrent.futures.TimeoutError:
-                    if job.done():
-                        raise
-                    progress.update(i, stages.get(i))
-                except Exception as e:  # noqa: BLE001 — one bad file must not stop the run
-                    ts = None
-                    reason = str(e) or e.__class__.__name__
-                    break
-            if ts is None:
-                failed += 1
-                print(f"  {f.name}\n    {C_YELLOW}skipped: {reason}{C_RESET}")
-                _report("tracksense_track", path=str(f), file=f.name, status="failed",
-                        error=reason)
-                progress.update(i + 1)
-                continue
-            status, error = "preview", ""
-            if ts.get("note"):
-                if ts["note"] not in notes:
-                    print(f"  {C_YELLOW}{ts['note'][0].upper() + ts['note'][1:]}: quick analysis on this PC instead{C_RESET}")
-                notes[ts["note"]] = notes.get(ts["note"], 0) + 1
-            try:
-                can_cue = f.suffix.lower() in SERATO_CUE_EXTENSIONS
-                there = read_serato_cues(f) if can_cue else []
-                own = bool(there)
-                if own:
-                    note_own_cues(f, build_sections(ts), there)
-                track = tracksense_payload(f, ts, preset, pin_to_slots,
-                                           (edits or {}).get(str(f)))
-                track["has_cues"], track["can_cue"] = own, can_cue
-                will = write_cues and can_cue and (overwrite_cues or not own)
-                say(f"  {f.name}  {C_DIM}{track['bpm']:g} BPM · E{track['peak_energy']} · "
-                      f"{track['vocal_tag']}{C_RESET}")
-                say(f"    {_bar_text(track)}")
-                if write_cues:
-                    say("    cues: " + (", ".join(
-                        f"{c['slot']} {c['name']} {_clock(c['sec'])}" for c in track["cues"])
-                        if will else "kept — this track has cues of its own" if own
-                        else f"not possible in {f.suffix[1:].upper()} files"))
-                if write_comments:
-                    say(f"    comment: {track['comment_preview']}")
-                if not dry_run:
-                    check_by_sound(f, ts)
-                    status = "analyzed"
-                    key = _tracksense_cached(f)[0]
-                    marks = ((edits or {}).get(str(f)) or {}).get("sections")
-                    action = save_sections(f, ts, marks) if marks is not None else None
-                    if action:
-                        undo_actions.append(action)
-                        status = "written"
-                    if write_cues and can_cue:
-                        grid = (track["bpm"], track["downbeats"]) if track["steady"] else (None, None)
-                        result, action = write_serato_cues(f, track["cues"], *grid,
-                                                           overwrite=overwrite_cues)
-                        if action:
-                            undo_actions.append(action)
-                            cued += 1
-                            note_our_cues(f, track["cues"])
-                            status = "written"
-                        elif result == "kept":
-                            status = "kept"
-                    if write_comments:
-                        action = write_energy_comment(f, track["comment_preview"])
-                        if action:
-                            undo_actions.append(action)
-                            commented += 1
-                            status = "written" if status == "analyzed" else status
-                    if status == "written":
-                        _remember_audio(f, key)  # new tags, same sound
-                kept += bool(write_cues and own and not overwrite_cues)
-                done += 1
+            ts = out.hear(files, i, lambda stage: progress.update(i, stage))  # noqa: B023 — used at once
+            track = out.write(f, ts, undo_actions) if ts else None
+            if track:
                 for c in track["serato_crates"]:
                     members.setdefault(c.replace(" › ", "%%"), []).append(f)
-                flow[_path_key(str(f))] = {"energy": track["peak_energy"], "bpm": track["bpm"],
-                                           "camelot": ts.get("camelot", "")}
-            except Exception as e:  # noqa: BLE001 — e.g. the file is open in Serato
-                status, error = "failed", str(e) or e.__class__.__name__
-                track = {"path": str(f), "file": f.name}
-                failed += 1
-                print(f"    {C_RED}not changed: {error}{C_RESET}")
-            if not quiet or error:
-                _report("tracksense_track", **track, status=status, error=error)
+                flow[_path_key(str(f))] = {"energy": track["peak_energy"], "bpm": track["bpm"] or 0,
+                                           "camelot": track["camelot"]}
             if (i + 1) % 25 == 0:
                 save_catalog_cache()  # hours of work: never lose it to a crash
             progress.update(i + 1)
@@ -1523,23 +1437,21 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
                 print(f"    {c['crate']}: {c['added']} track(s) "
                       f"{'to add' if dry_run else 'added'}, {c['total']} in total")
     finally:
-        stop.set()
-        pool.shutdown(wait=False, cancel_futures=True)
+        out.close()
         _end_progress(progress)
         save_catalog_cache()
         if not dry_run:
             _save_undo("Auto-cue & energy", undo_actions)
-    summary = {"quick": notes, "tracks": done, "failed": failed, "kept": kept, "cued": cued,
-               "commented": commented, "crates": plan, "crate_error": crate_error}
+    summary = {"tracks": out.done, "failed": out.failed, "kept": out.kept, "cued": out.cued,
+               "commented": out.commented, "crates": plan, "crate_error": crate_error}
     if quiet:
         return summary
     _report("tracksense_summary", dry_run=dry_run, **summary)
     if dry_run:
-        print(f"\n  {done} track(s) ready, {kept} keep their own cues, {failed} skipped")
+        print(f"\n  {out.done} track(s) ready, {out.kept} keep their own cues, {out.failed} skipped")
     else:
-        print(f"\n  {C_GREEN}Cues written to {cued} track(s), comments to {commented}{C_RESET}"
-              f", {kept} kept their own cues, {failed} skipped")
+        print(f"\n  {C_GREEN}Cues written to {out.cued} track(s), comments to {out.commented}{C_RESET}"
+              f", {out.kept} kept their own cues, {out.failed} skipped")
         if undo_actions:
             print(f"  {C_DIM}Undo with 'u' in the menu or --undo{C_RESET}")
     return summary
-

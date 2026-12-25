@@ -23,10 +23,9 @@ from .audio_quality import _check_numpy
 from .loudness import (
     OTHER_SOUND, quality_rank, quality_text, sound_groups, sound_similarity,
 )
-from .taggers import (
-    LookupAhead, gemini_fix_names, report_source_stats,
-    reset_source_stats, stop_google_prefetch,
-)
+from .moods import MOODS
+from .taggers import gemini_fix_names
+from .waterfall import LookupAhead, report_source_stats, reset_source_stats
 
 # ── IMPORT STATISTICS ──────────────────────────────────────────────────────
 
@@ -139,10 +138,10 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
                 artist=artist, title=title, mix=mix)
         return None
 
-    # ── 2. Tags: every source asked at once; two must agree ────────────────
-    # Genre and year come from the sources, and nothing else.
+    # ── 2. Tags: genre, year and mood come from the sources, and nothing else.
     genre = UNSORTED_GENRE
     year = None
+    mood = ""
 
     def _log_source(name, found):
         if found:
@@ -166,6 +165,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
         if match.get("genre"):
             genre = match["genre"]
             print(f"    Genre:   {genre}  {C_DIM}({got['genre']}){C_RESET}")
+        mood = match["mood"] if match.get("mood") in MOODS else ""
 
     # ── 5. Build destination path ────────────────────────────────────────────
     if source_folder:
@@ -233,6 +233,8 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
             mf.artist = artist
         mf.title = title + (f" ({mix})" if mix else "")
         mf.genre = genre
+        if mood:
+            mf.mood = mood
         if year:
             try:
                 mf.year = int(year)
@@ -244,6 +246,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
         if stats:
             stats.errors += 1
     note_doubts(dest_path, match)
+    note_unfinished(dest_path, match)
     _report("import_file", file=filepath.name, status="imported",
             artist=artist, title=title, mix=mix, genre=genre,
             dest=str(dest_path), sources=sources, year=year or "")
@@ -320,7 +323,6 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
             progress.update(i)
     finally:
         ahead.close()
-        stop_google_prefetch()
         _end_progress(progress)
         if not dry_run:
             _save_undo("Import", undo_actions)
@@ -341,98 +343,70 @@ def library_names(filepath: str | Path) -> tuple[str, str, str]:
     return "" if artist.lower() == "unknown artist" else artist, title, mix
 
 
-def _write_match(filepath: Path, names: tuple[str, str, str], match: dict, dry_run: bool,
-                 undo_actions: list[dict], sync: bool = False, fill: bool = False) -> str:
-    """Write genre and year as found into one file; empty artist and title tags are filled in
-    from its name. ``sync``: they must follow ``names`` in any case; ``fill``: what the
-    file says already stays. Returns "updated", "good", "none" or "failed"."""
+def _plan_match(filepath: Path, names: tuple[str, str, str], match: dict, dry_run: bool,
+                sync: bool = False, fill: bool = False, ours: dict | None = None) -> tuple[str, dict]:
+    """What to write into one file: genre, year and mood as found, and empty artist and title
+    tags from its name. ``sync``: those must follow ``names`` in any case; ``fill``: what the
+    file says already stays, except ``ours``, a guess CrateMate made before. Returns
+    (status, {field: value}); the status is "update", "good", "none" or "failed"."""
     artist, title, mix = names
     try:
         mf = open_media(filepath)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         print(f"    Error reading file: {e}")
-        return "failed"
+        return "failed", {}
+    genre_now = (mf.genre or "").strip()
     if fill and match:
-        if (mf.genre or "").strip() not in ("", UNSORTED_GENRE):
+        if genre_now not in ("", UNSORTED_GENRE, (ours or {}).get("genre")):
             match["genre"] = ""
-        if mf.year:
+        if mf.year and str(mf.year) != (ours or {}).get("year"):
             match["year"] = ""
-    keep_what_fits(filepath, mf, match)
+    keep_what_fits(filepath, mf, match, ours)
     full_title = title + (f" ({mix})" if mix else "")
-    if match:
+    if match.get("from"):
         print(f"    Tagged by {match['from']['names']}  "
               f"{C_DIM}(conf {match['confidence']:.0%}){C_RESET}")
-    set_artist = artist and (sync or not (mf.artist or "").strip())
-    set_title = title and artist and (sync or not (mf.title or "").strip())
-    if not any([match.get("genre"), match.get("year"), set_artist, set_title]):
+    changes: dict = {}
+    if artist and (sync or not (mf.artist or "").strip()):
+        changes["artist"] = artist
+    if title and artist and (sync or not (mf.title or "").strip()):
+        changes["title"] = full_title
+    if str(match.get("year") or "").isdigit():
+        changes["year"] = int(match["year"])
+    if match.get("genre"):
+        changes["genre"] = match["genre"]
+    if match.get("mood") in MOODS and (mf.mood or "") in ("", *MOODS):  # not one another program wrote
+        changes["mood"] = match["mood"]
+    if not changes:
         print("    No match found — skipping")
-        return "none"
-
-    # Determine what actually needs changing
-    changes = []
-    if set_artist and (mf.artist or "") != artist:
-        changes.append(("artist", mf.artist, artist))
-    if set_title and (mf.title or "") != full_title:
-        changes.append(("title", mf.title, full_title))
-    if match.get("year"):
-        try:
-            if mf.year != int(match["year"]):
-                changes.append(("year", mf.year, int(match["year"])))
-        except (ValueError, TypeError):
-            pass
-    if match.get("genre") and mf.genre != match["genre"]:
-        changes.append(("genre", mf.genre, match["genre"]))
-
-    got = match.get("from") or {}
+        return "none", {}
+    old = {f: getattr(mf, f, None) for f in changes}
+    changes = {f: v for f, v in changes.items() if (old[f] or "") != v}
     if not changes:
         print("    Tags already good")
-        return "good"
-    for field, old, new in changes:
-        print(f"    {field}: {old or '(empty)'} → {new}")
+        return "good", {}
+    got = match.get("from") or {}
+    for f, v in changes.items():
+        print(f"    {f}: {old[f] or '(empty)'} → {v}")
     _report("tag_change", file=filepath.name, path=str(filepath), dry_run=dry_run,
-            changes=[{"field": f_, "old": "" if o is None else str(o),
-                      "new": str(n), "source": got.get(f_, "")}
-                     for f_, o, n in changes])
-    if dry_run:
-        print("    (dry run — not writing)")
-        return "updated"
-
-    snapshot = tag_snapshot(mf)
-    try:
-        for field, _, new in changes:
-            setattr(mf, field, new)
-        mf.save()
-    except Exception as e:
-        print(f"    Warning: couldn't write tags: {e}")
-        return "failed"
-    print("    Tags updated!")
-    undo_actions.append({"type": "tags", "path": str(filepath), **snapshot})
-    return "updated"
-
-
-def _apply_tags(filepath: Path, names: tuple[str, str, str], match: dict | None, dry_run: bool,
-                undo_actions: list[dict], sync: bool = False, fill: bool = False) -> str:
-    """_write_match(), and what is doubtful in it goes on the list to check."""
-    match = dict(match or {})
-    if match.get("doubts"):
-        match["doubts"] = dict(match["doubts"])
-    status = _write_match(filepath, names, match, dry_run, undo_actions, sync, fill)
-    if not dry_run and status != "failed":
-        note_doubts(filepath, match)
-    return status
+            changes=[{"field": f, "old": "" if old[f] is None else str(old[f]), "new": str(v), "source": got.get(f, "")}
+                     for f, v in changes.items()])
+    return "update", changes
 
 
 def fix_tags(library_dir: str | Path, dry_run: bool = False, files: list[Path] | None = None,
-             names: dict | None = None, sync=(), fill: bool = False, ready=None) -> dict:
-    """Update genre and year from the tag sources, and nothing else.
+             names: dict | None = None, sync=(), fill: bool = False, cues=None, ours: dict | None = None) -> dict:
+    """Update genre, year and mood from the tag sources, and nothing else.
 
-    Every source is asked at once; what two of them agree on tags the file (see
-    lookup_tags). Empty artist and title tags are filled in from the file name.
+    The sources are asked in the background for all files at once (see waterfall.py). Empty
+    artist and title tags are filled in from the file name.
 
     ``files``: only these; ``names`` ({path: (artist, title, mix)}) when they
     are known better than by file name; ``sync``: paths whose artist and title
-    tags must follow the name; ``fill``: only what is empty;
-    ``ready(path)`` hears of every file that is finished and complete. Returns {path: match}.
+    tags must follow the name; ``fill``: only what is empty; ``ours``: {path: {field: value}},
+    guesses of an earlier run that may be replaced; ``cues``: a CueWriter, which listens to each
+    file meanwhile: then its tags, cues and comment are written together, in one save.
+    Returns {path: match}.
     """
     reset_source_stats()
     library_dir = Path(library_dir)
@@ -459,23 +433,39 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False, files: list[Path] |
     undo_actions: list[dict] = UndoLog("Fix tags")
     found: dict[str, dict | None] = {}
 
-    progress = _start_progress(len(files), "Fixing tags")
+    progress = _start_progress(len(files), "Tags and cue points" if cues else "Fixing tags")
     ahead = LookupAhead(files, who)
     try:
         for i, filepath in enumerate(files, 1):
-            progress.set_message(f"Fixing {filepath.name[:40]}")
+            progress.set_message(f"{'Listening to' if cues else 'Fixing'} {filepath.name[:40]}")
             print(f"\n  {filepath.name}")
-            match = ahead.get(filepath, *who(filepath))
-            found[str(filepath)] = match
-            counts[_apply_tags(filepath, who(filepath), match, dry_run, undo_actions,
-                               str(filepath) in sync, fill)] += 1
-            if ready:
-                ready(filepath)
+            heard = cues.hear(files, i - 1, lambda stage: progress.set_message(stage)) if cues else None  # noqa: B023, PLW0108
+            match = dict(ahead.get(filepath, *who(filepath)) or {})
+            if match.get("doubts"):
+                match["doubts"] = dict(match["doubts"])
+            found[str(filepath)] = match or None
+            status, changes = _plan_match(filepath, who(filepath), match, dry_run, str(filepath) in sync, fill,
+                                          (ours or {}).get(str(filepath)))
+            if heard and cues.write(filepath, heard, undo_actions, changes):
+                pass  # tags, cues and comment, in one save
+            elif changes and not dry_run:  # nothing heard, or its cues can't be written: the tags still can
+                try:
+                    action = save_track(filepath, changes)[1]
+                    if action:
+                        undo_actions.append(action)
+                except Exception as e:  # noqa: BLE001 — e.g. the file is open in Serato
+                    print(f"    Warning: couldn't write tags: {e}")
+                    status = "failed"
+            if not dry_run and status != "failed":
+                note_doubts(filepath, match)
+            counts["updated" if status == "update" else status] += 1
             progress.update(i)
+            if i % 25 == 0:
+                save_catalog_cache()  # hours of work: never lose it to a crash
     finally:
         ahead.close()
-        stop_google_prefetch()
         _end_progress(progress)
+        save_catalog_cache()
         if not dry_run:
             _save_undo("Fix tags", undo_actions)
     report_source_stats()
@@ -1172,6 +1162,7 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
 def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
-    global can_compare_sound, read_serato_cues
-    from .dj_export import read_serato_cues
+    global can_compare_sound, note_unfinished, read_serato_cues, save_track
+    from .dj_export import read_serato_cues, save_track
+    from .healing import note_unfinished
     from .loudness import can_compare_sound

@@ -1,7 +1,7 @@
 // Settings → Genres & countries: which genres exist, where they are from, other names
-// for them, and the artists whose country nobody knows yet.
+// for them, the rules that tell them apart, and the artists whose country nobody knows yet.
 import { useMemo, useState } from "react";
-import { ChevronRight, Eye, Globe, ListMusic, Plus, RotateCcw, Search, X } from "lucide-react";
+import { ChevronRight, Eye, Globe, ListMusic, Plus, SlidersHorizontal, RotateCcw, Search, X } from "lucide-react";
 import { PageHead } from "./pages";
 import { RunResults } from "./results";
 import { runTask, useStore } from "./store";
@@ -157,6 +157,8 @@ export function GenresPage() {
         </div>
       </div>
 
+      <Rules />
+
       <div className="grid grid-2">
         <div className="card" style={{ marginTop: 0 }} data-testid="aliases">
           <div className="card-title">Other names</div>
@@ -246,6 +248,135 @@ function Unknown({ world }: { world: World }) {
           {all ? "Fewer" : `All ${world.unknown.length} artists`}
         </button>
       )}
+    </div>
+  );
+}
+
+interface Rule {
+  genre: string;
+  country: string;
+  keywords: string[];
+  seed_artists: string[];
+  changed: boolean;
+  builtin: boolean;
+}
+interface RuleBook {
+  rules: Rule[];
+  default: boolean;
+  countries: string[];
+}
+
+/** Words or artists as chips; what is typed may hold several, with commas. */
+function Words({ title, help, items, placeholder, onChange, testId }: { title: string; help: string; items: string[]; placeholder: string; onChange: (v: string[]) => void; testId: string }) {
+  const add = (v: string) => {
+    const more = v.split(",").map((x) => x.trim()).filter((x) => x && !items.some((y) => y.toLowerCase() === x.toLowerCase()));
+    if (more.length) onChange([...items, ...more]);
+  };
+  return (
+    <div style={{ marginTop: 10 }}>
+      <div style={{ fontWeight: 600 }}>
+        {title} <span className="small muted" style={{ fontWeight: 400 }}>{help}</span>
+      </div>
+      <div className="chips" style={{ marginTop: 6 }}>
+        {items.map((x) => (
+          <span className="chip" key={x}>
+            {x}
+            <button aria-label={`Remove ${x}`} onClick={() => onChange(items.filter((y) => y !== x))}>
+              <X size={12} />
+            </button>
+          </span>
+        ))}
+        <Add label={`Add ${title.toLowerCase()}`} placeholder={placeholder} onAdd={add} testId={testId} />
+      </div>
+    </div>
+  );
+}
+
+/** What tells each genre: words in titles and tags, artists who stand for it, and its country. */
+function Rules() {
+  const { data, setData } = useEngine<RuleBook>("genre_rules", {});
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState("");
+  if (!data) return null;
+  const send = async (change: Record<string, unknown>) => {
+    const d = await ask<RuleBook>("genre_rules", change);
+    if (d) setData(d);
+    return !!d;
+  };
+  const save = (r: Rule, change: Partial<Rule>) => {
+    const { country, keywords, seed_artists } = { ...r, ...change };
+    return send({ set: { [r.genre]: { country, keywords, seed_artists } } });
+  };
+  const w = q.trim().toLowerCase();
+  const rows = data.rules.filter((r) => !w || [r.genre, r.country, ...r.keywords, ...r.seed_artists].some((x) => x.toLowerCase().includes(w)));
+  return (
+    <div className="card" data-testid="genre-rules">
+      <div className="row wrap">
+        <div className="card-title" style={{ margin: 0 }}>
+          <SlidersHorizontal size={16} /> Genre rules
+        </div>
+        <span className="small muted">{data.rules.length} genres</span>
+        <span className="spacer" />
+        {!data.default && (
+          <button className="btn ghost sm" onClick={() => send({ reset: true })} title="Back to the built-in rules">
+            <RotateCcw size={14} /> Reset
+          </button>
+        )}
+      </div>
+      <div className="card-sub">Gemini gets the rules that fit a song: by a keyword in its name or video tags, by its artist, or by the artist's country.</div>
+      <div className="row wrap" style={{ marginBottom: 12 }}>
+        <div className="search">
+          <Search size={15} />
+          <input className="input" placeholder="Search a genre, word or artist…" aria-label="Search genre rules" value={q} onChange={(e) => setQ(e.target.value)} data-testid="rule-search" />
+        </div>
+        <Add
+          label="Add rule"
+          placeholder="Zed Beats"
+          list="all-genres"
+          testId="rule-add"
+          onAdd={async (g) => {
+            const known = data.rules.find((r) => r.genre.toLowerCase() === g.toLowerCase());
+            if (known || (await send({ set: { [g]: { country: "", keywords: [], seed_artists: [] } } }))) {
+              setOpen(known?.genre ?? g);
+              setQ("");
+            }
+          }}
+        />
+      </div>
+      <div className="countries">
+        {rows.map((r) => {
+          const on = open === r.genre;
+          return (
+            <section key={r.genre} data-testid="rule">
+              <button className="country" aria-expanded={on} onClick={() => setOpen(on ? "" : r.genre)}>
+                <ChevronRight size={14} className={`twist ${on ? "open" : ""}`} />
+                <strong>{r.genre}</strong>
+                <span className="small muted ellipsis">{on ? "" : [...r.keywords, ...r.seed_artists].join(", ") || "No keywords or artists yet"}</span>
+                <span className="small muted">{r.changed ? "changed" : r.country}</span>
+              </button>
+              {on && (
+                <div style={{ padding: "4px 12px 14px 34px" }}>
+                  <label className="row" style={{ gap: 8 }}>
+                    <span style={{ fontWeight: 600 }}>Country</span>
+                    <select className="input sm" style={{ width: 190 }} value={r.country} onChange={(e) => save(r, { country: e.target.value })} data-testid="rule-country">
+                      <option value="">Any country</option>
+                      {data.countries.map((c) => (
+                        <option key={c}>{c}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <Words title="Keywords" help="words in a title, a genre or video tags" items={r.keywords} placeholder="log drum" onChange={(keywords) => save(r, { keywords })} testId="rule-keyword" />
+                  <Words title="Artists" help="who stand for this genre" items={r.seed_artists} placeholder="Kabza De Small" onChange={(seed_artists) => save(r, { seed_artists })} testId="rule-artist" />
+                  <button className="btn ghost sm" style={{ marginTop: 10 }} onClick={() => send({ remove: r.genre })}>
+                    Remove this rule
+                  </button>
+                </div>
+              )}
+            </section>
+          );
+        })}
+        {!rows.length && <div className="small muted" style={{ padding: 14 }}>Nothing found</div>}
+      </div>
     </div>
   );
 }

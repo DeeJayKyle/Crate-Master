@@ -360,7 +360,7 @@ class Engine:
             "track_count": count,
             "config_dir": str(cm.CONFIG_DIR),
             "keys": keys,
-            "bpm_range": cm.get_bpm_range(),
+            "search": cm.get_search_settings(),
             "ffmpeg": cm.check_ffmpeg(),
             "ffmpeg_hint": cm.ffmpeg_install_hint(),
             "numpy": cm._check_numpy() is not None,
@@ -540,8 +540,19 @@ class Engine:
                                                       for c in cm.COUNTRIES],
                 "bases": cm.BASE_GENRES, "unknown": cm.countries_to_choose()}
 
-    def m_set_bpm_range(self, p):
-        return cm.set_bpm_range(p.get("low"), p.get("high"))
+    def m_genre_rules(self, p):
+        """What tells each genre: {genre: {"country", "keywords", "seed_artists"}}. Changes come as
+        {"set": {genre: rule}}, {"remove": genre} or {"reset": true}."""
+        if p.get("set") or p.get("remove") or p.get("reset"):
+            cm.set_genre_rules(p.get("set"), str(p.get("remove") or ""), bool(p.get("reset")))
+        rules = cm.get_genre_rules()
+        return {"rules": [{"genre": g, **r, "changed": r != cm.DEFAULT_RULES.get(g), "builtin": g in cm.DEFAULT_RULES}
+                          for g, r in rules.items()],
+                "default": rules == cm.DEFAULT_RULES, "countries": list(cm.COUNTRIES)}
+
+    def m_set_search(self, p):
+        """How sure Gemini must be to do without a Google search: {"mode"} or {"threshold"}."""
+        return cm.set_search_settings(str(p.get("mode") or ""), p.get("threshold"))
 
     def m_next_tracks(self, p):
         return cm.next_tracks(str(p.get("path") or ""), int(p.get("limit") or 12))
@@ -938,10 +949,10 @@ def _check_models() -> None:
     start = time.time()
     heard = neural.listen(y)
     ts = structure.analyse(heard, y.mean(axis=0))
-    if abs(ts["bpm"] - bpm) > 0.1:
-        raise SystemExit(f"wrong tempo: {ts['bpm']}")
-    print(f"models OK on {neural.hardware_mode()}: {ts['bpm']} BPM, "
-          f"{len(ts['downbeats'])} bars, {time.time() - start:.0f}s")
+    bars = np.diff(ts["downbeats"])
+    if not len(bars) or abs(float(np.median(bars)) - 240 / bpm) > 0.01:
+        raise SystemExit(f"wrong bars: {ts['downbeats'][:8]}")
+    print(f"models OK on {neural.hardware_mode()}: {len(ts['downbeats'])} bars, {time.time() - start:.0f}s")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -953,11 +964,11 @@ def main(argv: list[str] | None = None) -> None:
         import numpy as np
         from cratemate import dsp
         y = np.zeros(22050 * 20, dtype=np.float32)
-        y[::11025] = 1.0  # 120 BPM clicks
+        y[::11025] = 1.0  # two clicks a second
         mag = dsp.stft_mag(y)
-        beats = dsp.beat_track(dsp.onset(dsp.db(dsp.mel(mag ** 2))), dsp.SR / dsp.HOP)
+        hits = dsp.onset(dsp.db(dsp.mel(mag ** 2)))
         cm._vocal_activity(mag, dsp.freqs())
-        print(f"audio OK, {len(beats)} beats")
+        print(f"audio OK, {int((hits > hits.max() / 2).sum())} hits")
         return
     if "--check-models" in argv:  # packaging test: the listening models really run
         _check_models()

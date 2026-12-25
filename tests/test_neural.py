@@ -91,7 +91,7 @@ def club():
 
 def test_downbeats_are_exact(club):
     track, _, downs = club
-    assert track["bpm"] == BPM and track["steady"]
+    assert track["steady"]
     assert len(track["downbeats"]) == len(downs)
     assert np.abs(np.array(track["downbeats"]) - downs).max() < 0.006
 
@@ -99,6 +99,39 @@ def test_downbeats_are_exact(club):
 def test_club_sections_with_risers_the_models_do_not_name(club):
     track, marks, _ = club
     assert [(s["label"], s["start_bar"]) for s in track["sections"] if s["label"] != "Trim"] == named(marks)
+
+
+def test_drops_are_found_when_the_model_only_knows_pop_labels():
+    """harmonix-fold0 has no name for a drop: the kick on every beat says it's club music."""
+    heard, mix, marks, _ = make(CLUB)
+    heard.update(club=None, is_club=None)
+    track = cm.build_sections(structure.analyse(heard, mix))
+    assert [s["start_bar"] for s in track["sections"] if s["label"] in ("Drop", "Main Drop")] == \
+        [b for name, b in marks if name == "Drop"]
+    assert [s["start_bar"] for s in track["sections"] if s["label"] == "Breakdown"] == \
+        [b for name, b in marks if name == "Breakdown"]
+
+
+def test_a_kick_on_every_beat():
+    beats = 0.3 + np.arange(160) * BEAT
+    x = np.zeros(int(80 * SR), np.float32)
+    k = np.arange(int(.1 * SR)) / SR
+    kick = (np.sin(2 * np.pi * 55 * k) * np.exp(-k * 30)).astype(np.float32)
+
+    def played(at):
+        y = x.copy()
+        for t in at:
+            y[int(t * SR):int(t * SR) + len(kick)] += kick
+        return y
+    club = played(beats)
+    heard = beats.copy()
+    heard[:32] += BEAT / 2                                       # the intro was heard on the hi-hats
+    assert structure._kicks_on_every_beat(club, beats, BEAT) > 0.95
+    assert structure._kicks_on_every_beat(club, heard, BEAT) > 0.85
+    rock = np.concatenate([beats[::4], beats[2::4], beats[2::4] + BEAT / 2])
+    assert structure._kicks_on_every_beat(played(rock), beats, BEAT) < 0.5
+    loose = beats + np.random.default_rng(1).normal(0, .03, len(beats))
+    assert structure._kicks_on_every_beat(played(loose), loose, BEAT) == 0      # people playing
 
 
 def test_a_drop_after_a_riser_is_a_drop_whatever_the_models_say():
@@ -188,8 +221,8 @@ def test_the_models_hear_the_beat():
         y[a:a + len(k)] += hit[:len(y) - a].astype(np.float32)
     y += .1 * np.sin(2 * np.pi * 220 * t).astype(np.float32)
     beat, down = neural.beat_odds(y)
-    grid, bpm, steady = structure.beat_grid(beat, y, 40)
-    assert steady and abs(bpm - BPM) < .5
+    grid, period, steady = structure.beat_grid(beat, y, 40)
+    assert steady and abs(60 / period - BPM) < .5
 
 
 # ── a few stretches of a steady song are enough ──
@@ -217,8 +250,8 @@ SPANS = [(3000, 4488), (6000, 7488), (9000, 10488)]
 def test_bars_of_a_steady_song_come_from_three_stretches():
     beat, down = odds()
     got = structure.quick_grid(heard_only(beat, SPANS), heard_only(down, SPANS), SPANS, np.zeros(240 * SR, np.float32), 240)
-    beats, bpm, ones = got
-    assert abs(bpm - 120) < .1 and beats[0] < 1 and beats[-1] > 238            # the whole song, not only those
+    beats, period, ones = got
+    assert abs(60 / period - 120) < .1 and beats[0] < 1 and beats[-1] > 238            # the whole song, not only those
     assert len(ones) > 110 and all(abs((t - 1.2 + 1) % 2 - 1) < .03 for t in beats[ones])
 
 
@@ -434,8 +467,8 @@ def test_a_cut_song_gets_an_exact_grid_on_each_side():
     rng = np.random.default_rng(3)
     true = np.concatenate([first[first < 99.9], second])
     off = structure.beat_grid(peaks_at(true + rng.normal(0, 0.006, len(true)), 200), silent, 200, 8000)
-    beats, bpm, steady = off
-    assert bpm == 126 and not steady                                     # one grid for Serato would be wrong
+    beats, period, steady = off
+    assert period == pytest.approx(60 / 126) and not steady                                     # one grid for Serato would be wrong
     mine = beats[beats < true[-1] + 0.1]
     assert np.abs(mine[:, None] - true[None]).min(1).max() < 0.01
 

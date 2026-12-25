@@ -23,6 +23,8 @@ from .core import (
 from .undo import empty_trash, undo_last_operation
 from .db import _music_files, library_health, scan_library
 from .taggers import ai_genre_tag, detect_moods
+from .genres import get_genre_rules, set_genre_rules
+from .waterfall import get_search_settings, set_search_settings
 from .audio_quality import _check_numpy, analyze_bitrate_quality, analyze_sound, similar_tracks
 from .importer import (
     batch_convert_flac, batch_rename_library, clean_source_folder,
@@ -295,6 +297,61 @@ def _update_api_key(env_key: str, label: str) -> None:
     print(f"    {C_GREEN}Saved!{C_RESET}")
 
 
+def _search_menu() -> None:
+    """When Gemini's own answer isn't enough and Google is searched."""
+    now = get_search_settings()
+    names = {"ultra_fast": "Ultra-Fast", "balanced": "Balanced", "strict": "Strict"}
+    print("\n    A song is searched on Google when Gemini is less sure of it than this:")
+    for i, (mode, limit) in enumerate(now["modes"].items(), 1):
+        mark = f" {C_GREEN}(now){C_RESET}" if mode == now["mode"] else ""
+        print(f"    {C_GREEN}{i}{C_RESET}  {names[mode]} ({limit:.2f}){mark}")
+    if now["locked"]:
+        print(f"    {C_YELLOW}CRATEMATE_SEARCH_THRESHOLD in .env decides: {now['threshold']:.2f}{C_RESET}")
+        return
+    pick = _prompt(f"    {C_CYAN}1-3, or a number from 0 to 1 (enter to keep {now['threshold']:.2f}): {C_RESET}").strip()
+    if not pick:
+        return
+    try:
+        mode = list(now["modes"])[int(pick) - 1] if pick in ("1", "2", "3") else ""
+        now = set_search_settings(mode, None if mode else pick)
+        print(f"    {C_GREEN}Saved: {now['threshold']:.2f}{C_RESET}")
+    except ValueError as e:
+        print(f"    {C_RED}{e}{C_RESET}")
+
+
+def _rules_menu() -> None:
+    """The words and artists that tell each genre."""
+    while True:
+        rules = get_genre_rules()
+        print(f"\n    {C_BOLD}Genre rules{C_RESET}  {C_DIM}{', '.join(rules)}{C_RESET}")
+        name = _prompt(f"    {C_CYAN}Genre to change or add (-Name removes, reset, enter to go back): {C_RESET}").strip()
+        if not name:
+            return
+        try:
+            if name.lower() == "reset":
+                set_genre_rules(reset=True)
+                print(f"    {C_GREEN}The built-in rules are back.{C_RESET}")
+                continue
+            if name.startswith("-"):
+                name = next((g for g in rules if g.lower() == name[1:].strip().lower()), "")
+                if name:
+                    set_genre_rules(remove=name)
+                print(f"    {C_GREEN}Removed: {name}{C_RESET}" if name else "    No such rule.")
+                continue
+            name = next((g for g in rules if g.lower() == name.lower()), name)
+            rule = dict(rules.get(name) or {"country": "", "keywords": [], "seed_artists": []})
+            for key, label in (("country", "Country"), ("keywords", "Keywords, comma-separated"),
+                               ("seed_artists", "Typical artists, comma-separated")):
+                old = rule[key] if key == "country" else ", ".join(rule[key])
+                new = _prompt(f"    {label} {C_DIM}[{old}]{C_RESET} (enter to keep, - to clear): ").strip()
+                if new:
+                    rule[key] = "" if new == "-" else new
+            set_genre_rules({name: rule})
+            print(f"    {C_GREEN}Saved: {name}{C_RESET}")
+        except ValueError as e:
+            print(f"    {C_RED}{e}{C_RESET}")
+
+
 def settings_menu(library_dir: Path) -> Path:
     """Settings submenu. Returns the (possibly changed) library_dir."""
     while True:
@@ -304,8 +361,11 @@ def settings_menu(library_dir: Path) -> Path:
         print(f"  {C_GREEN}1{C_RESET}  Library path     {C_DIM}{library_dir}{C_RESET}")
         print(f"  {C_GREEN}2{C_RESET}  Gemini API Key   {C_DIM}{_mask_key(GEMINI_API_KEY)}{C_RESET}")
         print(f"  {C_DIM}{'─' * 40}{C_RESET}")
-        print(f"  {C_GREEN}3{C_RESET}  Preview progress bar")
-        print(f"  {C_GREEN}4{C_RESET}  Open config folder  {C_DIM}{CONFIG_DIR}{C_RESET}")
+        print(f"  {C_GREEN}3{C_RESET}  Genre rules      {C_DIM}keywords and artists that tell a genre{C_RESET}")
+        print(f"  {C_GREEN}4{C_RESET}  Search AI        {C_DIM}when Google is searched: below {get_search_settings()['threshold']:.2f}{C_RESET}")
+        print(f"  {C_DIM}{'─' * 40}{C_RESET}")
+        print(f"  {C_GREEN}5{C_RESET}  Preview progress bar")
+        print(f"  {C_GREEN}6{C_RESET}  Open config folder  {C_DIM}{CONFIG_DIR}{C_RESET}")
         print(f"  {C_DIM}b{C_RESET}  Back")
         print()
 
@@ -327,13 +387,17 @@ def settings_menu(library_dir: Path) -> Path:
         elif choice == "2":
             _update_api_key("GEMINI_API_KEY", "Gemini Key")
         elif choice == "3":
+            _rules_menu()
+        elif choice == "4":
+            _search_menu()
+        elif choice == "5":
             print()
             _preview_progress()
-        elif choice == "4":
+        elif choice == "6":
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
             open_folder(CONFIG_DIR)
         else:
-            print(f"  {C_DIM}Choose 1-4 or b{C_RESET}")
+            print(f"  {C_DIM}Choose 1-6 or b{C_RESET}")
 
     return library_dir
 
@@ -345,7 +409,7 @@ def show_menu():
     print(f"  {C_GREEN}2{C_RESET}  Clean up source folder")
     print()
     print(f"  {C_DIM}Library{C_RESET}")
-    print(f"  {C_GREEN}3{C_RESET}  Fix tags: genre and year")
+    print(f"  {C_GREEN}3{C_RESET}  Fix tags: genre, year and mood")
     print(f"  {C_GREEN}4{C_RESET}  Remove duplicates")
     print(f"  {C_GREEN}5{C_RESET}  Convert FLACs to MP3")
     print(f"  {C_GREEN}6{C_RESET}  Batch rename files {C_MAGENTA}(Gemini){C_RESET}")
@@ -714,7 +778,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--import-new", action="store_true",
                         help="Run Autopilot on new songs in the watch folders")
     parser.add_argument("--moods", action="store_true",
-                        help="Find each track's mood with Gemini (sends a 25-second clip)")
+                        help="Find each track's mood with Gemini (text only: no sound is sent)")
     parser.add_argument("--similar", metavar="TRACK", help="Tracks that sound like this one")
     parser.add_argument("--undo", action="store_true",
                         help="Undo the most recent operation (repeat to go further back)")

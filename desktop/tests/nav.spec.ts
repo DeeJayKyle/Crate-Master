@@ -5,6 +5,7 @@ test.describe.configure({ mode: "serial" });
 async function open(page: Page, hash = "dashboard") {
   await page.goto(`/#/${hash}`);
   await expect(page.getByText("Engine ready")).toBeVisible();
+  await expect(page.getByTestId("splash")).toHaveCount(0); // the start screen has gone
 }
 const heading = (page: Page, name: string) => expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
 

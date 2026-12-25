@@ -45,11 +45,3 @@ def test_same_numbers_as_librosa():
     assert np.allclose(dsp.centroid(mag), librosa.feature.spectral_centroid(S=mag, sr=SR)[0], rtol=1e-3)
 
 
-@pytest.mark.parametrize("bpm", [84, 100, 124, 128, 150])
-def test_beats_land_on_the_kick(bpm):
-    env = dsp.onset(dsp.db(dsp.mel(dsp.stft_mag(music(40, bpm)) ** 2)))
-    fps = SR / dsp.HOP
-    at = dsp.beat_track(env, fps) / fps
-    gap = float(np.median(np.diff(at)))
-    assert min(abs(gap * k - 60 / bpm) for k in (.5, 1, 2)) < .03
-    assert len(dsp.beat_track(np.zeros(500), fps)) == 0

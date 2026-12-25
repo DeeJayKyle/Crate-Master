@@ -4,7 +4,6 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 pytest.importorskip("scipy")
@@ -115,15 +114,3 @@ def test_odd_characters_dont_break_the_file():
     assert ET.fromstring(cm.rekordbox_xml([t], {})).find("COLLECTION")[0].get("Name") == "AB <é>"
     ET.fromstring(cm.traktor_nml([t], {"P": [t]}))
 
-
-@pytest.mark.parametrize("shift,want", [(0, "8A"), (7, "9A"), (3, "5A")])
-def test_key_estimate(shift, want):
-    t = np.arange(44100 * 20) / 44100
-    y = np.zeros(len(t))
-    for i, chord in enumerate([(57, 60, 64), (62, 65, 69), (64, 67, 71), (57, 60, 64)] * 5):
-        a, b = i * 44100, (i + 1) * 44100
-        for m in chord:
-            for h in (1, 2, 3):
-                y[a:b] += np.sin(2 * np.pi * 440 * 2 ** ((m + shift - 69) / 12) * h * t[a:b]) / h
-    z = (y / abs(y).max() * 20000).astype(np.int16)
-    assert structure.camelot_of(z) == structure.camelot_of(z[::2] / 32768, 22050) == want

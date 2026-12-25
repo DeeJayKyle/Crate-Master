@@ -36,11 +36,18 @@ _NAMES = {"artist": ("ARTIST",), "title": ("TITLE",), "album": ("ALBUM",),
           "albumartist": ("ALBUM_ARTIST", "ALBUMARTIST"), "genre": ("GENRE",),
           "year": ("DATE", "DATE_RELEASED", "YEAR"), "comments": ("COMMENT", "DESCRIPTION"),
           "bpm": ("BPM", "TBPM"), "initial_key": ("INITIALKEY", "INITIAL_KEY", "KEY"),
-          "lufs": ("LUFS",), "rg_track_gain": ("REPLAYGAIN_TRACK_GAIN",),
+          "mood": ("MOOD",), "lufs": ("LUFS",), "rg_track_gain": ("REPLAYGAIN_TRACK_GAIN",),
           "rg_track_peak": ("REPLAYGAIN_TRACK_PEAK",)}
 _NUMBERS = {"bpm", "rg_track_gain", "rg_track_peak"}
 _AVI = {"artist", "title", "album", "genre", "year", "comments"}  # all that fits in one
 _lock = threading.Lock()
+
+
+# mediafile has no mood of its own.
+if "mood" not in vars(mediafile.MediaFile):
+    mediafile.MediaFile.add_field("mood", mediafile.MediaField(
+        mediafile.MP3StorageStyle("TMOO"), mediafile.MP4StorageStyle("----:com.apple.iTunes:MOOD"),
+        mediafile.StorageStyle("MOOD"), mediafile.ASFStorageStyle("WM/Mood")))
 
 
 def _bad(path: Path, why: str) -> Exception:

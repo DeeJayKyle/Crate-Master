@@ -17,6 +17,7 @@ test.describe.configure({ mode: "serial" });
 async function open(page: Page, hash = "dashboard") {
   await page.goto(`/#/${hash}`);
   await expect(page.getByText("Engine ready")).toBeVisible();
+  await expect(page.getByTestId("splash")).toHaveCount(0); // the start screen has gone
 }
 
 test("dashboard shows the library", async ({ page }) => {
@@ -66,7 +67,7 @@ test("settings: API key unlocks AI tools", async ({ page }) => {
   await open(page, "assistant");
   await expect(page.locator(".callout")).toContainText("Gemini API key");
 
-  await page.getByTestId("nav-settings").click();
+  await page.locator(".callout").getByRole("button", { name: "Open settings" }).click();
   const row = page.getByTestId("key-GEMINI_API_KEY");
   await row.getByRole("textbox").fill("AIzaTEST-not-a-real-key-123");
   await row.getByRole("button", { name: "Save" }).click();
@@ -78,7 +79,7 @@ test("settings: API key unlocks AI tools", async ({ page }) => {
   await expect(page.locator(".callout")).toHaveCount(0);
 
   // Remove it again
-  await page.getByTestId("nav-settings").click();
+  await open(page, "settings/online");
   await row.getByRole("button", { name: "Remove" }).click();
   await expect(row).toContainText("Not set");
 });
@@ -143,17 +144,46 @@ test("countries and genres: search, add, other names, grouping, reset", async ({
   await page.getByTestId("grouping-country_genre").click();
 });
 
-test("tempo range is checked and kept", async ({ page }) => {
-  await open(page, "settings/cues");
-  await page.getByLabel("Lowest BPM").fill("90");
-  await page.getByLabel("Highest BPM").fill("120");
-  await page.getByTestId("tempo-save").click();
-  await expect(page.getByTestId("toast").filter({ hasText: "at least twice" })).toBeVisible();
-  await page.getByLabel("Highest BPM").fill("180");
-  await page.getByTestId("tempo-save").click();
-  await expect(page.getByTestId("tempo-save")).toBeDisabled();
+test("genre rules: add, change, search, reset", async ({ page }) => {
+  await open(page, "settings/genres");
+  const card = page.getByTestId("genre-rules");
+  const rule = (name: string) => card.getByTestId("rule").filter({ has: page.getByText(name, { exact: true }) });
+  await card.getByTestId("rule-search").fill("david lutalo");
+  await expect(card.getByTestId("rule")).toHaveCount(1);
+  await rule("Kidandali").getByRole("button", { name: /Kidandali/ }).click();
+  await expect(rule("Kidandali").getByTestId("rule-country")).toHaveValue("Uganda");
+  await rule("Kidandali").getByTestId("rule-artist").fill("New Star, Other Star");
+  await rule("Kidandali").getByTestId("rule-artist").press("Enter");
+  await expect(rule("Kidandali")).toContainText("Other Star");
+
+  await card.getByTestId("rule-add").fill("Zed Beats");
+  await card.getByTestId("rule-add").press("Enter");
+  await rule("Zed Beats").getByTestId("rule-country").selectOption("Zambia");
+  await rule("Zed Beats").getByTestId("rule-keyword").fill("zambian music");
+  await rule("Zed Beats").getByTestId("rule-keyword").press("Enter");
+  await expect(rule("Zed Beats")).toContainText("zambian music");
+  const saved = JSON.parse(fs.readFileSync(path.join(root, "config", "config.json"), "utf8")).genre_rules;
+  expect(Object.keys(saved).sort()).toEqual(["Kidandali", "Zed Beats"]);
+  expect(saved["Zed Beats"]).toEqual({ country: "Zambia", keywords: ["zambian music"], seed_artists: [] });
+
   await page.reload();
-  await expect(page.getByLabel("Lowest BPM")).toHaveValue("90");
+  await card.getByTestId("rule-search").fill("zambian");
+  await expect(card.getByTestId("rule")).toHaveCount(1);
+  await card.getByRole("button", { name: "Reset" }).click();
+  await expect(card.getByTestId("rule")).toHaveCount(0);
+});
+
+test("when Google is searched can be chosen and is kept", async ({ page }) => {
+  await open(page, "settings/online");
+  await expect(page.getByTestId("search-balanced")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("search-balanced")).toHaveText("Balanced (0.80)");
+  await page.getByTestId("search-strict").click();
+  await expect(page.getByTestId("search-strict")).toHaveAttribute("aria-checked", "true");
+  await page.reload();
+  await expect(page.getByTestId("search-strict")).toHaveAttribute("aria-checked", "true");
+  expect(JSON.parse(fs.readFileSync(path.join(root, "config", "config.json"), "utf8")).search_confidence_threshold).toBe(0.92);
+  await page.getByTestId("search-balanced").click();
+  await expect(page.getByTestId("search-balanced")).toHaveAttribute("aria-checked", "true");
 });
 
 test("full screen, and windows of any size", async ({ page }) => {

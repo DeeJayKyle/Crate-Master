@@ -2,6 +2,7 @@
 
 import subprocess
 
+import mediafile
 import numpy as np
 
 SR = 22050
@@ -80,12 +81,16 @@ def song(parts, bpm=124.0, lead_silence=0.0, tail_silence=0.0, seed=1):
     return y, [(n, t + lead_silence) for n, t in marks]
 
 
-def write_audio(path, y):
-    """Encode samples to the format of ``path``."""
+def write_audio(path, y, bpm=124):
+    """Encode samples to the format of ``path``, with the BPM tag Serato would have written."""
     extra = ["-ar", "44100", "-b:a", "192k"] if path.suffix == ".mp3" else []
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "1",
                     "-i", "pipe:0", *extra, str(path)],
                    input=np.asarray(y, dtype="<f4").tobytes(), check=True)
+    if bpm:
+        mf = mediafile.MediaFile(str(path))
+        mf.bpm = bpm
+        mf.save()
     return path
 
 

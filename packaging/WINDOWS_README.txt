@@ -26,11 +26,11 @@ NOTHING IS DELETED OUTRIGHT
   or t to empty the trash and free the space for good.
 
 OPTIONAL: API KEYS
-  Genre, year, artist and title come from Google Search (AI), YouTube Music
-  and YouTube, all asked at once: the first to answer tags the file. BPM and
-  key are left to Serato / Rekordbox. YouTube Music and YouTube need no key.
-  Google Search (AI) runs through Gemini: it uses the built-in key, or your
-  own Gemini key from Settings (s), which also powers the AI tools.
+  Genre, mood and year come from YouTube (no key needed), then from Gemini
+  for 30 songs at a time, and from a Google search only where those are
+  unsure. Gemini uses the built-in key, or your own from Settings (s), which
+  also powers the AI tools. BPM and key are left to Serato / rekordbox, and
+  no sound ever leaves your PC.
 
   Keys and settings are stored in %APPDATA%\CrateMate\. For a portable setup
   you can instead put a .env file (see .env.example) next to CrateMate.exe.

@@ -246,8 +246,9 @@ LIBRARY_DIR = get_library_dir()
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL_CHOSEN = bool(os.environ.get("GEMINI_MODEL"))
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL") or "gemini-3.1-flash-lite"
-GEMINI_BATCH_SIZE = 30  # filenames per API call
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL") or "gemini-3.8-flash"
+GEMINI_FALLBACK = "gemini-3.5-flash-lite"  # when the key can't use the one above, and none was chosen
+GEMINI_BATCH_SIZE = 30  # songs or filenames in one request
 
 AUDIO_EXTENSIONS = {".mp3", ".flac", ".aiff", ".aif", ".wav", ".m4a", ".ogg", ".opus", ".aac", ".wma",
                     ".wv", ".ape", ".mp2", ".mpc", ".dsf", ".oga", ".mka", ".weba", ".ac3", ".tta"}
@@ -442,7 +443,7 @@ C_GRAY = "\033[38;5;244m"
 C_BLUE = "\033[38;5;69m"
 C_BLUE_LT = "\033[38;5;111m"
 
-VERSION = "v3.3.0"
+VERSION = "v3.4.0"
 
 # ── SPLASH LOGO ────────────────────────────────────────────────────────────
 
@@ -881,4 +882,4 @@ def _link() -> None:
     every module is loaded."""
     global lookup_tags, safe_filename
     from .names import safe_filename
-    from .taggers import lookup_tags
+    from .waterfall import lookup_tags

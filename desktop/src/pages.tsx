@@ -10,7 +10,7 @@ import {
   Loader2,
   Monitor,
   Moon,
-  Gauge,
+  Search,
   Sun,
   Music2,
   Play,
@@ -20,7 +20,7 @@ import {
   Undo2,
 } from "lucide-react";
 import { RunResults } from "./results";
-import { AppState, browse, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setKey, setLibrary, setLookAfter, startAutopilot, useStore } from "./store";
+import { AppState, SearchSettings, browse, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setKey, setLibrary, setLookAfter, startAutopilot, useStore } from "./store";
 import { Need, ToolDef } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
@@ -303,7 +303,7 @@ export function Dashboard({ nav }: { nav: Nav }) {
   const checklist: { ok: boolean; title: string; help: string; go: string; action: string }[] = [
     { ok: !!app?.library_exists, title: "Library folder", help: app?.library_dir ?? "", go: "settings/general", action: "Choose" },
     { ok: (app?.track_count ?? 0) > 0, title: "Your first tracks", help: "Drop a folder of downloads above.", go: "autopilot", action: "Autopilot" },
-    { ok: !!keys?.GEMINI_API_KEY.set, title: "Gemini key", help: "Better tags, sections and moods, and the Assistant.", go: "settings/general", action: "Add key" },
+    { ok: !!keys?.GEMINI_API_KEY.set, title: "Gemini key", help: "Better genres, moods and years, and the Assistant.", go: "settings/online", action: "Add key" },
     { ok: !!app?.ffmpeg, title: "FFmpeg", help: "Reads the sound: cues, quality and conversion.", go: "settings/about", action: "Details" },
   ];
   const health = useEngine<{ total: number; issues: { id: string; title: string; count: number }[] }>("library_health", {}).data;
@@ -515,7 +515,7 @@ export function HistoryPage() {
 // ── settings ────────────────────────────────────────────────────────────────
 
 const KEYS: { name: KeyName; label: string; help: string; url: string }[] = [
-  { name: "GEMINI_API_KEY", label: "Gemini API key", help: "Tags, sections and moods from Gemini, and the Assistant. Auto-Cue sends it a small mono copy of each track, once.", url: "https://aistudio.google.com/apikey" },
+  { name: "GEMINI_API_KEY", label: "Gemini API key", help: "Genres, moods and years, and the Assistant. Only text is sent: names and tags, never sound.", url: "https://aistudio.google.com/apikey" },
 ];
 
 function KeyRow({ k, state }: { k: (typeof KEYS)[number]; state?: { set: boolean; masked: string; builtin?: boolean } }) {
@@ -620,21 +620,11 @@ export function SettingsPage({ tab }: { tab: string }) {
       </div>
 
       <MusicFoldersCard />
-      <div className="card">
-        <div className="card-title">
-          <KeyRound size={16} /> Gemini
-        </div>
-        <div className="card-sub">Tags come from Google Search, YouTube Music and YouTube, all asked at once. Google needs this key; it is stored only on this PC.</div>
-        {KEYS.map((k) => (
-          <KeyRow key={k.name} k={k} state={app?.keys[k.name]} />
-        ))}
-      </div>
-
         <div className="card">
           <div className="card-title">Upkeep</div>
           <Option
             title="Fix problems by itself"
-            help="When nothing else runs and Serato is closed: fills in missing genres and years, repairs damaged files and finds songs your crates lost. What a file already says is never changed. Undo from History."
+            help="When nothing else runs and Serato is closed: fills in missing genres and years, asks again where Google's limit was reached, repairs damaged files and finds songs your crates lost. What a file already says is never changed. Undo from History."
             on={!!app?.look_after}
             onChange={setLookAfter}
           />
@@ -652,12 +642,21 @@ export function SettingsPage({ tab }: { tab: string }) {
         </div>
         </>
       )}
-      {tab === "cues" && (
+      {tab === "online" && (
         <>
-          <TempoCard />
-          <SectionColorsCard />
+          <div className="card">
+            <div className="card-title">
+              <KeyRound size={16} /> Gemini
+            </div>
+            <div className="card-sub">YouTube is asked first and needs no key. Gemini and Google Search need this one; it is stored only on this PC.</div>
+            {KEYS.map((k) => (
+              <KeyRow key={k.name} k={k} state={app?.keys[k.name]} />
+            ))}
+          </div>
+          <SearchCard />
         </>
       )}
+      {tab === "cues" && <SectionColorsCard />}
       {tab === "about" && (
         <div className="grid grid-2">
         <div className="card" style={{ marginTop: 0 }}>
@@ -691,31 +690,32 @@ export function SettingsPage({ tab }: { tab: string }) {
   );
 }
 
-/** Half or double time: the range measured tempos are brought into. */
-function TempoCard() {
-  const range = useStore((s) => s.app?.bpm_range);
-  const [low, setLow] = useState("");
-  const [high, setHigh] = useState("");
-  useEffect(() => {
-    if (range) setLow(String(range[0])), setHigh(String(range[1]));
-  }, [range?.[0], range?.[1]]);
-  if (!range) return null;
-  const changed = low !== String(range[0]) || high !== String(range[1]);
-  const box = (v: string, set: (x: string) => void, label: string) => <input className="input" style={{ width: 80 }} inputMode="numeric" aria-label={label} value={v} onChange={(e) => set(e.target.value.replace(/\D/g, ""))} />;
+const SEARCH_MODES: [SearchSettings["mode"], string, string][] = [
+  ["ultra_fast", "Ultra-Fast", "Searches only for songs Gemini hardly knows. Quickest, and spends the fewest searches."],
+  ["balanced", "Balanced", "Searches when Gemini isn't quite sure. Right for most libraries."],
+  ["strict", "Strict", "Searches unless Gemini is almost certain. Slower, best for rare and regional music."],
+];
+
+/** When a Google search is worth its time. */
+function SearchCard() {
+  const s = useStore((x) => x.app?.search);
+  if (!s) return null;
+  const now = SEARCH_MODES.find(([m]) => m === s.mode);
   return (
-    <div className="card" data-testid="tempo">
+    <div className="card" data-testid="search-mode">
       <div className="card-title">
-        <Gauge size={16} /> Tempo range
+        <Search size={16} /> Search AI trigger mode
       </div>
-      <div className="card-sub">A beat can be counted at half or double speed. Tempos CrateMate measures are brought into this range; Drum & Bass, Hardcore and Singeli keep theirs, and so does a BPM from Serato.</div>
-      <div className="row wrap">
-        {box(low, setLow, "Lowest BPM")}
-        <span className="muted">to</span>
-        {box(high, setHigh, "Highest BPM")}
-        <span className="muted">BPM</span>
-        <button className="btn primary" disabled={!changed || !low || !high} onClick={async () => (await ask("set_bpm_range", { low: Number(low), high: Number(high) })) && refresh()} data-testid="tempo-save">
-          Save
-        </button>
+      <div className="card-sub">Gemini tags 30 songs at once from what it knows. A song is searched on Google when Gemini is less sure than this, doesn't know the year, or disagrees with YouTube about it.</div>
+      <div className="segmented" role="radiogroup" aria-label="Search AI trigger mode">
+        {SEARCH_MODES.map(([mode, label]) => (
+          <button key={mode} role="radio" aria-checked={s.mode === mode} className={s.mode === mode ? "on" : ""} disabled={s.locked} onClick={async () => (await ask("set_search", { mode })) && refresh()} data-testid={`search-${mode}`}>
+            {label} ({s.modes[mode].toFixed(2)})
+          </button>
+        ))}
+      </div>
+      <div className="field-help">
+        {s.locked ? `CRATEMATE_SEARCH_THRESHOLD in the .env file decides: ${s.threshold.toFixed(2)}.` : now ? now[2] : `Your own limit: ${s.threshold.toFixed(2)}.`}
       </div>
     </div>
   );

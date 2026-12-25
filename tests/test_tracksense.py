@@ -80,7 +80,7 @@ def fake_track(labels, bars=16, energy=5, vocals=()):
     """A track straight from section names, for the cue rules."""
     n = len(labels) * bars
     return cm.build_sections({
-        "bpm": 120.0, "steady": True, "duration": n * 2.0, "trim": [0.0, n * 2.0],
+        "steady": True, "duration": n * 2.0, "trim": [0.0, n * 2.0],
         "downbeats": [i * 2.0 for i in range(n)], "bar_energy": [energy / 10] * n,
         "vocal_segments": list(vocals), "marks": [{"label": x, "bar": i * bars}
                                         for i, x in enumerate(labels)]})
@@ -89,7 +89,7 @@ def fake_track(labels, bars=16, energy=5, vocals=()):
 # ── analysis ──
 
 def test_finds_grid_and_sections(songs, track):
-    assert track["bpm"] == 124 and track["steady"]
+    assert track["steady"] and "bpm" not in track and "camelot" not in track     # those are Serato's
     got = [(s["label"], s["start_sec"]) for s in track["sections"]]
     assert [g[0] for g in got] == ["Trim", "Intro", "Verse", "Buildup", "Drop", "Breakdown",
                                    "Buildup", "Drop", "Outro", "Trim"]
@@ -122,8 +122,8 @@ def test_vocal_strip(songs, track):
 def test_other_tempos(tmp_path, bpm):
     y, marks = song([("intro", 8), ("groove", 16), ("buildup", 8), ("drop", 16), ("outro", 16)],
                     bpm=bpm)
-    t = cm.build_sections(cm.analyze_tracksense(write_audio(tmp_path / "a.flac", y)))
-    assert t["bpm"] == (87 if bpm == 174 else bpm) and t["steady"]  # 174 is above the range in Settings
+    t = cm.build_sections(cm.analyze_tracksense(write_audio(tmp_path / "a.flac", y, bpm)))
+    assert t["steady"]
     starts = [s["start_sec"] for s in t["sections"]]
     for _, at in marks:
         assert min(abs(s - at) for s in starts) < 0.02
@@ -345,8 +345,7 @@ def test_markers2_layout():
 
 
 def test_beatgrid_layout():
-    raw = cm.encode_serato_beatgrid(0.5, 128)
-    assert raw == b"\x01\x00\x00\x00\x00\x01" + struct.pack(">ff", .5, 128) + b"\0"
+    raw = b"\x01\x00\x00\x00\x00\x01" + struct.pack(">ff", .5, 128) + b"\0"
     assert cm.parse_serato_beatgrid(raw) == [(0.5, 128.0)]
 
 
@@ -354,21 +353,19 @@ def test_beatgrid_layout():
 def test_cues_round_trip_and_undo(lib, track, ext):
     f = lib / f"DJ - Song{ext}"
     cues = cm.generate_magic_cues(track)
-    status, action = cm.write_serato_cues(f, cues, track["bpm"], track["downbeats"])
+    status, action = cm.write_serato_cues(f, cues)
     assert status == "written"
     got = cm.read_serato_cues(f)
     assert [(c["slot"], c["name"], c["color"]) for c in got] == \
         [(c["slot"], c["name"], c["color"]) for c in cues]
     assert all(abs(a["sec"] - b["sec"]) < 0.001 for a, b in zip(got, cues))
-    grid = cm.parse_serato_beatgrid(cm._RawTags(f).get("Serato BeatGrid"))
-    assert grid == [(pytest.approx(track["downbeats"][0]), 124.0)]
+    assert cm._RawTags(f).get("Serato BeatGrid") is None       # beats are Serato's to find
     assert cm.write_serato_cues(f, cues[:1])[0] == "kept"
     assert cm.write_serato_cues(f, cues[:1], overwrite=True)[0] == "written"
     assert len(cm.read_serato_cues(f)) == 1
     json.dumps(action)
     assert cm._undo_one(action) is None
     assert cm.read_serato_cues(f) == []
-    assert cm._RawTags(f).get("Serato BeatGrid") is None
 
 
 def test_loops_colour_grid_and_old_tag_are_kept(lib):
@@ -381,13 +378,13 @@ def test_loops_colour_grid_and_old_tag_are_kept(lib):
     tags = cm._RawTags(f)
     tags.put("Serato Markers2", cm.encode_serato_markers2(mine))
     tags.put("Serato Markers_", old)
-    tags.put("Serato BeatGrid", cm.encode_serato_beatgrid(1.0, 90))
+    tags.put("Serato BeatGrid", b"\x01\0\0\0\0\x01" + struct.pack(">ff", 1.0, 90) + b"\0")
     tags.save()
     before = f.read_bytes()
     new = [{"slot": 2, "sec": 5.0, "color": "#00CC00", "name": "Drop"}]
-    assert cm.write_serato_cues(f, new, 124, [0.0]) == ("kept", None)
+    assert cm.write_serato_cues(f, new) == ("kept", None)
     assert f.read_bytes() == before
-    status, action = cm.write_serato_cues(f, new, 124, [0.0], overwrite=True)
+    status, action = cm.write_serato_cues(f, new, overwrite=True)
     tags = cm._RawTags(f)
     names = [n for n, _ in cm.parse_serato_markers2(tags.get("Serato Markers2"))]
     assert names == ["COLOR", "CUE", "LOOP"]

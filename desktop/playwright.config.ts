@@ -26,7 +26,8 @@ if (fresh) {
   fs.writeFileSync(path.join(root, "Downloads", "New Artist - Fresh Track (Extended Mix).mp3"), mp3);
   fs.mkdirSync(path.join(root, "config"), { recursive: true });
   fs.mkdirSync(path.join(root, "_Serato_", "Subcrates"), { recursive: true });
-  fs.writeFileSync(path.join(root, "config", "config.json"), JSON.stringify({ library_dir: lib, serato_dir: path.join(root, "_Serato_") }));
+  // Upkeep starts by itself after a minute: its repairs would be what "undo latest" takes back.
+  fs.writeFileSync(path.join(root, "config", "config.json"), JSON.stringify({ look_after: false, library_dir: lib, serato_dir: path.join(root, "_Serato_") }));
 }
 
 // Other ports let two test files run side by side.
@@ -48,7 +49,7 @@ export default defineConfig({
     {
       command: "node scripts/dev-bridge.mjs",
       port: bridge,
-      env: { CRATEMATE_OFFLINE: "1", CRATEMATE_CONFIG_DIR: path.join(root, "config"), BRIDGE_PORT: String(bridge) },
+      env: { CRATEMATE_OFFLINE: "1", CRATEMATE_CONFIG_DIR: path.join(root, "config"), CRATEMATE_MODELS: path.join(root, "no-models"), BRIDGE_PORT: String(bridge) },
       reuseExistingServer: false,
     },
     { command: `npx vite --host 127.0.0.1 --port ${port}${process.env.UI_PORT ? " --bypass-lock" : ""}`, env: { BRIDGE_PORT: String(bridge) }, port, reuseExistingServer: false },

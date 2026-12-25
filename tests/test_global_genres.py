@@ -1,7 +1,6 @@
 """Genres of the whole world: names that say the country, artists' origins, and what
 the tag sources say about both. Nothing here uses the internet."""
 
-import json
 import sys
 from pathlib import Path
 
@@ -98,14 +97,13 @@ def _src(**k):
 
 
 def sources(monkeypatch, **answers):
-    for fn in ("google_search", "google_search_deep", "youtube_search", "ytmusic_search"):
+    cm.forget_answers([("New Kid", "First Song", ""), ("New Kid", "Second Song", "")])
+    for fn in ("youtube_search", "ytmusic_search"):
         monkeypatch.setattr(cm, fn, lambda a, t, x=answers.get(fn): x)
-    monkeypatch.setattr(cm, "tag_source_ready", lambda name: True)
 
 
-def test_sources_together_link_genre_and_country(monkeypatch):
-    sources(monkeypatch, google_search=_src(source="Google Search", genre="", country="Uganda"),
-            youtube_search=_src(source="YouTube", genre="Reggae", year="2021"))
+def test_genre_and_country_are_linked(monkeypatch):
+    sources(monkeypatch, youtube_search=_src(source="YouTube", genre="Reggae", year="2021", country="Uganda"))
     m = cm.lookup_tags("New Kid", "First Song")
     assert (m["genre"], m["country"], m["year"]) == ("Ugandan Reggae", "Uganda", "2021")
     assert cm.artist_country("new kid ft. Someone") == "Uganda"         # known for the next song
@@ -119,41 +117,36 @@ def test_a_genre_without_a_country_is_not_guessed(monkeypatch):
     assert (m["genre"], m["country"]) == ("Reggae", "")
 
 
-def test_google_is_asked_for_country_genre_and_year(monkeypatch):
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    sent = []
-
-    class Answer:
-        status_code, headers = 200, {}
-
-        def raise_for_status(self):
-            pass
-
-        def json(self):
-            said = {"found": True, "artist": "A", "title": "B", "country": "Rwanda", "base_genre": "Afrosoul",
-                    "canonical_genre": "Rwandan Afrosoul", "year": "2023"}
-            return {"candidates": [{"content": {"parts": [{"text": json.dumps(said)}]},
-                                    "groundingMetadata": {"webSearchQueries": ["a b"]}}]}
-    monkeypatch.setattr(cm.requests, "post", lambda url, json=None, **k: sent.append(json) or Answer())
-    r = cm._google_query("A", "B")[0]
-    assert (r["primaryGenreName"], r["country"]) == ("Rwanda Afrosoul", "Rwanda")
-    text, form = sent[0]["contents"][0]["parts"][0]["text"], sent[0]["generationConfig"]["responseSchema"]["properties"]
-    assert "Ugandan Reggae" in text and "Kidandali" in text and "melodic and uptempo" in text and "mood" not in text
-    assert {"country", "base_genre", "canonical_genre", "year"} <= set(form) and "mood" not in form
+def test_built_in_rules_cover_the_scenes_and_know_no_tempo():
+    rules = cm.get_genre_rules()
+    assert {"Kidandali", "Ugandan Dancehall", "Soukous", "Ndombolo", "Lingala", "Congolese Rumba", "Amapiano", "Naija Afrobeat",
+            "Soca", "Dembow", "House", "Techno", "Drum & Bass"} <= set(rules)
+    for genre, r in rules.items():
+        assert set(r) == {"country", "keywords", "seed_artists"} and r["keywords"] and r["seed_artists"], genre
+        assert not r["country"] or cm.country_named(r["country"]) == r["country"], genre
+        assert cm.normalize_country_genre(genre)["genre"], genre        # a genre the app can write
 
 
-def test_ai_genre_tagging_links_the_country(monkeypatch):
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
+def test_rules_that_fit_a_song():
+    assert list(cm.matching_rules("Kabza De Small & Someone"))[0] == "Amapiano"
+    assert list(cm.matching_rules("Nobody", ["Song", "ndombolo mix 2023"]))[0] == "Ndombolo"
+    assert set(cm.matching_rules("Nobody", [], "Uganda")) == {"Kidandali", "Ugandan Dancehall", "Kadongo Kamu"}
+    assert cm.matching_rules("Nobody", ["A quiet housewarming"]) == {}
+    assert cm.seeded_genre("David Lutalo ft. X") == "Kidandali"
 
-    class Answer:
-        def raise_for_status(self):
-            pass
 
-        def json(self):
-            return {"candidates": [{"content": {"parts": [{"text": json.dumps(
-                [{"genre": "Pop", "country": "Kenya"}, {"genre": "Gengetone"}, {"genre": "Hip Hop", "country": ""}])}]}}]}
-    monkeypatch.setattr(cm.requests, "post", lambda *a, **k: Answer())
-    assert cm.gemini_classify_genres([("X", "Y", ""), ("Z", "Y", ""), ("Skepta", "Q", "")]) == ["Kenyan Pop", "Gengetone", "UK Hip-Hop"]
+def test_a_rule_of_your_own():
+    cm.set_genre_rules({"Zed Beats": {"country": "Zambia", "keywords": ["zambian tunes", " zambian tunes "], "seed_artists": ["Yo Maps"]}})
+    assert cm.get_genre_rules()["Zed Beats"]["keywords"] == ["zambian tunes"]
+    assert set(cm.load_config()["genre_rules"]) == {"Zed Beats"}         # only what differs is stored
+    assert cm.country_genre_from_words(["zambian tunes 2024"])["base"] == "Zed Beats"
+    assert cm.seeded_genre("Yo Maps") == "Zed Beats"
+    cm.set_genre_rules(remove="Zed Beats")
+    assert "genre_rules" not in cm.load_config()
+    with pytest.raises(ValueError):
+        cm.set_genre_rules({"X": {"country": "Atlantis"}})
+    with pytest.raises(ValueError):
+        cm.set_genre_rules({" ": {}})
 
 
 def test_settings_change_everything():

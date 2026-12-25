@@ -357,6 +357,121 @@ def _key(genre: str) -> str:
 
 # ── settings ────────────────────────────────────────────────────────────────
 
+# What tells a genre: words in titles and YouTube tags, and artists who stand for it. The
+# rules that fit a song are given to Gemini with it. "genre:country:words:artists".
+_RULES = """House::house music|classic house|vocal house:frankie knuckles|masters at work|kerri chandler|mk
+Deep House::deep house|organic deep:larry heard|black loops|moodymann|jimpster
+Tech House::tech house|minimal tech house:fisher|chris lake|john summit|dom dolla|mau p|michael bibi
+Afro House::afro house|3 step|ancestral|afro deep:black coffee|themba|shimza|culoe de song|caiiro|enoo napa|keinemusik
+Progressive House::progressive house|melodic progressive:eric prydz|sasha|john digweed|hernan cattaneo|guy j
+Techno::techno|peak time|warehouse techno:adam beyer|charlotte de witte|amelie lens|jeff mills|ben klock
+Trance::trance|uplifting trance:armin van buuren|above and beyond|paul van dyk|ferry corsten
+Drum & Bass::drum and bass|dnb|jungle|liquid|neurofunk:andy c|sub focus|chase and status|wilkinson|noisia|calibre
+UK Garage:United Kingdom:uk garage|ukg|2 step|speed garage:mj cole|artful dodger|todd edwards|interplanetary criminal|sammy virji
+Dubstep::dubstep|riddim dubstep|brostep:skream|benga|mala|skrillex|excision
+Amapiano:South Africa:amapiano|yanos|log drum|private school piano|sgija:kabza de small|dj maphorisa|kelvin momo|uncle waffles|tyler icu
+Gqom:South Africa:gqom|gqom tech|taxi kick:dj lag|babes wodumo|distruction boyz|dlala thukzin
+Kidandali:Uganda:kidandali|band music|afro kidandali:radio and weasel|jose chameleone|david lutalo|king saha|rema namakula|geosteady
+Ugandan Dancehall:Uganda:ugandan dancehall|luga flow dancehall|kampala dancehall:bebe cool|sheebah|vinka|pallaso|alien skin|ziza bafana|cindy sanyu
+Kadongo Kamu:Uganda:kadongo kamu|kadongokamu:paul kafeero|herman basudde|fred sebatta|mathias walukagga
+Gengetone:Kenya:gengetone|genge|sheng rap:ethic|sailors|ochungulo family|mejja|wakadinali
+Arbantone:Kenya:arbantone|arbantoni:tipsy gee|gody tennor|lil maina
+Bongo Flava:Tanzania:bongo flava|bongo fleva|bongo:diamond platnumz|harmonize|rayvanny|zuchu|ali kiba|nandy|mbosso
+Singeli:Tanzania:singeli|sisso|mchiriku:dulla makabila|msaga sumu|meja kunta|jay mitta
+Rwanda Afrobeats:Rwanda:rwandan afrobeats|kinyarwanda|nyarwanda:bruce melodie|kenny sol|juno kizigenza|ariel wayz|chriss eazy
+Naija Afrobeat:Nigeria:naija afrobeats|naija|afrobeats|afropop:burna boy|wizkid|davido|asake|rema|ayra starr|omah lay
+Naija Street-Pop:Nigeria:street pop|street hop|zanku|mara:zlatan|naira marley|seyi vibez|shallipopi|portable
+Ghana Highlife:Ghana:highlife|hiplife|palmwine:daddy lumba|kojo antwi|amakye dede|kuami eugene
+Asakaa (Ghana Drill):Ghana:asakaa|kumerica|ghana drill:yaw tog|black sherif|jay bahd|kwaku dmc
+Coupé-Décalé:Côte d'Ivoire:coupe decale|afro ivoire|rap ivoire:dj arafat|serge beynaud|magic system|debordo leekunfa
+Soukous:DR Congo:soukous|sebene|seben|kwassa kwassa:kanda bongo man|awilo longomba|pepe kalle|extra musica|diblo dibala
+Ndombolo:DR Congo:ndombolo|atalaku|mabanga:koffi olomide|werrason|jb mpiana|fally ipupa|ferre gola|fabregas
+Lingala:DR Congo:lingala|lingala music|congo kinshasa:innoss'b|gaz mawete|robinio mundibu|heritier watanabe
+Congolese Rumba:DR Congo:congolese rumba|rumba congolaise|rhumba:franco|tabu ley rochereau|papa wemba|madilu system|mbilia bel
+Kuduro:Angola:kuduro|batida:buraka som sistema|dj znobia|os lambas|titica
+Kizomba:Angola:kizomba|semba|tarraxinha:anselmo ralph|c4 pedro|matias damasio|yola semedo
+Mbalax:Senegal:mbalax|sabar:youssou n'dour|wally seck|thione seck|viviane chidid
+Jamaican Dancehall:Jamaica:dancehall|bashment|jamaican dancehall|riddim:vybz kartel|popcaan|shenseea|spice|masicka|skillibeng|mavado
+Jamaican Roots Reggae:Jamaica:roots reggae|one drop|rockers:bob marley|burning spear|chronixx|protoje|dennis brown
+Trinidadian Dancehall:Trinidad & Tobago:trinibad|zess|trini dancehall:prince swanny|rebel sixx|plumpy boss|trinidad ghost
+Soca:Trinidad & Tobago:soca|power soca|groovy soca|carnival road march|jab jab:machel montano|bunji garlin|kes|patrice roberts|voice
+Bouyon:Dominica:bouyon|gwada bouyon:wck|triple kay|asa bantan|theomaa
+Zouk:Martinique:zouk|zouk love|zouk retro:kassav'|jocelyne beroard|zouk machine|kaysha
+Kompa:Haiti:kompa|konpa|compas direct|gouyad:carimi|t-vice|klass|harmonik|nu look
+Dembow:Dominican Republic:dembow|dembow dominicano|mambo urbano:el alfa|chimbala|rochy rd|tokischa
+Reggaeton:Puerto Rico:reggaeton|perreo|urbano latino:daddy yankee|don omar|wisin and yandel|bad bunny|ozuna
+Baile Funk:Brazil:baile funk|funk carioca|mandelao|brega funk:mc kevinho|dennis dj|anitta|dj arana"""
+DEFAULT_RULES = {g: {"country": c, "keywords": w.split("|"), "seed_artists": a.split("|")}
+                 for g, c, w, a in (line.split(":") for line in _RULES.splitlines())}
+MAX_RULES = 300
+
+
+def get_genre_rules() -> dict[str, dict]:
+    """{genre: {"country", "keywords", "seed_artists"}}: the built-in ones with the user's changes."""
+    own = load_config().get("genre_rules")
+    rules = {g: {k: list(v) if isinstance(v, list) else v for k, v in r.items()} for g, r in DEFAULT_RULES.items()}
+    for g, r in own.items() if isinstance(own, dict) else ():
+        if isinstance(r, dict):
+            rules[str(g)] = {"country": str(r.get("country") or ""), **{
+                k: [str(x) for x in r.get(k) or [] if str(x).strip()] for k in ("keywords", "seed_artists")}}
+        else:
+            rules.pop(g, None)  # taken away
+    return rules
+
+
+def set_genre_rules(change=None, remove: str = "", reset: bool = False) -> dict[str, dict]:
+    """Change rules: ``change`` {genre: rule}, ``remove`` a genre, or ``reset`` them all. Only
+    what differs from the built-in rules is stored."""
+    c = load_config()
+    own = {} if reset else dict(c.get("genre_rules") or {})
+    if remove:
+        own[remove] = None
+    for genre, r in (change or {}).items():
+        genre = re.sub(r"\s+", " ", str(genre)).strip()[:60]
+        if not genre:
+            raise ValueError("Give the genre a name.")
+        country = str(r.get("country") or "").strip()
+        if country and not country_named(country):
+            raise ValueError(f"No such country: {country}")
+
+        def words(field: str) -> list[str]:
+            got = r.get(field) or []
+            got = re.split(r"[,;\n]", got) if isinstance(got, str) else got
+            return list(dict.fromkeys(x for w in got if (x := re.sub(r"\s+", " ", str(w)).strip()[:60])))[:200]
+        own[genre] = {"country": country_named(country), "keywords": words("keywords"), "seed_artists": words("seed_artists")}
+    own = {g: r for g, r in own.items() if r != DEFAULT_RULES.get(g) and (r or g in DEFAULT_RULES)}
+    if len(own) > MAX_RULES:
+        raise ValueError(f"There can be {MAX_RULES} genre rules at most.")
+    c["genre_rules"] = own
+    if not own:
+        c.pop("genre_rules")
+    save_config(c)
+    return get_genre_rules()
+
+
+def matching_rules(artist: str, words=(), country: str = "") -> dict[str, dict]:
+    """The rules that fit a song, best first: its artist stands for the genre, a word in the
+    title or tags names it, or the artist is from there."""
+    rules, names = get_genre_rules(), set(_artists(artist))
+    names |= {x for n in names for x in re.split(r"\s*(?:&|,|;|\band\b|\bfeat\.?|\bft\.?|\bx\b)\s*", n) if x}
+    text = f" {re.sub(r'[^a-z0-9&]+', ' ', _plain(' | '.join(str(w) for w in words if w)))} "
+    found = []
+    for genre, r in rules.items():
+        score = 4 * any(_plain(a) in names for a in r["seed_artists"]) + \
+            2 * any(f" {re.sub(r'[^a-z0-9&]+', ' ', _plain(k)).strip()} " in text for k in r["keywords"]) + \
+            bool(country and r["country"] == country)
+        if score:
+            found.append((score, genre))
+    return {g: rules[g] for _, g in sorted(found, key=lambda x: -x[0])}
+
+
+def seeded_genre(artist: str) -> str:
+    """The genre this artist stands for in the rules, when it is only one."""
+    names = set(_artists(artist))
+    found = [g for g, r in get_genre_rules().items() if any(_plain(a) in names for a in r["seed_artists"])]
+    return found[0] if len(found) == 1 else ""
+
+
 GROUPING = ("country_genre", "flat_genre", "both")
 
 
@@ -436,7 +551,7 @@ def _vocabulary() -> dict:
     """Everything a genre can be called, for the settings as they are now."""
     c, known = load_config(), _vocabulary.__dict__.setdefault("memo", {})
     stamp = repr([c.get(k) for k in ("genres", "genre_tree", "genre_aliases", "genre_exceptions", "link_country",
-                                     "any_country")]) + repr(get_genre_list())
+                                     "any_country", "genre_rules")]) + repr(get_genre_list())
     if known.get("stamp") == stamp:
         return known["v"]
     w = get_genre_world()
@@ -451,10 +566,20 @@ def _vocabulary() -> dict:
     own = {_key(k): v for k, v in w["aliases"].items()}
     names = {**{_key(k): v for k, v in DEFAULT_ALIASES.items()}, **own}
     words = {} if own_list else {_key(k): v for k, v in _BASE_ALIASES.items()}
+    changed = c.get("genre_rules") or {}
+    for g, r in get_genre_rules().items():
+        if g not in changed and own_list and _key(g) not in bases:
+            continue  # not a genre the user wants
+        if _key(g) not in whole:
+            bases.setdefault(_key(g), g)
+        for k in map(_key, r["keywords"]):
+            if k and k not in bases and k not in names and (g in changed or k not in words):
+                words[k] = bases.get(_key(g), g)
     v = {**w, "whole": whole, "bases": bases, "names": names, "words": words, "own": own_list,
          "bare": {_key(x) for x in w["exceptions"]}}
     spoken = sorted({*map(_plain, bases.values()), *([] if own_list else map(_plain, _BASE_ALIASES)),
-                     *map(_plain, w["aliases"])}, key=len, reverse=True)
+                     *map(_plain, w["aliases"]),
+                     *(_plain(k) for r in get_genre_rules().values() for k in r["keywords"] if _key(k) in words)}, key=len, reverse=True)
     v["regex"] = re.compile(r"(?<![\w&'])(" + "|".join(
         re.escape(x).replace(r"\-", r"[\s\-]?").replace(r"\ ", r"[\s\-]?") for x in spoken if x) + r")(?![\w&'])")
     known.update(stamp=stamp, v=v)

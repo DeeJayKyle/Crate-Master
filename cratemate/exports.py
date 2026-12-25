@@ -28,15 +28,14 @@ def _ready(t: dict) -> dict | None:
     if ts:
         track = build_sections(ts)
         cues = cues or generate_magic_cues(track)
-        grid = (track["downbeats"][0], float(ts["bpm"])) if ts["steady"] else None
+        # The tempo is Serato's; the first downbeat says where its grid starts.
+        grid = (track["downbeats"][0], float(t["bpm"])) if ts["steady"] and t.get("bpm") else None
         energy = track["peak_energy"]
     elif cues:
         grid, energy = None, t.get("energy")
     else:
         return None
-    return {**t, "file": path, "cues": cues, "grid": grid, "energy": energy,
-            "bpm": t.get("bpm") or (ts or {}).get("bpm"),
-            "camelot": t.get("camelot") or (ts or {}).get("camelot") or ""}
+    return {**t, "file": path, "cues": cues, "grid": grid, "energy": energy, "camelot": t.get("camelot") or ""}
 
 
 def _clean(text) -> str:
