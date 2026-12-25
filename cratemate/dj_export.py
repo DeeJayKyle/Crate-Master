@@ -177,6 +177,22 @@ def _markers1_mp4(old: bytes | None, entries: list[tuple[str, bytes]]) -> bytes:
     return old[:6] + b"".join(rows) + b"\0" + color
 
 
+# The older MP3 tag with nothing in it, as Serato leaves it in a song it has analysed.
+_MARKERS1_EMPTY = (b"\x02\x05\0\0\0\x0e" + b"".join(
+    (b"\x7f" * 10 + b"\0" + b"\x7f" * 5 + b"\0" * 4 + (b"\0" if i < 5 else b"\x03") + b"\0") for i in range(14))
+    + b"\x07\x7f\x7f\x7f")
+
+
+def older_cues_match(filepath: str | Path) -> bool:
+    """Whether the older tag of an MP3 says the same as the newer one. Serato takes the first
+    five cues from the older one, so without it they may not show."""
+    if Path(filepath).suffix.lower() != ".mp3":
+        return True
+    tags = _RawTags(Path(filepath))
+    raw, old = tags.get("Serato Markers2"), tags.get(_SERATO_OLD_MARKERS)
+    return not raw or bool(old) and _markers1_with_cues(old, serato_cues_from(parse_serato_markers2(raw))) == old
+
+
 def _markers1_has_cues(payload: bytes) -> bool:
     return payload[:2] == b"\x02\x05" and any(
         len(e := payload[6 + 22 * i:28 + 22 * i]) == 22 and e[0] == 0 and e[20] == 1
@@ -456,8 +472,9 @@ def _put_cues(tags: _RawTags, cues: list[dict] | None, overwrite: bool,
     tags.put("Serato Markers2", encode_serato_markers2(entries))
     if tags.mp4:
         tags.put(_SERATO_OLD_MARKERS, _markers1_mp4(tags.get(_SERATO_OLD_MARKERS), entries))
-    elif old:
-        tags.put(_SERATO_OLD_MARKERS, _markers1_with_cues(old, serato_cues_from(entries), loops))
+    elif tags.mp3:
+        tags.put(_SERATO_OLD_MARKERS, _markers1_with_cues(old or _MARKERS1_EMPTY, serato_cues_from(entries),
+                                                          loops or (None if old else serato_loops_from(entries))))
     return "written", wanted, action
 
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## v3.6.1 — Cues Serato can see
+
+- **Cues in MP3s that Serato hadn't analysed yet** now also go into the older tag Serato reads its first five cues from. Before, only the newer tag was written, and the pads could stay empty.
+- **djay Pro link:** **Copy cues** once more completes the files that lack that tag.
+
 ## v3.6.0 — Cues from djay Pro, and cues in videos
 
 - **djay Pro link**, beside Crate Studio: copies the cues and loops djay Pro set, saved Magic Cues included, into your files as Serato hot cues, with their names and colours.
