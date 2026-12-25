@@ -1,8 +1,13 @@
 import {
+  CopyMinus,
   FileAudio,
+  FileOutput,
   FolderX,
+  Gauge,
   ListStart,
   LucideIcon,
+  Tags,
+  TextCursorInput,
 } from "lucide-react";
 
 export type Need = "ffmpeg" | "library";
@@ -31,8 +36,75 @@ export interface ToolDef {
   safety?: string;
 }
 
-/** Autopilot does names, tags, quality and duplicates; these are the jobs it can't decide by itself. */
+/** One job each. Autopilot does names, tags and cues together; everything else only runs from here. */
 export const TOOLS: ToolDef[] = [
+  {
+    id: "rename",
+    task: "clean_names",
+    title: "Clean names",
+    short: "Tidy file names: “Artist - Title (Mix)”.",
+    description: "Renames the files of your library to “Artist - Title (Mix)”. Tags and cues stay as they are, and Serato's crates follow the new names.",
+    icon: TextCursorInput,
+    needs: ["library"],
+    preview: true,
+    action: "Clean names",
+    steps: ["Reads each name and its tags.", "Takes out track numbers, website names and quality notes.", "Keeps remix and version names."],
+  },
+  {
+    id: "fix-tags",
+    task: "fix_tags",
+    title: "Fix tags",
+    short: "Look up genre, mood and year for songs that aren't tagged yet.",
+    description: "Looks up genre, mood and year online. A song CrateMate has tagged carries a mark inside the file and is skipped the next time, unless something is missing or its genre says “Other”.",
+    icon: Tags,
+    needs: ["library"],
+    options: [{ key: "everything", title: "Also songs already tagged", help: "Off: only songs without CrateMate's mark, or with something missing. On: all of them are looked up again." }],
+    preview: true,
+    action: "Fix tags",
+    steps: ["Skips the songs it tagged before.", "Asks YouTube, then Gemini, then Google Search, only as far as needed.", "Writes the tags and marks the song."],
+  },
+  {
+    id: "duplicates",
+    task: "dedup",
+    title: "Remove duplicates",
+    short: "Find copies by name and by sound, and keep the best one.",
+    description: "Finds songs you have more than once, by name and by sound. The copy with the best real quality stays, the others go to the CrateMate trash.",
+    icon: CopyMinus,
+    needs: ["library"],
+    preview: true,
+    action: "Find & remove",
+    steps: ["Compares names, then the sound itself.", "Shows you each group before anything moves.", "Puts the kept copy in the crates and playlists of the others."],
+    safety: "You confirm before anything moves, and it can be undone.",
+  },
+  {
+    id: "quality",
+    task: "loudness",
+    title: "Sound quality & loudness",
+    short: "Find fake bitrates and measure loudness.",
+    description: "Checks whether each file is as good as its bitrate says, and writes its loudness as ReplayGain so that players can level it. The sound itself is never changed.",
+    icon: Gauge,
+    needs: ["library", "ffmpeg"],
+    preview: true,
+    action: "Check & write",
+    steps: ["Looks for the cut-off a low bitrate leaves behind.", "Measures how loud the song is.", "Writes the loudness tags. Music and cues stay as they are."],
+  },
+  {
+    id: "exports",
+    task: "dj_exports",
+    title: "Rekordbox & Traktor",
+    short: "Your library with its cues, for other DJ software.",
+    description: "Writes one file for rekordbox or Traktor with your tracks, cues, beatgrids and energy playlists. It is saved in the “_CrateMate” folder of your library.",
+    icon: FileOutput,
+    needs: ["library"],
+    options: [
+      { key: "rekordbox", title: "rekordbox", help: "An XML to import in rekordbox." },
+      { key: "traktor", title: "Traktor", help: "An NML collection for Traktor." },
+    ],
+    preview: false,
+    action: "Make the files",
+    steps: ["Takes every track that has been listed.", "Writes the files you ticked, over the ones of last time."],
+    safety: "Your music and your tags aren't touched.",
+  },
   {
     id: "clean-source",
     task: "clean_source",

@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from .core import (
-    C_DIM, C_GREEN, C_RESET, C_YELLOW, GEMINI_API_KEY, _end_progress, _is_within, _report,
+    C_DIM, C_GREEN, C_RESET, C_YELLOW, GEMINI_API_KEY, NO_GENRE_SQL, _end_progress, _is_within, _report,
     _safe_rename, _start_progress, get_library_dir, load_config, save_config,
 )
 from .safety import _swap_in
@@ -95,8 +95,7 @@ def problems(crates: bool = True) -> dict:
     return {
         "damaged": _files("error<>''", "damaged"),
         "tags": [] if rest else _files(
-            "error='' AND (coalesce(artist,'')='' OR coalesce(genre,'') IN ('','Unsorted') "
-            "OR year IS NULL)", "tags", waiting),
+            f"error='' AND (coalesce(artist,'')='' OR {NO_GENRE_SQL} OR year IS NULL)", "tags", waiting),
         "again": [] if rest else [Path(t["path"]) for t in retry_due()],
         "crates": lost}
 

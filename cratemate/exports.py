@@ -134,6 +134,8 @@ def export_dj_software(kinds: list[str], out_dir: str | Path | None = None,
     """Write rekordbox and/or Traktor files with every analysed track of the
     library: cues, beatgrid, tags, and playlists by energy in playing order."""
     from .crates import _energy_tier, set_flow
+    if not kinds:
+        raise ValueError("Choose rekordbox or Traktor first.")
     unknown = set(kinds) - EXPORT_KINDS.keys()
     if unknown:
         raise ValueError(f"Can't export for {', '.join(sorted(unknown))}")

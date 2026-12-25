@@ -43,6 +43,11 @@ def _known(kind: str, filepath: Path):
     return key, entry.get("v") if isinstance(entry, dict) else None
 
 
+def known_loudness(filepath: str | Path) -> float | None:
+    """LUFS when it was measured before. Measuring is a feature of its own: it takes seconds."""
+    return (_known("lufs", Path(filepath))[1] or {}).get("lufs")
+
+
 def _keep(key: str, value: dict) -> dict:
     with _lock:
         catalog()[key] = {"t": int(time.time()), "v": value}

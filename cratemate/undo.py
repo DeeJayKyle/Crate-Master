@@ -176,10 +176,13 @@ def _load_history() -> list[dict]:
     except (OSError, ValueError):
         return []
     if isinstance(data, dict) and isinstance(data.get("history"), list):
-        return [e for e in data["history"] if isinstance(e, dict)]
-    if isinstance(data, dict) and "actions" in data:  # pre-1.5 single entry
-        return [data]
-    return []
+        history = [e for e in data["history"] if isinstance(e, dict)]
+    else:  # pre-1.5: a single entry
+        history = [data] if isinstance(data, dict) and "actions" in data else []
+    for n, e in enumerate(history):
+        # Steps from before 3.5 have no name of their own.
+        e.setdefault("id", f"{n}-{e.get('operation')}-{e.get('timestamp')}")
+    return history
 
 
 def _write_history(history: list[dict]) -> None:
@@ -199,9 +202,10 @@ class UndoLog(list):
     done, so that a crash or power cut in the middle leaves it undoable too (see
     recover_undo). _save_undo() moves them into the history."""
 
-    def __init__(self, operation: str):
+    def __init__(self, operation: str, stage: str = ""):
+        """``stage``: which stage of a batch these belong to, when it isn't the one that runs."""
         super().__init__()
-        self.operation, self._file, self._path = operation, None, None
+        self.operation, self.stage, self._file, self._path = operation, stage, None, None
 
     def append(self, action: dict) -> None:
         self.extend([action])
@@ -217,7 +221,8 @@ class UndoLog(list):
             self._file = open(self._path, "a", encoding="utf-8")
             _lock_file(self._file)
             self._line({"operation": self.operation, "at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                        **({"batch": {k: _batch[k] for k in ("id", "operation", "stage", "at")}} if _batch else {})})
+                        **({"batch": {**{k: _batch[k] for k in ("id", "operation", "at")},
+                                      "stage": self.stage or _batch["stage"]}} if _batch else {})})
         for a in actions:
             self._line(a)
         self._file.flush()
@@ -293,7 +298,7 @@ def _save_undo(operation: str, actions: list[dict]) -> None:
         _remember_serato(_after_changes(actions))
         return
     history.append({
-        "operation": operation,
+        "id": f"{time.time_ns():x}", "operation": operation,
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "actions": actions,
     })
@@ -346,7 +351,7 @@ def _add_to_batch(history: list[dict], operation: str, actions: list[dict], batc
         entry = {"operation": batch["operation"], "timestamp": batch["at"], "id": batch["id"],
                  "checkpoints": [], "actions": []}
         history.append(entry)
-    stage = batch["stage"] or operation
+    stage = getattr(actions, "stage", "") or batch["stage"] or operation
     points = entry["checkpoints"]
     if points and points[-1]["stage"] == stage:
         points[-1]["count"] += len(actions)
@@ -469,13 +474,22 @@ def _remove_if_empty(d: Path) -> None:
         pass
 
 
-def undo_last_operation(keep_stages: int = 0, yes: bool = False) -> None:
-    """Reverse the most recent undoable operation. Of an Autopilot run, the
-    first ``keep_stages`` stages can stay as they are. ``yes``: don't ask first."""
+def undo_last_operation(keep_stages: int = 0, yes: bool = False, step: str = "", stage: str = "") -> None:
+    """Reverse the most recent undoable operation, or any other: ``step`` is its id. ``stage``:
+    only that stage of an Autopilot run. What was done afterwards stays, see undo_alone.py. Of the
+    most recent one the first ``keep_stages`` stages can stay as they are. ``yes``: don't ask first."""
     recover_undo()
     history = _load_history()
     if not history:
         print(f"  {C_DIM}Nothing to undo.{C_RESET}")
+        return
+    if step and not any(e["id"] == step for e in history):
+        raise ValueError("That step isn't in the history any more.")
+    chosen = next((e for e in reversed(history) if e["id"] == step), history[-1])
+    if stage and stage not in {p["stage"] for p in chosen.get("checkpoints") or ()}:
+        raise ValueError(f"“{stage}” isn't part of {chosen.get('operation')}, or was undone already.")
+    if chosen is not history[-1] or stage and {p["stage"] for p in chosen["checkpoints"]} != {stage}:
+        undo_alone(history, chosen, stage, yes)
         return
     entry = history[-1]
 
@@ -553,6 +567,8 @@ def _link() -> None:
     global _undo_sections, _undo_taught
     from .tracksense import _undo_sections
     from .evidence import _undo_taught
+    global undo_alone
+    from .undo_alone import undo_alone
     global _after_changes, _undo_auto_cues, _undo_crate, _undo_serato_db, serato_running, \
         undo_own_crates, undo_serato_patches
     from .dj_export import _after_changes, _undo_auto_cues, _undo_crate, serato_running

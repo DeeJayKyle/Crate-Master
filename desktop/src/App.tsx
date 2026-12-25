@@ -30,6 +30,7 @@ import { engine } from "./engine";
 import { CleanPlan, DedupPlan, RenamePlan } from "./results";
 import { answerConfirm, cancelTask, clearLogs, continueTask, dismissToast, formatBytes, getState, openPath, runKey, runTask, setQuitAsk, showAutopilot, stopAndQuit, useStore } from "./store";
 import { AutopilotPage, AutopilotWindow, DropOverlay, PauseButton } from "./autopilot";
+import { Callout } from "./ui";
 import { Dashboard, HistoryPage, SettingsPage, ToolPage, usePersisted } from "./pages";
 import { AutoCuePage } from "./autocue";
 import { toolById } from "./tools";
@@ -445,6 +446,8 @@ function ConfirmDialog() {
         <div className="group-title">
           {plan.data.operation} <span className="muted small">· {plan.data.timestamp}</span>
         </div>
+        {plan.data.alone && <div className="small muted">Only this is undone. What you did since stays.</div>}
+        {plan.data.lost > 0 && <Callout>{plan.data.lost} song(s) it added were changed since. They are removed with those changes.</Callout>}
         {(plan.data.actions as string[]).slice(0, 10).map((a, i) => (
           <div className="file-line small" key={i}>
             <RefreshCw size={12} color="var(--muted)" /> {a}

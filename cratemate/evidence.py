@@ -6,7 +6,7 @@ import re
 import time
 from pathlib import Path
 
-from .core import UNSORTED_GENRE
+from .core import no_genre
 from .db import LIBRARY_DB, _db, catalog, edit_tags
 from .genres import _artists, split_country_genre
 from .media import open_media
@@ -135,11 +135,11 @@ def teach_genre(artist: str, old: str, new: str) -> dict | None:
     """The user changed this genre: remember it for the artist's other songs. Returns the undo
     action, or None when there is nothing to learn (only the country's name changed)."""
     key = _taught_key(artist)
-    if not key or not new or new == UNSORTED_GENRE or same_genre(old, new) == 2:
+    if not key or not new or no_genre(new) or same_genre(old, new) == 2:
         return None
     before = catalog().get(key)
     instead = [g for g in (before or {}).get("instead", []) if same_genre(g, new) != 2]
-    if old and old != UNSORTED_GENRE and old not in instead:
+    if not no_genre(old) and old not in instead:
         instead.append(old)
     after = {"t": int(time.time()), "genre": new, "instead": instead[-8:]}
     catalog()[key] = after
@@ -173,7 +173,7 @@ def use_taught(artist: str, match: dict) -> None:
 
 def _now(mf, field: str) -> str:
     value = getattr(mf, field, None)
-    return "" if value in (None, "", UNSORTED_GENRE) else str(value)
+    return "" if value is None or field == "genre" and no_genre(value) else str(value)
 
 
 def _row(path, field: str) -> dict | None:

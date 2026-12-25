@@ -506,7 +506,7 @@ export function HealthPage({ nav }: { nav: Nav }) {
   };
   return (
     <div className="page">
-      <PageHead icon={<HeartPulse size={22} />} title="Library health" sub="What's missing or broken in your library. One button fixes it: names, genres, years, duplicates, cues and crates." />
+      <PageHead icon={<HeartPulse size={22} />} title="Library health" sub="What's missing or broken in your library. Autopilot does names, tags and cues; duplicates and sound quality have their own tools." />
       <NeedScan facets={facets.data} />
       {data && data.total > 0 && (
         <>
@@ -523,8 +523,8 @@ export function HealthPage({ nav }: { nav: Nav }) {
               </div>
               <span className="spacer" />
               <ScanButton />
-              <button className="btn primary" disabled={!!task || !app} onClick={() => app && startAutopilot([app.library_dir])} title="Autopilot on the whole library: names, tags, quality, duplicates, cues, comments and crates. One undo takes it all back." data-testid="fix-all">
-                <WandSparkles size={15} /> Fix all now
+              <button className="btn primary" disabled={!!task || !app} onClick={() => app && startAutopilot([app.library_dir])} title="Autopilot on the whole library: names, tags and cue points. One undo takes it all back." data-testid="fix-all">
+                <WandSparkles size={15} /> Run Autopilot
               </button>
             </div>
             {data.issues.map((i) => (

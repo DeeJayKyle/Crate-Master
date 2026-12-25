@@ -325,6 +325,18 @@ def save_track(filepath: str | Path, changes: dict | None = None, cues: list[dic
     return status, action
 
 
+def split_action(action: dict) -> tuple[dict | None, dict | None]:
+    """One save's undo action as two: the tags, and the cues with the comment. So either can be
+    taken back without the other."""
+    tags = {f: v for f, v in action.get("tags", {}).items() if f != "comments"}
+    rest = {k: v for k, v in action.items() if k in ("serato", "comments")}
+    if "comments" in action.get("tags", {}):  # a format that holds no cues
+        rest["tags"] = {"comments": action["tags"]["comments"]}
+    path = action["path"]
+    return ({"type": "tags", "path": path, "tags": tags} if tags else None,
+            {"type": "auto_cues" if len(rest) > ("tags" in rest) else "tags", "path": path, **rest} if rest else None)
+
+
 def _put_cues(tags: _RawTags, cues: list[dict], overwrite: bool) -> tuple[str, list | None, dict]:
     """Set the cues, not saved yet: (status, the entries to find there afterwards, undo action)."""
     raw = tags.get("Serato Markers2")

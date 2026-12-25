@@ -68,19 +68,19 @@ On first run, a setup wizard walks you through configuring your library path and
 
 ## What it does
 
-Drop files, folders, playlists (`.m3u`, `.m3u8`, `.pls`) or Serato crates on the window, or run `cratemate <folder>`. **Autopilot** starts at once and works through five stages:
+Drop files, folders, playlists (`.m3u`, `.m3u8`, `.pls`) or Serato crates on the window, or run `cratemate <folder>`. **Autopilot** starts at once and does three things:
 
 1. **Clean names:** artist, title and mix from the file name, its tags or Gemini. New songs are copied into the library; songs already there are renamed in place.
-2. **Check sound quality:** finds upscaled files and measures loudness (LUFS and ReplayGain tags).
-3. **Remove duplicates:** compares by name and by sound, and keeps the copy with the best real quality.
-4. **Tags and cue points:** looks up genre, mood and year online while your PC listens to the song and finds its sections, energy and vocals. Tags, up to 8 Serato hot cues and a comment such as `[E8] [Vocal] [16B Intro] Intro→Drop→Outro` are then written to the file in one go.
-5. **Fill Serato crates** by country and genre, decade, energy, BPM and mood.
+2. **Tagging:** looks up genre, mood and year online. A song it has tagged carries a mark inside the file and is skipped the next time. "Other" doesn't count as a genre: such songs are looked up again.
+3. **Auto-cue:** finds the song's sections, energy and vocals on your PC, and sets up to 8 Serato hot cues and a comment such as `[E8] [Vocal] [16B Intro] Intro→Drop→Outro`.
+
+Tagging and auto-cue run side by side, and each file is written once. Everything else, such as duplicates, sound quality, loudness, crates and exports, only runs when you start it, each from a page of its own.
 
 <p align="center">
   <img src="docs/screenshot-autopilot.png" alt="Autopilot at work" width="860">
 </p>
 
-The window shows each stage live with its speed. **Pause** holds it, Cancel stops safely, and after closing the app, a crash or a power cut it goes on where it stopped. **Undo** takes back the whole run, or only the last stages. Turn on **Preview** to see everything first without changing a file.
+The window shows each stage live with its speed. **Pause** holds it, Cancel stops safely, and after closing the app, a crash or a power cut it goes on where it stopped. **Undo** takes back the whole run, or only its names, tags or cues. Turn on **Preview** to see everything first without changing a file.
 
 **Upkeep:** when nothing else runs and Serato DJ is closed, CrateMate looks after the library by itself. It repairs damaged files where the sound can be saved, fills empty tags, and finds songs your Serato crates have lost. It never changes tags you entered, everything is one step in History, and what you undo isn't done again. The switch and a preview are in Settings → General.
 
@@ -90,7 +90,7 @@ Lookup results are cached on disk (`catalog.db`, 60 days), so re-runs and later 
 
 ## Features
 
-In the desktop app, Autopilot does all of this by itself, on what you drop, on your watch folders, or on the whole library with **Fix all now**. The command line also has each step on its own.
+Autopilot does names, tags and cues, on what you drop, on your watch folders, or on the whole library with **Run Autopilot**. The desktop app has the other jobs under **Tools**, **Library** and **Cues & crates**, and the command line has each on its own.
 
 ### Import pipeline
 Import on its own copies songs into the library with clean names and full tags (`--import-only`). These tag sources work together, here and in Autopilot:
@@ -137,7 +137,7 @@ Import, Autopilot, Fix tags, AI genres and the tag editor work on all of these:
 Words like (Official Video) and 1080p leave the name. A song and its video are never treated as duplicates. Cue points, comments and quality checks are for audio files. The numbered parts of a DVD (`VTS_01_1.VOB`) are skipped, because a DVD stops playing when they are renamed.
 
 ### Remove duplicates
-Autopilot also compares how songs sound, and keeps the copy with the best **real** quality, so a true 320 kbps MP3 beats a FLAC made from a 128 kbps file. The Remove duplicates tool works by name:
+Compares names and how songs sound, and keeps the copy with the best **real** quality, so a true 320 kbps MP3 beats a FLAC made from a 128 kbps file. By name it works like this:
 
 Finds duplicate tracks using a two-pass matcher: an exact canonical-key pass (strips generic version labels like Original/Extended/Radio/Club and feat. credits, normalizes collaboration separators) followed by a fuzzy pass (≥92% similarity) to catch typos and subtle variations. **Named remixes, VIPs, dubs, acapellas and instrumentals are treated as different tracks**, and titles that differ only by a number ("Part 1" / "Part 2") are never fuzzy-matched. Shows every group first, then asks you to type `YES`. Removed duplicates go to the [CrateMate trash](#trash), so they can be restored with undo. Keeps the highest-quality version (FLAC > AIFF/WAV > M4A > MP3 > OGG, then largest file). Empty folders left behind after deletion are automatically removed.
 
@@ -163,9 +163,10 @@ Finds each track's bars and sections, scores its energy 1–10, and writes Serat
 - **Cues you already have are kept** unless you turn on overwriting. Loops, track colour and existing beatgrids are always kept.
 - **Your own style:** after five songs with cues you set yourself, the automatic cues go to the same pads and places.
 - **Presets:** `automatic`, `mix_points` (with warnings 16 and 8 bars before mixing out), `vocal_sections`, or one learned from tracks you cued yourself.
-- **How it listens:** only on your PC; no sound is sent anywhere. [Demucs](https://github.com/facebookresearch/demucs) separates vocals, drums, bass and the rest, once. From those, [Beat This!](https://github.com/CPJKU/beat_this) finds the bars and [All-In-One](https://github.com/mir-aidj/all-in-one) the sections. Every section and cue then starts on beat 1 of a real bar, and energy and vocals are measured from the separated sounds. BPM tags and Serato's beatgrids are not touched.
-- **Speed:** a graphics card is used when there is one: DirectML on Windows (NVIDIA, AMD, Intel), otherwise CUDA, otherwise the processor. On a processor a song takes a few minutes the first time; after that it is remembered. `OMP_NUM_THREADS` sets the threads (default: the real cores), `CRATEMATE_CPU=1` leaves the graphics card alone.
-- **Without the models** (they come with the installer) a quick and less accurate analysis does the work. It needs a BPM tag in the file.
+- **How it listens:** only on your PC; no sound is sent anywhere. [Beat This!](https://github.com/CPJKU/beat_this) finds the bars, helped by the BPM Serato wrote into the file. Sections come from where the music changes and from how loud, deep and sung each part is.
+- **Exact listening** (Auto-Cue page, or `--exact-cues on`) uses larger models: [Demucs](https://github.com/facebookresearch/demucs) separates vocals, drums, bass and the rest, once. From those, [Beat This!](https://github.com/CPJKU/beat_this) finds the bars and [All-In-One](https://github.com/mir-aidj/all-in-one) the sections. Every section and cue then starts on beat 1 of a real bar, and energy and vocals are measured from the separated sounds. BPM tags and Serato's beatgrids are not touched.
+- **Speed:** 2 to 3 seconds a song on a 4-core processor. Exact listening takes a minute or more a song there; it is meant for PCs with a good graphics card. A graphics card is used when there is one: DirectML on Windows (NVIDIA, AMD, Intel), otherwise CUDA. Each song is listened to once and then remembered. `OMP_NUM_THREADS` sets the threads (default: the real cores), `CRATEMATE_CPU=1` leaves the graphics card alone.
+- **Without the models** (they come with the installer) the bars are found from the BPM tag alone, which is less accurate.
 - **Sections:** Intro, Verse, Pre-Chorus, Chorus, Post-Chorus, Bridge, Instrumental, Breakdown, Buildup, Drop, Groove, Break and Outro, with the silence around them as Trim. The models also tell apart Main Drop, Solo, Vocal Break and Fade Out. Each starts on a downbeat and has its length in bars, the energy of its drums, bass, vocals and other sounds, and a vocal flag.
 - **Track view:** play a song, see its waveform, sections and vocals, watch the section meter count the bars to the next change, jump to any section or cue, and correct names or cues before saving. Corrected sections are remembered, even when the file is renamed, moved or analysed again.
 - Section names are an estimate made by listening. The desktop app shows them on a timeline where you can correct them before anything is written.
@@ -216,7 +217,7 @@ Paste a chart or open a CSV to see which songs you have, which are unclear, and 
 - **Spotify:** create an app on [Spotify's developer page](https://developer.spotify.com/dashboard) (Spotify asks for a Premium account) with the redirect address `http://127.0.0.1:8898/callback`, paste its Client ID in **Playlist links** and sign in. CrateMate asks only for permission to read playlists. Without this, export the playlist as CSV and use **Compare a song list**.
 
 ### Watch folders and Autopilot
-While the app is open, folders such as Downloads are checked every 20 seconds, and new songs go through all five stages of Autopilot by themselves. Your downloads stay where they are. Watching switches itself off if a run fails.
+While the app is open, folders such as Downloads are checked every 20 seconds, and new songs go through Autopilot by themselves. Your downloads stay where they are. Watching switches itself off if a run fails.
 
 ### Mood, sound-alikes and the assistant
 <p align="center">
@@ -255,7 +256,7 @@ Sound and file locations are never sent.
 Spectral analysis to identify files that claim to be high-quality but were transcoded from lower bitrate sources. Uses FFT-based frequency cutoff detection with confidence scoring. Requires FFmpeg and numpy.
 
 ### Undo
-Every operation that changes files can be undone: import, fix tags (tags **and** filenames), tag edits, cue points, crate changes, remove duplicates, clean up source folder, FLAC conversion, batch rename and AI genre tagging/organizing. Undo keeps a history of the last 20 operations — press `u` (or run `--undo`) repeatedly to step further back; each step shows what it will reverse and asks for `YES`. Undo never overwrites a file that has since reappeared at the original location. History is stored in the config folder (`undo_log.json`).
+Every operation that changes files can be undone: import, fix tags (tags **and** filenames), tag edits, cue points, crate changes, remove duplicates, clean up source folder, FLAC conversion, batch rename and AI genre tagging/organizing. The last 20 operations are kept, and **each can be undone on its own**, also one from the middle, and also a single stage of an Autopilot run. What you did afterwards stays: a tag you changed again later keeps its newer value. In the app each row in History has its own Undo; on the command line `--history` lists them and `--undo 3 --stage Auto-cue` picks one. Undo never overwrites a file that has since reappeared at the original location. History is stored in the config folder (`undo_log.json`).
 
 ### Trash
 CrateMate never deletes your music outright. Duplicates, cleaned-up source files and converted FLACs are moved to a hidden `.cratemate-trash` folder on the same drive (instant, no copying), where undo can restore them. They don't count as library tracks. When you're happy, **`t` Empty trash** (or `--empty-trash`) frees the space for good — undo steps that relied on those files are removed from the history at the same time.
@@ -283,14 +284,14 @@ Long-running operations show a single-line progress indicator with counter, ETA,
   10 Library health
   11 Serato Crate Studio
 
-  o  Open library   u  Undo last   t  Empty trash   s  Settings   q  Quit
+  o  Open library   u  Undo   t  Empty trash   s  Settings   q  Quit
 ```
 
 ## CLI reference
 
 ```bash
 # Autopilot and import
-cratemate ~/Downloads/music                    # Autopilot: all five stages, one undo
+cratemate ~/Downloads/music                    # Autopilot: names, tags and cues, one undo
 cratemate set.m3u8 --dry-run                   # preview without changing anything
 cratemate ~/Downloads/music --import-only      # only copy, clean the names and tag
 cratemate ~/Downloads/music --gemini           # import, with Gemini reading the names
@@ -298,7 +299,8 @@ cratemate ~/Downloads/music --mp3              # import and convert FLACs to MP3
 cratemate ~/Downloads/music --library ~/Music/MyLibrary   # custom library path
 
 # Library maintenance
-cratemate --fix-tags                           # update tags from all sources
+cratemate --clean-names                        # "Artist - Title (Mix)" for every file
+cratemate --fix-tags                           # tag songs that aren't tagged yet (--everything: all of them)
 cratemate --retry-tags                         # search again for what couldn't be found
 cratemate --remove-dupes                       # remove duplicate tracks
 cratemate --clean-source ~/Downloads/music     # delete already-imported source files
@@ -351,7 +353,9 @@ cratemate --moods                              # looks up the mood of songs that
 cratemate --similar "Artist - Title.mp3"
 
 # Undo & trash
-cratemate --undo                               # reverse the most recent operation (repeat to go back further)
+cratemate --undo                               # reverse the most recent operation
+cratemate --history                            # what can be undone
+cratemate --undo 3 --stage Tagging             # only the 3rd newest, and only its tags
 cratemate --empty-trash                        # permanently delete trashed duplicates / sources / FLACs
 
 # All operations support --dry-run for preview.

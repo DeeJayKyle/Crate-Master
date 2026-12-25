@@ -267,6 +267,8 @@ export function RunResults({ run }: { run: Run }) {
   else if (has("dedup_plan")) body = <DedupPlan plan={last(run, "dedup_plan")} />;
   else if (has("clean_plan")) body = <CleanPlan plan={last(run, "clean_plan")} />;
   else if (has("rename_plan")) body = <RenamePlan plan={last(run, "rename_plan")} />;
+  else if (has("loudness")) body = <LoudnessResults run={run} />;
+  else if (has("dj_exports")) body = <Exports files={last(run, "dj_exports").files} />;
   else if (has("convert")) body = <ConvertResults run={run} />;
 
   if (!body) {
@@ -283,6 +285,45 @@ export function RunResults({ run }: { run: Run }) {
       {body}
       {stats?.sources?.length > 0 && <SourceStats rows={stats.sources} songs={stats.songs} open={stats.open} openPercent={stats.open_percent} />}
     </>
+  );
+}
+
+function LoudnessResults({ run }: { run: Run }) {
+  const rows = of(run, "loudness");
+  const fake = rows.filter((r) => r.fake).length;
+  // The ones to look at come first.
+  const list = [...rows].sort((a, b) => Number(!!b.error) + Number(b.fake) - Number(!!a.error) - Number(a.fake));
+  return (
+    <>
+      <div className="grid grid-3" style={{ marginBottom: 16 }}>
+        <Stat label="Measured" value={rows.filter((r) => !r.error).length} />
+        <Stat label="Likely fake quality" value={fake} tone={fake ? "amber" : "green"} />
+        <Stat label="Couldn't be read" value={rows.filter((r) => r.error).length} />
+      </div>
+      <Table head={["File", "Loudness", "Real quality"]} count={rows.length}>
+        {list.slice(0, LIMIT).map((r, i) => (
+          <tr key={i}>
+            <td>{r.file}</td>
+            <td className="num">{r.lufs == null ? "—" : `${Number(r.lufs).toFixed(1)} LUFS`}</td>
+            <td>{r.error ? <span className="badge red" title={r.error}>Not changed</span> : r.fake ? <span className="badge amber">{r.quality || "Likely fake"}</span> : <span className="muted">{r.quality || "—"}</span>}</td>
+          </tr>
+        ))}
+      </Table>
+    </>
+  );
+}
+
+function Exports({ files }: { files: { kind: string; path: string; tracks: number }[] }) {
+  return (
+    <Table head={["For", "Tracks", "File"]}>
+      {files.map((f) => (
+        <tr key={f.kind}>
+          <td style={{ fontWeight: 600 }}>{f.kind === "rekordbox" ? "rekordbox" : "Traktor"}</td>
+          <td className="num">{f.tracks.toLocaleString()}</td>
+          <td className="mono">{f.path}</td>
+        </tr>
+      ))}
+    </Table>
   );
 }
 

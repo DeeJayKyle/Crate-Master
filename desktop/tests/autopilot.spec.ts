@@ -17,6 +17,14 @@ async function open(page: Page, hash: string) {
   await expect(page.getByTestId("splash")).toHaveCount(0); // the start screen has gone
 }
 
+/** 32 songs: enough work that Autopilot is still busy when a click comes. */
+function tones(folder: string, hz: number) {
+  fs.mkdirSync(folder, { recursive: true });
+  const words = ["amber", "bravo", "cobalt", "delta", "ember", "falcon", "garnet", "harbor"];
+  const last = ["tune", "night", "river", "signal"];
+  words.forEach((w, i) => last.forEach((l, j) => execFileSync("ffmpeg", ["-y", "-v", "error", "-f", "lavfi", "-i", `sine=frequency=${hz + 20 * (i * 4 + j)}:duration=40`, "-b:a", "64k", path.join(folder, `${w} singer - ${words[7 - i]} ${l}.mp3`)])));
+}
+
 test.beforeAll(() => {
   fs.mkdirSync(inbox, { recursive: true });
   const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
@@ -27,9 +35,10 @@ write_audio(Path(sys.argv[2]), song(CLUB, bpm=124, lead_silence=1.5, tail_silenc
   fs.writeFileSync(path.join(inbox, "broken.mp3"), "not music");
 });
 
-test("a drop on any page runs all five stages, and one click takes it back", async ({ page }) => {
+test("a drop on any page runs all three stages, and one click takes it back", async ({ page }) => {
   test.setTimeout(+(process.env.T ?? 150_000));
   const before = files();
+  tones(inbox, 225);
   await open(page, "settings");
   await page.evaluate(() => (window as any).__cratemateDrag(true));
   await expect(page.getByTestId("drop-overlay")).toContainText("Drop to start Autopilot");
@@ -43,7 +52,8 @@ test("a drop on any page runs all five stages, and one click takes it back", asy
   await page.getByTestId("dock-autopilot").click();
 
   await expect(page.getByTestId("autopilot-title")).toHaveText("Done. Ready to play.", { timeout: 120_000 });
-  for (const n of [1, 4, 5]) await expect(page.getByTestId(`stage-${n}`)).toHaveAttribute("data-status", "done");
+  await expect(page.locator(".ap-stage")).toHaveCount(3);
+  for (const n of [1, 2, 3]) await expect(page.getByTestId(`stage-${n}`)).toHaveAttribute("data-status", "done");
   await expect(page.getByTestId("confirm")).toBeHidden(); // nothing was asked
   expect(files()).toContain("Nova Reyes - Night Signal (Extended Mix).mp3");
   expect(fs.readdirSync(inbox)).toContain("01_nova_reyes-night_signal_(extended_mix)_320.mp3"); // the originals stay
@@ -161,13 +171,10 @@ test("pause, close, open again: it goes on where it stopped", async ({ page }) =
   test.setTimeout(+(process.env.T ?? 150_000));
   const before = files();
   const many = path.join(root, "Many");
-  fs.mkdirSync(many, { recursive: true });
-  const hz = [220, 277, 330, 392, 466, 554, 659, 784];
-  const words = ["amber", "bravo", "cobalt", "delta", "ember", "falcon", "garnet", "harbor"];
-  words.forEach((w, i) => execFileSync("ffmpeg", ["-y", "-v", "error", "-f", "lavfi", "-i", `sine=frequency=${hz[i]}:duration=4`, "-b:a", "64k", path.join(many, `${w} singer - ${words[7 - i]} tune.mp3`)]));
+  tones(many, 220);
   await open(page, "autopilot");
   await drop(page, [many]);
-  await page.getByTestId("autopilot").getByTestId("pause").click();
+  await page.getByTestId("autopilot").getByTestId("pause").dispatchEvent("click"); // while the window still slides in
   await expect(page.getByTestId("autopilot-title")).toHaveText("Paused");
   await page.getByTestId("autopilot-close").click();
   await expect(page.getByTestId("dock")).toContainText("Paused");
@@ -179,7 +186,7 @@ test("pause, close, open again: it goes on where it stopped", async ({ page }) =
   await page.getByTestId("dock-continue").click();
   await page.getByTestId("dock-autopilot").click();
   await expect(page.getByTestId("autopilot-title")).toHaveText("Done. Ready to play.", { timeout: 120_000 });
-  expect(files().length).toBe(before.length + 8);
+  expect(files().length).toBe(before.length + 32);
   await page.getByTestId("autopilot-undo").click();
   await expect(page.getByTestId("autopilot-title")).toHaveText("Undone. Everything is as it was.", { timeout: 60_000 });
   expect(files()).toEqual(before);

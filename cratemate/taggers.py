@@ -14,7 +14,7 @@ from .core import (
     CONFIG_DIR, C_DIM, C_RED, C_RESET, C_YELLOW, GEMINI_API_KEY,
     GEMINI_BATCH_SIZE, GEMINI_FALLBACK, GEMINI_MODEL, GEMINI_MODEL_CHOSEN, _DEDUP_FEAT, _DEDUP_MIX, _DEDUP_NORM,
     _end_progress, _report, _start_progress,
-    load_config, parse_library_filename, save_config,
+    load_config, no_genre, parse_library_filename, save_config,
 )
 from .media import open_media
 from .names import safe_component
@@ -44,13 +44,13 @@ ELECTRONIC_GENRES = [
     "Electro", "Electronica", "Downtempo", "Ambient",
     "Disco", "Nu-Disco", "Italo Disco",
     "Hardcore", "Hardstyle",
-    "Other",
 ]
 _GENRE_LOOKUP = {g.lower(): g for g in ELECTRONIC_GENRES}
 
 # The genres tracks are filed under by default (editable in Settings → Genres):
 # the electronic genres plus genres DJs often play alongside them.
-DEFAULT_GENRES = [g for g in ELECTRONIC_GENRES if g != "Other"] + [
+DEFAULT_GENRES = [
+    *ELECTRONIC_GENRES,
     "Afrobeats", "Amapiano", "Gqom", "Bongo Flava", "Hip Hop", "R&B",
     "Dancehall", "Reggae", "Reggaeton",
 ]
@@ -455,7 +455,7 @@ def get_genre_list() -> list[str]:
     """The genres tracks may be tagged with (Settings → Genres)."""
     custom = load_config().get("genres")
     if isinstance(custom, list):
-        names = [str(g).strip() for g in custom if str(g).strip()]
+        names = [str(g).strip() for g in custom if not no_genre(g)]
         if names:
             return list(dict.fromkeys(names))
     return list(DEFAULT_GENRES)
@@ -464,7 +464,7 @@ def get_genre_list() -> list[str]:
 def set_genre_list(genres=None) -> dict:
     """Save the genre list (None or empty: back to the default)."""
     cfg = load_config()
-    names = [str(g).strip()[:40] for g in genres or [] if str(g).strip()]
+    names = [str(g).strip()[:40] for g in genres or [] if not no_genre(g)]
     names = list(dict.fromkeys(names))[:200]
     if names and names != DEFAULT_GENRES:
         cfg["genres"] = names

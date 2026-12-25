@@ -20,7 +20,7 @@ from .core import (
     check_ffmpeg, ffmpeg_install_hint, get_library_dir, get_term_width,
     set_library_dir,
 )
-from .undo import empty_trash, undo_last_operation
+from .undo import _load_history, empty_trash, undo_last_operation
 from .db import _music_files, library_health, scan_library
 from .taggers import ai_genre_tag, detect_moods
 from .genres import get_genre_rules, set_genre_rules
@@ -44,12 +44,12 @@ from .crate_manager import (
     repair_missing_crate_tracks,
 )
 from .serato_db import sync_all_databases
-from .tracksense import CUE_PRESETS, auto_cue, custom_cue_presets, learn_magic_cue_preset
+from .tracksense import CUE_PRESETS, auto_cue, custom_cue_presets, learn_magic_cue_preset, quick_listening
 from .playlists import compare_song_list, import_playlist
 from .loudness import tag_loudness
 from .exports import export_dj_software
 from .healing import fix_all_tags, link_countries, retry_failed
-from .pipeline import import_watched, refresh_own_crates, run_autopilot
+from .pipeline import clean_names, import_watched, refresh_own_crates, run_autopilot
 
 
 def _splash_animation(hold: bool = False):
@@ -402,6 +402,49 @@ def settings_menu(library_dir: Path) -> Path:
     return library_dir
 
 
+def show_history() -> list[dict]:
+    """List what can be undone, newest first."""
+    steps = _load_history()[::-1]
+    for n, e in enumerate(steps, 1):
+        print(f"  {C_GREEN}{n:>2}{C_RESET}  {e.get('operation')}  {C_DIM}{e.get('timestamp', '')} · "
+              f"{len(e.get('actions', []))} change(s){C_RESET}")
+        stages = list(dict.fromkeys(p["stage"] for p in e.get("checkpoints") or ()))
+        if len(stages) > 1:
+            print(f"      {C_DIM}stages: {', '.join(stages)}{C_RESET}")
+    if not steps:
+        print(f"  {C_DIM}Nothing to undo.{C_RESET}")
+    return steps
+
+
+def undo_step(number: int, stage: str = "") -> None:
+    """Undo the ``number``-th newest step alone, or one stage of it."""
+    steps = _load_history()[::-1]
+    if not steps:
+        print(f"  {C_DIM}Nothing to undo.{C_RESET}")
+        return
+    if not 1 <= number <= len(steps):
+        raise ValueError(f"There are {len(steps)} steps to undo. See --history.")
+    names = {p["stage"].lower(): p["stage"] for p in steps[number - 1].get("checkpoints") or ()}
+    undo_last_operation(step=steps[number - 1]["id"], stage=names.get(stage.lower(), stage))
+
+
+def _menu_undo() -> None:
+    steps = show_history()
+    if not steps:
+        return
+    pick = input("  Which one? Enter for the newest: ").strip() or "1"
+    if not pick.isdigit() or not 1 <= int(pick) <= len(steps):
+        print(f"  {C_DIM}Cancelled.{C_RESET}")
+        return
+    stages, stage = list(dict.fromkeys(p["stage"] for p in steps[int(pick) - 1].get("checkpoints") or ())), ""
+    if len(stages) > 1:
+        print("  " + "   ".join(f"{C_GREEN}{n}{C_RESET} {s}" for n, s in enumerate(stages, 1)))
+        only = input("  Only one stage? Its number, or Enter for all: ").strip()
+        if only.isdigit() and 1 <= int(only) <= len(stages):
+            stage = stages[int(only) - 1]
+    undo_step(int(pick), stage)
+
+
 def show_menu():
     """Print the menu options."""
     print(f"  {C_DIM}Import{C_RESET}")
@@ -421,7 +464,7 @@ def show_menu():
     print(f" {C_GREEN}10{C_RESET}  Library health")
     print(f" {C_GREEN}11{C_RESET}  Serato Crate Studio")
     print()
-    print(f"  {C_YELLOW}o{C_RESET}  Open library   {C_YELLOW}u{C_RESET}  Undo last   "
+    print(f"  {C_YELLOW}o{C_RESET}  Open library   {C_YELLOW}u{C_RESET}  Undo   "
           f"{C_YELLOW}t{C_RESET}  Empty trash   {C_YELLOW}s{C_RESET}  Settings   {C_RED}q{C_RESET}  Quit")
     print()
 
@@ -571,7 +614,7 @@ def interactive_menu():
         "9": lambda: _menu_tracksense(library_dir),
         "10": lambda: _library_action(build_parser().parse_args(["--health"])),
         "11": _menu_studio,
-        "u": undo_last_operation,
+        "u": _menu_undo,
         "t": lambda: empty_trash(library_dir),
     }
 
@@ -660,8 +703,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("targets", nargs="*", metavar="target",
                         help="Folder, song, playlist or Serato crate: Autopilot cleans names, finds "
-                             "tags, checks the sound, removes duplicates, sets cue points and "
-                             "fills Serato crates, all in one undoable run")
+                             "genre, mood and year, and sets cue points. Nothing else")
     parser.add_argument("--import-only", action="store_true",
                         help="Only copy a folder into the library with clean names and tags")
     parser.add_argument("--rekordbox", action="store_true",
@@ -683,6 +725,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fix-tags", action="store_true",
                         help="Update genre and year from YouTube Music, YouTube and "
                              "Google Search (AI): two of them must agree")
+    parser.add_argument("--everything", action="store_true",
+                        help="With --fix-tags: also songs CrateMate has tagged before")
     parser.add_argument("--remove-dupes", action="store_true",
                         help="Find and remove duplicate tracks, keeping highest quality format")
     parser.add_argument("--clean-source", metavar="FOLDER",
@@ -697,6 +741,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Classify library tracks by genre using Gemini AI and update tags")
     parser.add_argument("--organize", action="store_true",
                         help="Move files into genre subfolders (use with --ai-genres)")
+    parser.add_argument("--clean-names", action="store_true",
+                        help="Name the library's files \"Artist - Title (Mix)\", as Autopilot does")
     parser.add_argument("--batch-rename", action="store_true",
                         help="Re-parse library filenames using Gemini AI and rename files")
     parser.add_argument("--detect-fakes", nargs="*", metavar="PATH",
@@ -780,8 +826,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--moods", action="store_true",
                         help="Find each track's mood with Gemini (text only: no sound is sent)")
     parser.add_argument("--similar", metavar="TRACK", help="Tracks that sound like this one")
-    parser.add_argument("--undo", action="store_true",
-                        help="Undo the most recent operation (repeat to go further back)")
+    parser.add_argument("--undo", nargs="?", type=int, const=1, metavar="N",
+                        help="Undo the most recent operation, or only the N-th of --history")
+    parser.add_argument("--stage", default="", metavar="NAME",
+                        help="With --undo: only this stage of an Autopilot run, such as Auto-cue")
+    parser.add_argument("--history", action="store_true", help="List what can be undone")
+    parser.add_argument("--exact-cues", choices=("on", "off"),
+                        help="Find sections with the large models too: a minute or more a song without a "
+                             "good graphics card. It stays set; off to begin with")
     parser.add_argument("--empty-trash", action="store_true",
                         help="Permanently delete files CrateMate moved to its trash "
                              "(duplicates, cleaned-up sources, converted FLACs)")
@@ -998,7 +1050,7 @@ def main(argv: list[str] | None = None):
         ("--fix-tags", args.fix_tags), ("--remove-dupes", args.remove_dupes),
         ("--clean-source", bool(args.clean_source)),
         ("--convert-flac", args.convert_flac), ("--ai-genres", args.ai_genres),
-        ("--batch-rename", args.batch_rename), ("--undo", args.undo),
+        ("--batch-rename", args.batch_rename), ("--clean-names", args.clean_names), ("--undo", args.undo is not None), ("--history", args.history),
         ("--empty-trash", args.empty_trash),
         ("--tracksense", args.tracksense is not None),
         ("--learn-cues", bool(args.learn_cues)),
@@ -1006,10 +1058,17 @@ def main(argv: list[str] | None = None):
         *((f"--{n.replace('_', '-')}", bool(getattr(args, n))) for n in _LIBRARY_ACTIONS)) if on]
     if len(actions) > 1:
         parser.error(f"choose one operation at a time (got {', '.join(actions)})")
+    if args.exact_cues:
+        quick_listening(args.exact_cues == "off")
+        print(f"  Sections are found {'by the large models' if args.exact_cues == 'on' else 'the quick way'}")
+        if not actions:
+            return
     is_interactive = not actions
 
     # Options that only make sense alongside a specific operation
     for flag, on, needs in (("--organize", args.organize, "--ai-genres"),
+                            ("--everything", args.everything, "--fix-tags"),
+                            ("--stage", args.stage, "--undo"),
                             ("--lossless", args.lossless, "--detect-fakes"),
                             ("--keep-flac", args.keep_flac, "--convert-flac"),
                             ("--convert-cued", args.convert_cued, "--convert-flac"),
@@ -1052,7 +1111,7 @@ def main(argv: list[str] | None = None):
         return
 
     if args.fix_tags:
-        fix_all_tags(library_dir, args.dry_run)
+        fix_all_tags(library_dir, args.dry_run, args.everything)
         return
 
     if args.clean_source:
@@ -1075,12 +1134,24 @@ def main(argv: list[str] | None = None):
         ai_genre_tag(library_dir, args.dry_run, organize=args.organize)
         return
 
+    if args.clean_names:
+        clean_names(library_dir, args.dry_run)
+        return
+
     if args.batch_rename:
         batch_rename_library(library_dir, args.dry_run)
         return
 
-    if args.undo:
-        undo_last_operation()
+    if args.history:
+        show_history()
+        return
+
+    if args.undo is not None:
+        try:
+            undo_step(args.undo, args.stage)
+        except ValueError as e:
+            print(f"  {C_RED}{e}{C_RESET}")
+            sys.exit(1)
         return
 
     if args.empty_trash:
@@ -1128,8 +1199,12 @@ def main(argv: list[str] | None = None):
                                dry_run=args.dry_run)
             return
         if not (args.import_only or args.mp3 or args.gemini):
-            run_autopilot(args.targets, args.dry_run, args.rekordbox or None,
-                          args.traktor or None, library_dir)
+            run_autopilot(args.targets, args.dry_run, library_dir)
+            if not args.dry_run:
+                refresh_own_crates()  # as after every change: only those that exist
+            kinds = [k for k in ("rekordbox", "traktor") if getattr(args, k)]
+            if kinds and not args.dry_run:
+                export_dj_software(kinds)
             return
     except ValueError as e:
         _abort_active_progress()
@@ -1148,7 +1223,7 @@ def main(argv: list[str] | None = None):
 
 def _crates_follow() -> None:
     """After a command that changed tags: CrateMate's own crates follow."""
-    changing = {"--fix-tags", "--ai-genres", "--undo", "--remove-dupes", "--batch-rename", "--moods",
+    changing = {"--fix-tags", "--ai-genres", "--undo", "--remove-dupes", "--batch-rename", "--clean-names", "--moods",
                 "--link-countries", "--retry-tags", "--tracksense", "--auto-cues", "--import-only"}
     if changing & set(sys.argv) and "--dry-run" not in sys.argv:
         try:

@@ -5,7 +5,7 @@ import re
 import time
 import unicodedata
 
-from .core import load_config, save_config
+from .core import load_config, no_genre, save_config
 from .db import catalog
 
 # ISO code : country (also the crate's name) : the word before its genres
@@ -591,7 +591,7 @@ def format_country_genre(country: str, base_genre: str) -> str:
     name there ("Amapiano"), and abroad says where it is from ("Ugandan Amapiano")."""
     v, base = _vocabulary(), re.sub(r"\s+", " ", str(base_genre or "")).strip()
     country = country_named(country) or str(country or "").strip()
-    if not base or not country or not v["link_country"] or _key(base) in v["bare"] or base in ("Other", "Unsorted"):
+    if not base or not country or not v["link_country"] or _key(base) in v["bare"] or no_genre(base):
         return base
     base = {"hiphop": "Hip-Hop"}.get(_key(base), base)
     there = v["whole"].get(_key(base))
@@ -649,8 +649,8 @@ def normalize_country_genre(raw: str, country: str = "", words=()) -> dict:
     raw = re.sub(r"\s+", " ", str(raw or "")).strip()
     raw = v["names"].get(_key(raw), raw)
     told = country_named(country)
-    if not raw or raw in ("Other", "Unsorted"):
-        return {"country": told or country_from_words(words), "base": "", "genre": raw}
+    if no_genre(raw):
+        return {"country": told or country_from_words(words), "base": "", "genre": ""}
     exact = v["whole"].get(_key(raw))
     if exact and (not told or told == exact[0]) and (exact[1] in _HOME or _key(exact[1]) not in v["bases"]):
         said, base = split_country_genre(exact[1])

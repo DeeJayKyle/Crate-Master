@@ -637,7 +637,7 @@ def test_engine_protocol(lib, config):
 
 def test_automatic_cues_follow_your_own(lib, songs, club_ts, track, monkeypatch):
     monkeypatch.setattr(cm.tracksense, "analyze_tracksense", lambda f, **k: json.loads(json.dumps(club_ts)))
-    monkeypatch.setattr(cm.tracksense, "measure_loudness", lambda f: {})
+    monkeypatch.setattr(cm.tracksense, "known_loudness", lambda f: None)
     downs = track["downbeats"]
     mine = [{"slot": 1, "name": "in", "sec": downs[40], "color": "#FF0000"},
             {"slot": 5, "name": "warn", "sec": downs[32], "color": "#FF0000"}]     # 8 bars before the drop
@@ -661,7 +661,7 @@ def test_automatic_cues_follow_your_own(lib, songs, club_ts, track, monkeypatch)
 
 def test_our_own_cues_teach_nothing(lib, songs, club_ts, track, monkeypatch):
     monkeypatch.setattr(cm.tracksense, "analyze_tracksense", lambda f, **k: json.loads(json.dumps(club_ts)))
-    monkeypatch.setattr(cm.tracksense, "measure_loudness", lambda f: {})
+    monkeypatch.setattr(cm.tracksense, "known_loudness", lambda f: None)
     sound = Path(songs[".mp3"]).read_bytes()
     for i in range(6):
         (lib / f"DJ - {i}.mp3").write_bytes(sound + bytes([65 + i]) * 40)
