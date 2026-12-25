@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from .core import (
-    CONFIG_DIR, C_RED, C_RESET, C_YELLOW, TRASH_DIRNAME, _clean_path_input,
+    CONFIG_DIR, C_RED, C_RESET, C_YELLOW, NO_GENRE_SQL, TRASH_DIRNAME, _clean_path_input,
     _end_progress, _is_junk_file, _is_within, _library_filename, _path_key, _report, _safe_rename,
     _start_progress, get_library_dir, load_config, parse_library_filename, save_config,
 )
@@ -209,7 +209,7 @@ CREATE TABLE IF NOT EXISTS tracks(
   artist TEXT, title TEXT, mix TEXT, album TEXT, genre TEXT, year INT, bpm REAL, key TEXT,
   camelot TEXT, comment TEXT, duration REAL, bitrate INT, has_art INT, cues TEXT, color TEXT,
   energy INT, intro INT, vocal TEXT, added INT, missing INT DEFAULT 0, error TEXT, search TEXT,
-  country TEXT, decade TEXT, heard_mood TEXT, shape TEXT, outro INT, drop_sec REAL, mood_tag TEXT);
+  country TEXT, decade TEXT, heard_mood TEXT, shape TEXT, outro INT, drop_sec REAL, mood_tag TEXT, tagged INT);
 CREATE INDEX IF NOT EXISTS tracks_pkey ON tracks(pkey);
 CREATE TABLE IF NOT EXISTS user(path TEXT PRIMARY KEY, rating INT DEFAULT 0,
   labels TEXT DEFAULT '[]', mood TEXT DEFAULT '');
@@ -238,11 +238,13 @@ def _prepare_db(con) -> None:
     """Make library.db, or bring one from an older version up to date."""
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(_DB_SCHEMA)
-    if {"country", "shape", "mood_tag"} <= {r[1] for r in con.execute("PRAGMA table_info(tracks)")}:
+    if {"country", "shape", "mood_tag", "tagged"} <= {r[1] for r in con.execute("PRAGMA table_info(tracks)")}:
         return
     with con:
         con.execute("BEGIN IMMEDIATE")  # another copy of the app may be doing the same
         have = {r[1] for r in con.execute("PRAGMA table_info(tracks)")}
+        if "tagged" not in have:  # a list from before 3.5
+            con.execute("ALTER TABLE tracks ADD COLUMN tagged INT")
         if "mood_tag" not in have:  # a list from before 3.4
             con.execute("ALTER TABLE tracks ADD COLUMN mood_tag TEXT")
         if "shape" not in have:  # a list from before 3.3
@@ -359,14 +361,15 @@ def _read_track(path: Path, folder: Path, serato: dict | None = None) -> dict:
            "artist": f_artist, "title": f_title + (f" ({mix})" if mix else ""), "mix": mix, "album": "", "genre": "",
            "year": None, "bpm": None, "key": "", "comment": "", "duration": None,
            "bitrate": None, "has_art": 0, "cues": "[]", "color": "", "error": "",
-           "missing": 0, "mood_tag": ""}
+           "missing": 0, "mood_tag": "", "tagged": 0}
     try:
         mf = open_media(path)
         row.update(artist=(mf.artist or f_artist).strip(), title=(mf.title or row["title"]).strip(),
                    album=mf.album or "", genre=mf.genre or "", year=mf.year or None,
                    bpm=float(mf.bpm) if mf.bpm else None, key=mf.initial_key or "",
                    comment=mf.comments or "", duration=mf.length or None,
-                   bitrate=mf.bitrate or None, has_art=int(bool(mf.art)), mood_tag=mf.mood or "")
+                   bitrate=mf.bitrate or None, has_art=int(bool(mf.art)), mood_tag=mf.mood or "",
+                   tagged=int(bool(mf.cratemate)))
     except Exception as e:  # noqa: BLE001 — listed as unreadable instead
         row["error"] = str(e)[:200] or e.__class__.__name__
     if path.suffix.lower() in SERATO_CUE_EXTENSIONS and not row["error"]:
@@ -574,10 +577,9 @@ ISSUES = {
     "missing": ("Files that are gone", "Listed before, but no longer in the folder.", "missing=1"),
     "unreadable": ("Files that can't be read", "Repaired by itself where possible. Those that stay here are too damaged: get them again.", "error<>''"),
     "no_artist": ("No artist", "The file name doesn't say it either. Right-click a song to edit its tags.", "coalesce(artist,'')=''"),
-    "no_genre": ("No genre", "Looked up by itself when nothing else runs.",
-                 "coalesce(genre,'') IN ('','Unsorted')"),
-    "no_country": ("No country", "The genre doesn't say where the artist is from. Fix all now looks it up.",
-                   "coalesce(country,'')='' AND coalesce(genre,'') NOT IN ('','Unsorted')"),
+    "no_genre": ("No genre", "Empty, or only “Other”. Looked up by itself when nothing else runs.", NO_GENRE_SQL),
+    "no_country": ("No country", "The genre doesn't say where the artist is from. Autopilot looks it up.",
+                   f"coalesce(country,'')='' AND NOT {NO_GENRE_SQL}"),
     "no_year": ("No year", "Looked up by itself when nothing else runs.", "year IS NULL"),
     "low_bitrate": ("Low quality", "Lossy files under 256 kbps.",
                     "bitrate>0 AND bitrate<250000 AND kind='audio' AND "
@@ -586,6 +588,8 @@ ISSUES = {
     "no_key": ("No key", "Analyse them in Serato.", "coalesce(camelot,'')=''"),
     "no_cues": ("No hot cues", "Fix all now sets them.",
                 "cues='[]' AND lower(substr(name,-4)) IN ('.mp3','flac')"),
+    "not_tagged": ("Not tagged by CrateMate yet", "Songs it has tagged carry a mark and are skipped the next time.",
+                   "error='' AND coalesce(tagged,0)=0"),
 }
 _SORTS = {"artist", "title", "album", "genre", "year", "bpm", "camelot", "energy", "rating",
           "added", "duration", "bitrate", "name", "mood", "country", "decade", "intro", "outro", "drop_sec"}

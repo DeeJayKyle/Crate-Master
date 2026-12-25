@@ -7,6 +7,7 @@ track after the other. The stems are separated once and used for everything afte
 
 packaging/export_onnx.py makes the model files from the original weights."""
 
+import collections
 import concurrent.futures
 import contextlib
 import math
@@ -26,6 +27,7 @@ _SPLIT_FILE, _BEAT_FILE, _FILTER_FILE = "htdemucs.onnx", "beat_this.onnx", "filt
 _SECTION_FILE = "allin1.onnx"         # harmonix-fold0
 _SECTION_FILES = "sections-*.onnx"    # the set of eight that version 3.3 came with; used when it is there alone
 SECTION_FPS, BEAT_FPS = 100, 50
+PIECE_MEMORY, SPARE_MEMORY = 2_400_000_000, 2_500_000_000   # for one piece in htdemucs; left to other programs
 OVERLAP = 0.1                         # of each piece htdemucs hears with the next one; no shifts
 
 # All-In-One's labels. The Harmonix models know the pop ones; the older set answers in
@@ -77,6 +79,32 @@ def _windows_cores() -> int:
     while at < size.value:
         n, at = n + 1, at + int.from_bytes(data.raw[at + 4:at + 8], "little")
     return n
+
+
+def free_memory() -> int:
+    """Bytes of memory programs can still have; 0 when that can't be told."""
+    with contextlib.suppress(Exception):  # any oddity: not known
+        if sys.platform == "win32":
+            import ctypes
+            data = (ctypes.c_ulonglong * 8)()  # MEMORYSTATUSEX: two 32-bit numbers, then seven of 64 bits
+            ctypes.cast(data, ctypes.POINTER(ctypes.c_ulong))[0] = 64
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(data)):
+                return int(data[2])
+        elif sys.platform == "darwin":
+            return int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, timeout=5, check=False).stdout) // 2
+        else:
+            for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    return 0
+
+
+def _pieces_at_once() -> int:
+    """How many pieces of a song htdemucs hears side by side on the processor. A core for
+    each gets a third more done than all cores on one piece, but each piece takes memory."""
+    if _mode.get("tight"):
+        return 1
+    return max(1, min(_threads(), (free_memory() - SPARE_MEMORY) // PIECE_MEMORY))
 
 
 def _threads() -> int:
@@ -173,6 +201,10 @@ def _load(name: str, providers: list):
         # One core for each piece of music, and as many pieces at once as there are cores:
         # that gets more done than all cores on one piece.
         o.intra_op_num_threads = 1
+        o.enable_cpu_mem_arena = o.enable_mem_pattern = True  # pieces of one length: it stays small
+    if name == "split":  # the same idea, as far as there is memory for it
+        _mode["pieces"] = _pieces_at_once()
+        o.intra_op_num_threads = max(1, threads // _mode["pieces"])
     return open_(_small(folder, files), providers)
 
 
@@ -185,8 +217,8 @@ def _run(name: str, feeds: dict) -> list:
             _open_session(name)
             session, mode = _sessions[name], _mode["name"]
         try:
-            # A graphics card does one thing at a time; the processor's beat pieces run side by side.
-            with contextlib.nullcontext() if name == "beat" and mode == "CPU" else _lock:
+            # A graphics card does one thing at a time; on the processor pieces run side by side.
+            with contextlib.nullcontext() if mode == "CPU" else _lock:
                 out = session.run(None, feeds)
             if all(np.isfinite(o).all() for o in out):
                 return out
@@ -280,6 +312,23 @@ def _unspec_mono(m, length: int):
 def split_stems(y, tick=None):
     """Vocals, drums, bass and the rest: int16 (4, samples), mono. ``tick``
     gets the share done, and may raise to cancel."""
+    with _lock:
+        _open_session("split")
+    at_once = _mode.get("pieces", 1) if _mode["name"] == "CPU" else 1
+    try:
+        return _split(y, tick, at_once)
+    except (MemoryError, RuntimeError) as e:
+        # Other programs took the memory meanwhile: one piece at a time then. ONNX Runtime's own
+        # errors are RuntimeErrors, and so is a cancelled run, which goes on up.
+        if at_once == 1 or str(e) == "cancelled":
+            raise
+        with _lock:
+            _mode["tight"] = True
+            _sessions.pop("split", None)
+        return _split(y, tick, 1)
+
+
+def _split(y, tick, at_once: int):
     import numpy as np
     n = y.shape[1]
     ref = y.mean(0)
@@ -290,22 +339,34 @@ def split_stems(y, tick=None):
     out = np.zeros((4, n), np.int16)
     tail = None
     starts = range(0, max(1, n - lap), step)
-    for i, a in enumerate(starts):
-        if tick:
-            tick(i / len(starts))
+
+    def hear(a: int):
         part = (y[:, a:a + _SEGMENT] - mean) / std
         size = part.shape[1]
         left = (_SEGMENT - size) // 2  # a short last piece sits in the middle
         part = np.pad(part, ((0, 0), (left, _SEGMENT - size - left))).astype(np.float32)
-        with _lock:
-            spec, wave = _run("split", {"mix": part[None], "mag": _spec(part)})
-        s = (_unspec_mono(spec[0], _SEGMENT) + wave[0].mean(1))[:, left:left + size] * std + mean
-        if tail is not None:
-            k = min(lap, size)
-            s[:, :k] = s[:, :k] * fade[:k] + tail[:, :k] * (1 - fade[:k])
-        keep = size if a + step >= n - lap or size < _SEGMENT else step
-        out[:, a:a + keep] = np.clip(s[:, :keep] * 32767, -32768, 32767).astype(np.int16)
-        tail = s[:, step:].copy() if size > step else None
+        spec, wave = _run("split", {"mix": part[None], "mag": _spec(part)})
+        return (_unspec_mono(spec[0], _SEGMENT) + wave[0].mean(1))[:, left:left + size] * std + mean
+
+    with concurrent.futures.ThreadPoolExecutor(at_once, thread_name_prefix="cm-split") as pool:
+        waiting = collections.deque(pool.submit(hear, a) for a in starts[:at_once])
+        try:
+            for i, a in enumerate(starts):
+                if tick:
+                    tick(i / len(starts))
+                s = waiting.popleft().result()
+                if i + at_once < len(starts):
+                    waiting.append(pool.submit(hear, starts[i + at_once]))
+                size = s.shape[1]
+                if tail is not None:
+                    k = min(lap, size)
+                    s[:, :k] = s[:, :k] * fade[:k] + tail[:, :k] * (1 - fade[:k])
+                keep = size if a + step >= n - lap or size < _SEGMENT else step
+                out[:, a:a + keep] = np.clip(s[:, :keep] * 32767, -32768, 32767).astype(np.int16)
+                tail = s[:, step:].copy() if size > step else None
+        finally:
+            for job in waiting:
+                job.cancel()
     return out
 
 
@@ -334,9 +395,19 @@ def _side_by_side(fn, items) -> None:
     list(_beat_pool[0].map(fn, items))
 
 
+TASTES = 6                     # places in a song that are heard before all of it
+
+
+def _piece() -> int:
+    """How many fiftieths of a second the beat model hears at once."""
+    with _lock:
+        _open_session("beat")
+        return _sessions["beat"].get_inputs()[0].shape[1]
+
+
 def beat_odds(sig, rate: int = SR, enough=None):
     """Beat and downbeat odds (logits, 50 per second) of a mono float signal. With
-    ``enough`` three half minutes are heard first; when ``enough(beat, down, spans)``
+    ``enough`` a few places all over the song are heard first; when ``enough(beat, down, spans)``
     says they settle it, the rest stays at -1000."""
     import numpy as np
     import soxr
@@ -346,7 +417,7 @@ def beat_odds(sig, rate: int = SR, enough=None):
         x = soxr.resample(x, rate, 22050)
     x = np.pad(x, (512, 512), mode="reflect")
     frames = np.lib.stride_tricks.sliding_window_view(x, 1024)[::441]
-    size, edge = 1500, 6
+    size, edge = _piece(), 20
     n = len(frames)
     beat, down = np.full(n, -1000, np.float32), np.full(n, -1000, np.float32)
     starts = list(range(-edge, n - edge, size - 2 * edge))
@@ -368,8 +439,8 @@ def beat_odds(sig, rate: int = SR, enough=None):
 
     _filters()
     first: list[int] = []
-    if enough and len(starts) > 3:
-        first = sorted({round((len(starts) - 1) * x) for x in (0.25, 0.5, 0.75)})
+    if enough and len(starts) > 2 * TASTES:
+        first = [round((len(starts) - 1) * (i + 1) / (TASTES + 1)) for i in range(TASTES)]
         _side_by_side(hear, first)
         if enough(beat, down, [spans[k] for k in first]):
             return beat, down

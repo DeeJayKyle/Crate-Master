@@ -5,7 +5,7 @@ import json
 import time
 from pathlib import Path
 
-from .core import C_RESET, C_YELLOW, UNSORTED_GENRE, _path_key, _report
+from .core import C_RESET, C_YELLOW, _path_key, _report, no_genre
 from .media import open_media
 from .db import _music_files, catalog, edit_tags, library_query, save_catalog_cache
 from .genres import (
@@ -20,16 +20,25 @@ from .waterfall import QUOTA, UNREACHED, forget_answers, source_stats
 def missing_tags(filepath: str | Path) -> list[str]:
     """Which of genre and year a file lacks."""
     mf = open_media(filepath)
-    return [f for f, there in (("genre", (mf.genre or "").strip() not in ("", UNSORTED_GENRE)), ("year", mf.year))
+    return [f for f, there in (("genre", not no_genre(mf.genre)), ("year", mf.year))
             if not there]
 
 
+def is_tagged(filepath: str | Path) -> bool:
+    """Whether CrateMate tagged this file before and nothing is missing."""
+    try:
+        return bool(open_media(filepath).cratemate) and not missing_tags(filepath)
+    except Exception:  # noqa: BLE001 — unreadable: said when it is its turn
+        return False
+
+
 def heal_tags(library_dir: str | Path, files: list[Path] | None = None, names: dict | None = None, sync=(),
-              dry_run: bool = False, fill: bool = False, cues=None, again=()) -> dict:
+              dry_run: bool = False, fill: bool = False, cues=None, again=(), new_only: bool = False) -> dict:
     """Fix tags, and list what couldn't be completed (failed_tags) for a later try. Nothing
     is waited for: what Google's limits left open is tried again in the background.
     ``files``: the whole library without it; ``fill``: only what is empty; ``cues``: see
-    fix_tags(); ``again``: files that are searched anew, whatever was answered before. Returns {"tagged", "healed", "failed"};
+    fix_tags(); ``again``: files that are searched anew, whatever was answered before; ``new_only``:
+    songs CrateMate has tagged already are left alone. Returns {"tagged", "healed", "failed", "done"};
     healed: only the last search, or other songs of the artist, had an answer."""
     names = dict(names or {})
     files = _music_files(Path(library_dir)) if files is None else list(files)
@@ -37,16 +46,17 @@ def heal_tags(library_dir: str | Path, files: list[Path] | None = None, names: d
         _forget_empty_answers()
         forget_answers([names.get(str(f)) or library_names(f) for f in again])
     ours = {p: json.loads(w) for p, w in catalog().run("SELECT path, wrote FROM failed_tags") if w}
-    found = fix_tags(library_dir, dry_run, files, names, sync, fill, cues, ours)
+    done = {str(f) for f in files if str(f) not in ours and is_tagged(f)} if new_only else set()
+    found = fix_tags(library_dir, dry_run, files, names, sync, fill, cues, ours, done)
     tagged = sum(bool(m and any(m.get(f) for f in ("genre", "year"))) for m in found.values())
     healed = sum(bool(m and m.get("rescued")) for m in found.values())
     if dry_run:
-        return {"tagged": tagged, "healed": healed, "failed": 0}
-    left = sum(note_unfinished(f, found.get(str(f))) for f in files)
+        return {"tagged": tagged, "healed": healed, "failed": 0, "done": len(done)}
+    left = sum(note_unfinished(f, found.get(str(f))) for f in files if str(f) not in done)
     save_catalog_cache()
     searched = next((s["asked"] for s in source_stats() if s["source"] == "Google Search"), 0)
     _report("autopilot_retry", round=1, tries=searched, healed=healed, left=left)
-    return {"tagged": tagged, "healed": healed, "failed": left}
+    return {"tagged": tagged, "healed": healed, "failed": left, "done": len(done)}
 
 
 def note_unfinished(path: Path, match: dict | None) -> bool:
@@ -70,11 +80,12 @@ def note_unfinished(path: Path, match: dict | None) -> bool:
     return True
 
 
-def fix_all_tags(library_dir: str | Path, dry_run: bool = False) -> dict:
-    """The tags of the whole library, as one step in History."""
+def fix_all_tags(library_dir: str | Path, dry_run: bool = False, everything: bool = False) -> dict:
+    """The tags of the whole library, as one step in History. ``everything``: songs CrateMate
+    has tagged already too."""
     from .undo import undo_batch
     with undo_batch("Fix tags"):
-        return heal_tags(library_dir, dry_run=dry_run)
+        return heal_tags(library_dir, dry_run=dry_run, new_only=not everything)
 
 
 # ── WHAT COULDN'T BE FOUND ──────────────────────────────────────────────────
@@ -148,7 +159,7 @@ def retry_failed(dry_run: bool = False) -> dict:
     files = [Path(x["path"]) for x in failed_tags()]
     if not files:
         print("  Every track has its tags")
-        return {"tagged": 0, "healed": 0, "failed": 0}
+        return {"tagged": 0, "healed": 0, "failed": 0, "done": 0}
     with undo_batch("Retry missing tags"):
         return heal_tags(get_library_dir(), files, dry_run=dry_run, again=files)
 

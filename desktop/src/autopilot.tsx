@@ -1,10 +1,10 @@
-// Autopilot: drop music, get it named, tagged, checked, cued and in crates.
-// The window shows the five stages as they happen and can take it all back.
+// Autopilot: drop music, get it named, tagged and cued.
+// The window shows the three stages as they happen and can take it all back.
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Check, Eye, FileMusic, FolderOpen, Loader2, Minus, Pause, Play, RefreshCw, RotateCcw, Square, Undo2, WandSparkles, X } from "lucide-react";
 import { isTauri, pickFiles, pickFolder } from "./engine";
 import { Nav, PageHead } from "./pages";
-import { browse, cancelTask, formatSeconds, pauseTask, Report, Run, runTask, setAutopilot, showAutopilot, startAutopilot, useStore } from "./store";
+import { AppState, browse, cancelTask, formatSeconds, pauseTask, Report, Run, runTask, setAutopilot, showAutopilot, startAutopilot, useStore } from "./store";
 import { useEngine } from "./tracks";
 import { Callout, Option } from "./ui";
 
@@ -30,10 +30,8 @@ interface Failed {
 
 export const STAGES: [string, string][] = [
   ["Clean names", "Tidy “Artist - Title (Mix)” names; new music is copied into your library"],
-  ["Check sound quality", "Finds fake bitrates and measures loudness"],
-  ["Remove duplicates", "By name and by sound; the best real quality stays"],
-  ["Tags and cue points", "Looks up genre, mood and year while this PC listens to the song; each file is written once"],
-  ["Fill Serato crates", "By energy, intro, vocals and genre, in mixing order"],
+  ["Tagging", "Looks up genre, mood and year. Songs it tagged before are skipped"],
+  ["Auto-cue", "Listens to each song on this PC, then sets cue points and the energy comment"],
 ];
 
 const n = (x: number, one: string) => `${x.toLocaleString()} ${x === 1 ? one : one + "s"}`;
@@ -90,7 +88,8 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
   const summary = find(run.reports, "autopilot_summary");
   const retry = find(run.reports, "autopilot_retry");
   const stages = stagesOf(run);
-  const current = stages.find((s) => s.status === "running");
+  // Tagging and Auto-cue run side by side and share one count.
+  const current = stages.findLast((s) => s.status === "running");
   const preview = !!run.options.dry_run;
   const targets = (run.options.targets as string[]) ?? [];
   const label = start?.label ?? targets[0]?.split(/[\\/]/).pop() ?? "";
@@ -103,12 +102,10 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
   const elapsed = (now - from.current.at) / 1000;
   const live = progress && elapsed > 1 && progress.current > from.current.base ? (progress.current - from.current.base) / elapsed : 0;
 
-  const latest = app?.history[0];
-  const mine = !!latest && latest.operation === `Autopilot: ${label}`;
+  const mine = app?.history.find((h) => h.operation === `Autopilot: ${label}`);
   const undoing = task?.name === "undo";
   const undone = !!undo && undo.tid > run.tid && undo.status === "done";
-  const partly = undone && !!undo.options.keep_stages;
-  const steps = mine ? (latest.stages ?? []) : [];
+  const partly = undone && !!undo.options.stage;
   const close = () => showAutopilot(false);
 
   useEffect(() => {
@@ -176,16 +173,16 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
                 <div className="ap-what">
                   <div className="ap-name">{s.title}</div>
                   <div className="small muted">
-                    {s.status === "done" || s.status === "skipped" ? s.detail : s.status === "running" && running ? <span className="ellipsis ap-msg">{progress?.message || STAGES[s.n - 1][1]}</span> : STAGES[s.n - 1][1]}
+                    {s.status === "done" || s.status === "skipped" ? s.detail : s.status === "running" && running ? <span className="ellipsis ap-msg">{(s === current && progress?.message) || STAGES[s.n - 1][1]}</span> : STAGES[s.n - 1][1]}
                   </div>
-                  {s.status === "running" && running && progress && (
+                  {s === current && running && progress && (
                     <div className="progress" style={{ marginTop: 7 }}>
                       <div className="progress-fill" style={{ width: `${Math.min(100, (progress.current / Math.max(1, progress.total)) * 100)}%` }} />
                     </div>
                   )}
                 </div>
                 <div className="ap-pace small">
-                  {s.status === "running" && running ? (
+                  {s === current && running ? (
                     <>
                       <b>{live ? pace(live) : "…"}</b>
                       <span className="muted">
@@ -198,7 +195,7 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
                       {s.rate && s.status === "done" ? <span className="muted">{pace(s.rate)}</span> : null}
                     </>
                   ) : null}
-                  {s.n === 2 && retry && (
+                  {s.n === 2 && retry?.tries > 0 && (
                     <span className="badge accent" data-testid="retry-count" title={`${retry.healed} completed, ${retry.left} still missing something`}>
                       <RefreshCw size={11} /> {n(retry.tries, "extra search").replace(/searchs$/, "searches")}
                     </span>
@@ -211,7 +208,7 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
             <div className="ap-sums" data-testid="autopilot-summary">
               <Sum v={summary.tracks} t="tracks" />
               <Sum v={summary.healed} t="found by searching" />
-              <Sum v={summary.removed} t="duplicates" />
+              <Sum v={summary.done} t="tagged before" />
               <Sum v={summary.failed} t="still missing tags" tone={summary.failed ? "amber" : ""} />
               <Sum v={summary.changes} t={preview ? "changes made" : "changes, all undoable"} />
             </div>
@@ -237,19 +234,10 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
             <>
               {mine && !preview && (
                 <span className="row" style={{ marginRight: "auto", gap: 8 }}>
-                  <button className="btn" disabled={!!task} onClick={() => runTask("undo", { yes: true })} data-testid="autopilot-undo">
+                  <button className="btn" disabled={!!task} onClick={() => runTask("undo", { yes: true, step: mine.id })} data-testid="autopilot-undo">
                     {undoing ? <Loader2 size={15} className="spin" /> : <RotateCcw size={15} />} Undo this run
                   </button>
-                  {steps.length > 1 && (
-                    <select className="input" value="" disabled={!!task} aria-label="Undo only the later stages" onChange={(e) => runTask("undo", { yes: true, keep_stages: Number(e.target.value) })} data-testid="autopilot-back">
-                      <option value="">Or go back to…</option>
-                      {steps.slice(0, -1).map((c, i) => (
-                        <option key={i} value={i + 1}>
-                          after “{c.stage}”
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                  <StageUndo step={mine} yes />
                 </span>
               )}
               {summary?.files?.length > 0 && !preview && !undone && (
@@ -281,6 +269,23 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
   );
 }
 
+/** The stages of a run that can be undone, each on its own. */
+export function StageUndo({ step, yes }: { step: AppState["history"][number]; yes?: boolean }) {
+  const task = useStore((s) => s.task);
+  const stages = [...new Set((step.stages ?? []).map((s) => s.stage))];
+  if (stages.length < 2) return null;
+  return (
+    <select className="input sm" style={{ marginLeft: yes ? 0 : 8 }} value="" disabled={!!task} aria-label={`Undo one stage of ${step.operation}`} onChange={(e) => runTask("undo", { yes, step: step.id, stage: e.target.value })} data-testid="undo-stage">
+      <option value="">Undo only…</option>
+      {stages.map((s) => (
+        <option key={s} value={s}>
+          {s}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 function Sum({ v, t, tone }: { v: number; t: string; tone?: string }) {
   return (
     <div className={tone}>
@@ -304,7 +309,7 @@ export function DropHere() {
       </div>
       <div className="ap-title">Drop music anywhere</div>
       <p>
-        A folder, songs, a playlist or a Serato crate. CrateMate {preview ? "shows what it would do" : "names, tags, checks, cues and sorts it by itself"}, and one click takes it all back.
+        A folder, songs, a playlist or a Serato crate. CrateMate {preview ? "shows what it would do" : "names, tags and cues it by itself"}, and one click takes it all back.
       </p>
       <div className="row" style={{ justifyContent: "center" }}>
         {isTauri ? (
@@ -346,11 +351,10 @@ export function AutopilotPage({ nav }: { nav: Nav }) {
   const task = useStore((s) => s.task);
   const failed = useEngine<Failed[]>("failed_tags", {}, [task?.tid]);
   const a = app?.autopilot;
-  const last = app?.history[0];
-  const mine = last?.operation.startsWith("Autopilot: ");
+  const last = app?.history.find((h) => h.operation.startsWith("Autopilot: "));
   return (
     <div className="page">
-      <PageHead icon={<WandSparkles size={22} />} title="Autopilot" sub="Drop music and it comes out ready to play: five stages, no questions, one undo." />
+      <PageHead icon={<WandSparkles size={22} />} title="Autopilot" sub="Drop music and it comes out ready to play: clean names, tags and cue points. No questions, and each can be undone." />
       <div className="cols">
         <div className="card">
           <div className="card-title">What it does</div>
@@ -367,14 +371,13 @@ export function AutopilotPage({ nav }: { nav: Nav }) {
         <div className="card">
           <div className="card-title">Options</div>
           <Option title="Preview only" help="Shows what would change and leaves your files alone. You can then press “Do it”." on={!!a?.preview} onChange={(preview) => setAutopilot({ preview })} />
-          <Option title="Also make a rekordbox file" help="An XML to import in rekordbox, with cues and beatgrids." on={!!a?.rekordbox} onChange={(rekordbox) => setAutopilot({ rekordbox })} />
-          <Option title="Also make a Traktor file" help="An NML collection with the same cues and crates." on={!!a?.traktor} onChange={(traktor) => setAutopilot({ traktor })} />
           <div className="row" style={{ marginTop: 16 }}>
-            <button className="btn" disabled={!mine || !!task} onClick={() => runTask("undo", { yes: true })} data-testid="undo-last-autopilot">
+            <button className="btn" disabled={!last || !!task} onClick={() => last && runTask("undo", { yes: true, step: last.id })} data-testid="undo-last-autopilot">
               <RotateCcw size={15} /> Undo last Autopilot run
             </button>
+            {last && <StageUndo step={last} yes />}
           </div>
-          <div className="field-help">{mine ? `${last!.operation.slice(11)} · ${n(last!.count, "change")} · ${last!.timestamp}` : last ? "Something else was done since. Undo that first, in History." : "Nothing to undo yet."}</div>
+          <div className="field-help">{last ? `${last.operation.slice(11)} · ${n(last.count, "change")} · ${last.timestamp}. What you did since stays.` : "Nothing to undo yet."}</div>
         </div>
       </div>
       {!!failed.data?.length && (

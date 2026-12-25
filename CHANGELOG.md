@@ -1,5 +1,26 @@
 # Changelog
 
+## v3.5.0 — Fast cues again, a simpler Autopilot, and undo for anything
+
+### Auto-cue is quick
+- **2 to 3 seconds a song** on a 4-core processor without a graphics card. Version 3.4 took over a minute, because it always used its largest models. Those are now a choice: **Exact listening** on the Auto-Cue page.
+- **A smaller model finds the bars.** On 14 real songs it found the same ones as the large model, except for a few bars of one song.
+- **Serato's BPM helps**, so a song is no longer counted at half or double speed.
+- Exact listening is quicker too, by about a quarter on a processor with enough memory.
+- The comment only shows the loudness when you measured it with Sound quality & loudness.
+
+### Autopilot does three things
+- **Clean names, Tagging and Auto-cue**, nothing else.
+- **Every other job has a page of its own:** the new **Tools** section has Clean names, Fix tags, Remove duplicates, Sound quality & loudness, and Rekordbox & Traktor.
+
+### Tags
+- **"Other" is no genre.** Songs that say so are looked up again, and CrateMate never writes it.
+- **Tagged songs are marked** inside the file and skipped the next time, also after you rename or move them. Library health lists those not tagged yet. Songs tagged by earlier versions are looked up once more to get the mark.
+
+### Undo anything, alone
+- **Each step in History has its own Undo**, not only the latest. What you did since stays.
+- **One stage of an Autopilot run** can be undone too: only the names, only the tags or only the cues.
+
 ## v3.4.0 — Everything heard on your PC, tags in three quick steps
 
 ### Cues without the internet

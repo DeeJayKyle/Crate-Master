@@ -215,30 +215,74 @@ def beat_grid(beat_odds, mix, duration: float, rate: int = SR):
     return np.maximum(np.arange(first, duration, period), 0.0), period, True
 
 
+def at_tempo(beat_odds, down_odds, tempo: float):
+    """The beat odds without the beats that aren't on the count of ``tempo``, which Serato wrote
+    into the file: the model sometimes counts half beats too. As they were when the music
+    doesn't follow that tempo."""
+    import numpy as np
+    peaks = _peaks(beat_odds, 50)
+    if not 30 <= tempo <= 300 or len(peaks) < 32:
+        return beat_odds
+    # The exact tempo, as the tag is often rounded. Counted in quarters, so half beats don't matter.
+    long = max(float(peaks[-1] - peaks[0]), 1.0)
+    paces = np.arange(tempo - 0.6, tempo + 0.6, 1.5 / long)
+    turns = np.exp(-8j * np.pi * np.outer(paces / 60, peaks)).mean(axis=1)
+    best = int(np.abs(turns).argmax())
+    period = 60 / paces[best]
+    first = -np.angle(turns[best]) / (8 * np.pi) * period
+    heard = beat_odds > -999
+    choices = []
+    for quarter in range(4):
+        grid = np.arange((first + quarter * period / 4) % period, len(beat_odds) / 50, period)
+        at = np.minimum(np.round(grid * 50).astype(int), len(beat_odds) - 1)
+        grid, at = grid[heard[at]], at[heard[at]]
+        if len(grid) < 16:
+            return beat_odds
+        there = np.abs(grid[:, None] - peaks[None]).min(axis=1) < 0.04
+        choices.append((round(float(there.mean()), 1), float(np.percentile(down_odds[at], 80)), quarter))
+    share, _, quarter = max(choices)
+    off = (peaks - first - quarter * period / 4) / period
+    on = np.abs(off - np.round(off)) * period <= 0.045
+    # Parts without drums have few beats. Then those there are must keep to the tempo.
+    if share < 0.7 and (share < 0.4 or abs(turns[best]) < 0.7
+                        or abs(np.median(np.diff(peaks[on])) / period - 1) > 0.1):
+        return beat_odds
+    out = beat_odds.copy()
+    for p in peaks[~on]:
+        i = round(float(p) * 50)
+        near = slice(max(i - 3, 0), i + 4)
+        out[near] = np.minimum(out[near], -8)
+    return out
+
+
 def quick_grid(beat_odds, down_odds, spans, mix, duration: float, rate: int = SR):
     """(beat times, length of a beat, indexes of bar starts) from a few stretches of a song, or None
-    unless they leave no doubt: nearly all beats of each stretch lie on one line, and
-    each stretch by itself says the same beat is the first of the bar."""
+    unless they leave no doubt: nearly all beats lie on one line, at least four stretches
+    full of beats say the same beat is the first of the bar, or all six do, and none says another."""
     import numpy as np
     peaks = _peaks(beat_odds, 50)
     if len(peaks) < 32:
         return None
     first, period, share = _straight_line(peaks)
-    if share < 0.95:
+    if share < 0.9:
         return None
-    ones = set()
+    ones, sure, clear = set(), 0, 0
     for lo, hi in spans:
         here = peaks[(peaks >= lo / 50) & (peaks < hi / 50)]
         i = np.round((here - first) / period)
-        if (np.abs(here - first - i * period) < 0.035).sum() < 0.8 * (hi - lo) / 50 / period:
-            return None  # a quiet part, or a tempo of its own
+        full = (np.abs(here - first - i * period) < 0.035).sum() >= 0.7 * (hi - lo) / 50 / period
         i = np.arange(np.ceil((lo / 50 + 0.1 - first) / period), np.floor((hi / 50 - 0.1 - first) / period) + 1).astype(int)
         f = np.clip(np.round((first + i * period) * 50).astype(int), 2, len(down_odds) - 3)
         odds = np.clip(np.stack([down_odds[f + d] for d in (-2, -1, 0, 1, 2)]).max(axis=0), -8, 8)
         score = np.array([odds[i % 4 == c].mean() for c in range(4)])
+        if np.sort(score)[-1] - np.sort(score)[-2] < 1.5:
+            continue  # a quiet part, say
         ones.add(int(score.argmax()))
-        if len(ones) > 1 or np.sort(score)[-1] - np.sort(score)[-2] < 1.5:
+        sure, clear = sure + full, clear + 1
+        if len(ones) > 1:
             return None
+    if sure < 4 and clear < max(6, len(spans)):
+        return None
     beats, exact, steady = beat_grid(beat_odds, mix, duration, rate)
     if not steady:
         return None

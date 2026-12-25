@@ -25,7 +25,7 @@ import { Need, ToolDef } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
 import { SectionColorsCard } from "./autocue";
-import { DropHere } from "./autopilot";
+import { DropHere, StageUndo } from "./autopilot";
 import { pageOfTask, pageById } from "./nav";
 import { GenresPage } from "./genres";
 import { MusicFoldersCard } from "./library";
@@ -307,7 +307,7 @@ export function Dashboard({ nav }: { nav: Nav }) {
     { ok: !!app?.ffmpeg, title: "FFmpeg", help: "Reads the sound: cues, quality and conversion.", go: "settings/about", action: "Details" },
   ];
   const health = useEngine<{ total: number; issues: { id: string; title: string; count: number }[] }>("library_health", {}).data;
-  const todo = (health?.issues ?? []).filter((i) => i.count > 0).slice(0, 6);
+  const todo = (health?.issues ?? []).filter((i) => i.count > 0 && i.id !== "not_tagged").slice(0, 6);
   const doneCount = checklist.filter((c) => c.ok).length;
 
   return (
@@ -330,8 +330,8 @@ export function Dashboard({ nav }: { nav: Nav }) {
               Library health <ArrowRight size={13} />
             </button>
             {todo.length > 0 && (
-              <button className="btn primary sm" disabled={!!task || !app} onClick={() => app && startAutopilot([app.library_dir])} title="Autopilot on the whole library. One undo takes it all back." data-testid="home-fix-all">
-                Fix all now
+              <button className="btn primary sm" disabled={!!task || !app} onClick={() => app && startAutopilot([app.library_dir])} title="Autopilot on the whole library: names, tags and cue points. One undo takes it all back." data-testid="home-fix-all">
+                Run Autopilot
               </button>
             )}
           </div>
@@ -434,7 +434,7 @@ export function HistoryPage() {
       <PageHead
         icon={<HistoryIcon size={22} />}
         title="History & trash"
-        sub="Every change CrateMate makes is recorded so it can be reversed, newest first. Removed files wait in the trash until you empty it."
+        sub="Every change CrateMate makes is recorded so it can be reversed, newest first. Undo any one of them: what you did since stays. Removed files wait in the trash until you empty it."
       />
       <div className="cols">
         <div className="card">
@@ -443,16 +443,6 @@ export function HistoryPage() {
               Undo history
             </div>
             <span className="spacer" />
-            {(app?.history[0]?.stages?.length ?? 0) > 1 && (
-              <select className="input sm" value="" disabled={!!task} aria-label="Undo only the later stages" onChange={(e) => runTask("undo", { keep_stages: Number(e.target.value) })}>
-                <option value="">Go back to…</option>
-                {app!.history[0].stages!.slice(0, -1).map((c, i) => (
-                  <option key={i} value={i + 1}>
-                    after “{c.stage}”
-                  </option>
-                ))}
-              </select>
-            )}
             <button className="btn primary" disabled={!app?.history.length || !!task} onClick={() => runTask("undo")} data-testid="undo">
               <RotateCcw size={15} /> Undo latest
             </button>
@@ -469,16 +459,23 @@ export function HistoryPage() {
                     <th>Operation</th>
                     <th>When</th>
                     <th style={{ textAlign: "right" }}>Changes</th>
+                    <th />
                   </tr>
                 </thead>
                 <tbody data-testid="history-rows">
                   {app.history.map((h, i) => (
-                    <tr key={i}>
+                    <tr key={h.id}>
                       <td>
-                        <span style={{ fontWeight: 600 }}>{h.operation}</span> {i === 0 && <span className="badge accent">Next to undo</span>}
+                        <span style={{ fontWeight: 600 }}>{h.operation}</span> {i === 0 && <span className="badge accent">Latest</span>}
+                        <StageUndo step={h} />
                       </td>
                       <td className="muted">{h.timestamp}</td>
                       <td className="num">{h.count}</td>
+                      <td style={{ textAlign: "right" }}>
+                        <button className="btn sm" disabled={!!task} onClick={() => runTask("undo", { step: h.id })} aria-label={`Undo ${h.operation}`} data-testid="undo-step">
+                          <RotateCcw size={13} /> Undo
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>

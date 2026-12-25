@@ -136,7 +136,7 @@ def _task_autopilot(o):
     targets = [str(t) for t in (o.get("targets") or []) if t]
     if not targets:
         raise ValueError("Drop a folder, playlist, crate or song first.")
-    cm.run_autopilot(targets, bool(o.get("dry_run")), o.get("rekordbox"), o.get("traktor"))
+    cm.run_autopilot(targets, bool(o.get("dry_run")))
 
 
 def _crate(o, **fixed):
@@ -168,14 +168,14 @@ TASKS = {
     "loudness": (lambda o: cm.tag_loudness(o.get("paths") or [_library(o)],
                                            bool(o.get("dry_run")), quality=True), "Loudness"),
     "dj_exports": (lambda o: cm.export_dj_software(
-        [k for k in cm.EXPORT_KINDS if k in (o.get("kinds") or [])], o.get("folder") or None,
+        [k for k in cm.EXPORT_KINDS if k in (o.get("kinds") or []) or o.get(k) is True], o.get("folder") or None,
         bool(o.get("dry_run"))), "Export for DJ software"),
     "tracksense_analyze": (lambda o: _task_tracksense(o, True), "Auto-cue"),
     "tracksense_apply": (lambda o: _task_tracksense(o, bool(o.get("dry_run"))), "Auto-cue"),
     "tracksense_learn_preset": (lambda o: cm.learn_magic_cue_preset(
         o.get("source") or "", str(o.get("name") or ""), _library(o)), "Learn cue preset"),
     "import": (_task_import, "Import"),
-    "fix_tags": (lambda o: cm.fix_all_tags(_library(o), bool(o.get("dry_run"))), "Fix tags"),
+    "fix_tags": (lambda o: cm.fix_all_tags(_library(o), bool(o.get("dry_run")), bool(o.get("everything"))), "Fix tags"),
     "look_after": (lambda o: cm.look_after(bool(o.get("dry_run"))), "Fixing problems"),
     "dedup": (lambda o: cm.remove_duplicates(_library(o), bool(o.get("dry_run"))),
               "Remove duplicates"),
@@ -189,6 +189,7 @@ TASKS = {
     "ai_genres": (lambda o: cm.ai_genre_tag(
         _library(o), bool(o.get("dry_run")), organize=bool(o.get("organize"))),
         "AI genre tagging"),
+    "clean_names": (lambda o: cm.clean_names(_library(o), bool(o.get("dry_run"))), "Clean names"),
     "batch_rename": (lambda o: cm.batch_rename_library(_library(o), bool(o.get("dry_run"))),
                      "Batch rename"),
     "detect_fakes": (_task_detect_fakes, "Detect fake bitrates"),
@@ -244,7 +245,8 @@ TASKS = {
                                         int(o.get("limit") or 0)), "Mood"),
     "sound": (lambda o: cm.analyze_sound(), "Listen to library"),
     "undo": (lambda o: cm.undo_last_operation(int(o.get("keep_stages") or 0),
-                                                 o.get("yes") is True), "Undo"),
+                                                 o.get("yes") is True, str(o.get("step") or ""),
+                                                 str(o.get("stage") or "")), "Undo"),
     "empty_trash": (lambda o: cm.empty_trash(_library(o), bool(o.get("dry_run"))),
                     "Empty trash"),
 }
@@ -255,12 +257,12 @@ UNCANCELLABLE = {"undo", "empty_trash", "serato_restore", "crate_create", "crate
 
 # Long work that goes on by itself after a crash, a power cut or a closed window.
 RESUMABLE = {"look_after", "autopilot", "watch_import", "retry_failed", "loudness", "dj_exports", "tracksense_apply", "import",
-             "fix_tags", "dedup", "convert_flac", "ai_genres", "batch_rename", "scan", "clean_source",
+             "fix_tags", "dedup", "convert_flac", "ai_genres", "clean_names", "batch_rename", "scan", "clean_source",
              "crate_repair_missing", "folders_to_crates", "crates_to_folders", "moods", "sound", "link_countries"}
 
 # After these the library says something else, and the crates CrateMate made follow at once.
 CHANGES_LIBRARY = {"look_after", "scan", "edit_tags", "settle_tags", "fix_tags", "retry_failed", "ai_genres", "batch_rename", "moods",
-                   "autopilot", "import", "dedup", "convert_flac", "tracksense_apply", "undo", "link_countries"}
+                   "autopilot", "watch_import", "import", "dedup", "convert_flac", "tracksense_apply", "undo", "link_countries"}
 
 
 class Engine:
@@ -368,7 +370,7 @@ class Engine:
             "cue_presets": {"builtin": cm.CUE_PRESETS, "custom": cm.custom_cue_presets()},
             "section_colors": cm.section_colors(),
             "section_defaults": cm.SECTION_COLORS,
-            "history": [{"operation": e.get("operation", "?"),
+            "history": [{"id": e["id"], "operation": e.get("operation", "?"),
                          "timestamp": e.get("timestamp", ""),
                          "count": len(e.get("actions", [])),
                          "stages": [{"stage": p["stage"], "count": p["count"]}
@@ -656,6 +658,10 @@ class Engine:
     def m_failed_tags(self, p):
         return cm.failed_tags()
 
+    def m_set_quick_listening(self, p):
+        cm.quick_listening(bool(p.get("on")))
+        return cm.tracksense_status()
+
     def m_set_look_after(self, p):
         on = cm.set_look_after(bool(p.get("on")))
         if on:
@@ -669,7 +675,7 @@ class Engine:
         return {"on": on}
 
     def m_set_autopilot(self, p):
-        return cm.set_autopilot_settings(**{k: p.get(k) for k in ("preview", "rekordbox", "traktor")})
+        return cm.set_autopilot_settings(**{k: p.get(k) for k in ("preview",)})
 
     def m_inspect_paths(self, p):
         """Dropped files/folders: which are folders, which exist."""
@@ -833,7 +839,7 @@ class Engine:
             cm.end_task(keep=(self._closing or self._later) and status == "cancelled")
             if opts.get("auto"):
                 self._look_at = time.time() + (120 if status == "done" else 6 * 3600 if not self._later else 60)
-            elif name in CHANGES_LIBRARY or name in ("autopilot", "watch_import", "import"):
+            elif name in CHANGES_LIBRARY:
                 self._look_at = min(self._look_at, time.time() + 60)
             self._later = False
             if name == "watch_import" and not self._closing:

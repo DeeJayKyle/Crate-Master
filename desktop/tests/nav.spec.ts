@@ -26,8 +26,8 @@ test("sections hold their pages as tabs and open where they were left", async ({
   await heading(page, "Auto-Cue & Energy Crates");
   await page.getByTestId("nav-library").click();
   await heading(page, "Library health");
-  await page.goto("/#/fix-tags"); // a page that is part of another one now
-  await heading(page, "Library health");
+  await page.goto("/#/fakes"); // a page that is part of another one now
+  await heading(page, "Sound quality & loudness");
 });
 
 test("the sidebar works with arrow keys and opens a section's pages", async ({ page }) => {

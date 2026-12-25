@@ -23,8 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .core import (
-    C_BOLD, C_DIM, C_RESET, GEMINI_API_KEY, GEMINI_BATCH_SIZE, HOOKS, OperationCancelled, UNSORTED_GENRE,
-    _report, load_config, requests, save_config,
+    C_BOLD, C_DIM, C_RESET, GEMINI_API_KEY, GEMINI_BATCH_SIZE, HOOKS, OperationCancelled, NO_GENRE_SQL,
+    _report, load_config, no_genre, requests, save_config,
 )
 from .db import CATALOG_CACHE_EMPTY_TTL, CATALOG_CACHE_TTL, _db, catalog
 from .evidence import agree_year, fits, judge, remixer_of, same_genre, use_taught
@@ -173,8 +173,7 @@ def usual_genre(name: str) -> str:
         return ""
     with _db() as con:
         rows = con.execute("SELECT genre FROM tracks WHERE missing=0 AND (artist LIKE ? OR mix LIKE ?)"
-                           " AND coalesce(genre,'') NOT IN ('',?,'Other')",
-                           (f"%{name}%", f"{name} %", UNSORTED_GENRE)).fetchall()
+                           f" AND NOT {NO_GENRE_SQL}", (f"%{name}%", f"{name} %")).fetchall()
     votes = Counter(r[0] for r in rows)
     if not votes:
         return ""
@@ -496,7 +495,7 @@ def _describe(song: Song) -> dict:
 def _record(data: dict, source: str) -> dict:
     """One answer of Gemini in the form all sources use."""
     got = normalize_country_genre(str(data.get("genre") or ""), str(data.get("artist_country") or ""))
-    genre = "" if got["genre"] in ("Other", "Unsorted") else got["genre"]
+    genre = got["genre"]
     try:
         year = int(str(data.get("release_year") or 0)[:4])
     except ValueError:
@@ -924,7 +923,7 @@ class LookupAhead:
         try:
             mf = open_media(f)
             about = {"length": mf.length or 0, "bpm": float(mf.bpm) if mf.bpm else None, "key": mf.initial_key or "",
-                     "genre": mf.genre or ""}
+                     "genre": "" if no_genre(mf.genre) else mf.genre}
         except Exception:  # noqa: BLE001 — the name alone then
             pass
         return lookup_tags(artist, title, log=log, mix=mix, file=Path(f).name, owner=owner, **about)

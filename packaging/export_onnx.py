@@ -7,7 +7,7 @@ without OUT_DIR) and compares every converted model with the original. Then it m
 Needs packaging/requirements-models.txt; the app itself needs only onnxruntime.
 
   htdemucs                      MIT      github.com/adefossez/demucs
-  Beat This! (final0)           MIT      github.com/CPJKU/beat_this
+  Beat This! (small0)           MIT      github.com/CPJKU/beat_this
   All-In-One (harmonix-fold0)   MIT      github.com/mir-aidj/all-in-one
 """
 
@@ -22,8 +22,8 @@ ROOT = Path(__file__).resolve().parent
 SOURCES = {
     "htdemucs": ("https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th",
                  "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4"),
-    "beat_this": ("https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/final0.ckpt",
-                  "8c328b45f59d8dd3dff219253ff6a8d6482be57d0133a29140e2febbf8eb8331"),
+    "beat_this": ("https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/small0.ckpt",
+                  "6074be2c4d490c5f6101fcc374a1ec72ae93456e23bb6019783b849f5dc7d47b"),
     "allin1": ("https://huggingface.co/taejunkim/allinone/resolve/main/harmonix-fold0-0vra4ys2.pth",
                "0db596dfb0995f41d62f6267d76a9d54c046f1649bd35e1dbeca0c5f9a7b8acd"),
 }
@@ -97,6 +97,8 @@ def stems(weights: Path, out: Path) -> None:
 
 
 def beats(weights: Path, out: Path) -> None:
+    """The small one: on real songs it finds the bars of the large one, in a fraction of the time.
+    Pieces of ten seconds, because the work for each grows with the square of its length."""
     import numpy as np
     import torch
     from beat_this.inference import load_model
@@ -110,9 +112,9 @@ def beats(weights: Path, out: Path) -> None:
             o = self.m(x)
             return o["beat"], o["downbeat"]
 
-    export(Beats(), (torch.randn(1, 1500, 128),), out / "beat_this.onnx", ["spec"],
+    export(Beats(), (torch.randn(1, 500, 128),), out / "beat_this.onnx", ["spec"],
            ["beat", "downbeat"])
-    small(out / "beat_this.onnx", {"spec": np.random.default_rng(1).random((1, 1500, 128), np.float32) * 3}, 0.05)
+    small(out / "beat_this.onnx", {"spec": np.random.default_rng(1).random((1, 500, 128), np.float32) * 3}, 0.05)
 
 
 def small(path: Path, feeds: dict, limit: float) -> bool:

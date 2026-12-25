@@ -244,10 +244,10 @@ def heard_only(odds_, spans):
     return out
 
 
-SPANS = [(3000, 4488), (6000, 7488), (9000, 10488)]
+SPANS = [(a, a + 460) for a in range(1500, 11000, 1800)]
 
 
-def test_bars_of_a_steady_song_come_from_three_stretches():
+def test_bars_of_a_steady_song_come_from_a_few_stretches():
     beat, down = odds()
     got = structure.quick_grid(heard_only(beat, SPANS), heard_only(down, SPANS), SPANS, np.zeros(240 * SR, np.float32), 240)
     beats, period, ones = got
@@ -255,13 +255,15 @@ def test_bars_of_a_steady_song_come_from_three_stretches():
     assert len(ones) > 110 and all(abs((t - 1.2 + 1) % 2 - 1) < .03 for t in beats[ones])
 
 
-def test_three_stretches_are_not_enough_when_they_disagree():
+def test_a_few_stretches_are_not_enough_when_they_disagree():
     mix = np.zeros(240 * SR, np.float32)
     beat, down = odds(skip=8000)                                                # two extra beats before the last one
     assert structure.quick_grid(heard_only(beat, SPANS), heard_only(down, SPANS), SPANS, mix, 240) is None
     beat, down = odds()
-    beat[6000:7488] = -8                                                        # one has no beat to hear
-    assert structure.quick_grid(heard_only(beat, SPANS), heard_only(down, SPANS), SPANS, mix, 240) is None
+    for n, (a, b) in enumerate(SPANS[:3], 1):                                   # one or two have no beat to hear
+        beat[a:b] = down[a:b] = -8
+        got = structure.quick_grid(heard_only(beat, SPANS), heard_only(down, SPANS), SPANS, mix, 240)
+        assert (got is None) == (n == 3)
 
 
 def test_the_rest_is_heard_only_when_needed(monkeypatch):
@@ -269,15 +271,16 @@ def test_the_rest_is_heard_only_when_needed(monkeypatch):
 
     def run(name, feeds):
         calls.append(1)
-        return [np.zeros((1, 1500), np.float32)] * 2
+        return [np.zeros((1, 500), np.float32)] * 2
     monkeypatch.setattr(neural, "_run", run)
+    monkeypatch.setattr(neural, "_piece", lambda: 500)
     monkeypatch.setattr(neural, "_filters", lambda: {"mel": np.zeros((513, 128), np.float32)})
     y = np.zeros(22050 * 240, np.float32)
-    beat, _ = neural.beat_odds(y, 22050, lambda b, d, spans: len(spans) == 3)
-    assert len(calls) == 3 and (beat == -1000).any()
+    beat, _ = neural.beat_odds(y, 22050, lambda b, d, spans: len(spans) == neural.TASTES)
+    assert len(calls) == neural.TASTES and (beat == -1000).any()
     calls.clear()
     beat, _ = neural.beat_odds(y, 22050, lambda b, d, spans: False)
-    assert len(calls) == 9 and (beat == 0).all()                                # each piece once
+    assert len(calls) == 27 and (beat == 0).all()                                # each piece once
 
 
 def test_a_long_stretch_is_split_at_a_soft_turn():

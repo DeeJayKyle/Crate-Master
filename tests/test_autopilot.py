@@ -1,4 +1,4 @@
-"""Autopilot: what a drop means, the five stages in order, tags that are tried
+"""Autopilot: what a drop means, the three stages in order, tags that are tried
 again later, and one undo for all of it."""
 
 import base64
@@ -77,16 +77,15 @@ def test_drop_a_folder_from_outside(downloads, lib, offline, reports):  # noqa: 
     mf = mediafile.MediaFile(str(f))
     assert (mf.artist, mf.title, mf.genre, mf.year) == \
         ("DJ Someone", "Big Tune (Extended Mix)", "House", 2020)
-    assert mf.rg_track_gain is not None and mf.lufs
+    assert mf.rg_track_gain is None and not mf.lufs         # loudness is a feature of its own
     assert cm.read_serato_cues(f)
-    assert mf.comments.startswith("[E") and "LUFS]" in mf.comments
-    crates = {c.stem for c in crate_dir().glob("*.crate")}
-    assert any(c.startswith("Genres%%") and c.endswith("House") for c in crates) and any("Energy" in c for c in crates)
+    assert mf.comments.startswith("[E") and "LUFS]" not in mf.comments
+    assert not list(crate_dir().glob("*.crate"))            # and so are crates
 
     # One step undoes the whole run.
     assert len(cm._load_history()) == 1
     stages = [p["stage"] for p in cm._load_history()[0]["checkpoints"]]
-    assert stages == ["Clean names", "Check sound quality", "Tags and cue points", "Fill Serato crates"]
+    assert stages == ["Clean names", "Tagging", "Auto-cue"] == list(cm.STAGES)
     cm.undo_last_operation()
     assert not list(lib.glob("*.mp3")) and not list(crate_dir().glob("*.crate"))
     assert tree(downloads) == before and not cm._load_history()
@@ -104,7 +103,7 @@ def test_preview_changes_nothing(downloads, lib, offline):  # noqa: F811
     offline.known[("DJ Someone", "Big Tune")] = {"genre": "House", "year": "2020"}
     before = tree(downloads, lib, crate_dir())
     made = cm.run_autopilot([str(downloads)], dry_run=True)
-    assert made["changes"] == 0 and len(made["stages"]) == 5
+    assert made["changes"] == 0 and len(made["stages"]) == 3
     assert tree(downloads, lib, crate_dir()) == before and not cm._load_history()
 
 
@@ -215,28 +214,31 @@ def test_a_better_copy_replaces_the_library_file(lib, tmp_path, songs, club_ts, 
     monkeypatch.setattr(cm, "quality_rank",
                         lambda f: (-10 if f.stat().st_size > songs[".mp3"].stat().st_size + 3000
                                    and "(2)" in f.name else -4, False))
-    made = cm.run_autopilot([str(d)])
-    assert made["removed"] == 1
+    cm.run_autopilot([str(d)])
+    second = lib / "Some One - Tune (2).mp3"
+    assert old.is_file() and second.is_file()               # Autopilot removes nothing ...
+    assert cm.open_media(second).title == "Tune"
+    cm.run_autopilot([str(second)])
+    assert second.is_file()                                 # ... and keeps the number of the copy
+    monkeypatch.setattr(cm.importer, "_confirm", lambda *a: True)
+    assert len(cm.remove_duplicates(lib)) == 1              # that is asked for on its own
     assert [f.name for f in lib.glob("*.mp3")] == ["Some One - Tune.mp3"]   # "(2)" is gone again
     assert cm.parse_serato_crate((crate_dir() / "Mine.crate").read_bytes()) == [rel(old)]
-    cm.undo_last_operation()
+    cm.undo_last_operation(yes=True)
+    assert second.is_file()
     assert old.read_bytes() == songs[".mp3"].read_bytes()
     assert cm.parse_serato_crate((crate_dir() / "Mine.crate").read_bytes()) == [rel(old)]
 
 
 def test_a_stage_that_cannot_run_does_not_stop_the_rest(downloads, lib, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(cm, "find_serato_dirs", lambda near=None: [])
-    monkeypatch.setattr(cm, "tag_loudness", lambda *a, **k: (_ for _ in ()).throw(ValueError("no")))
+    monkeypatch.setattr(cm.pipeline, "check_ffmpeg", lambda: False)
     made = cm.run_autopilot([str(downloads)])
-    assert [r["status"] for r in made["stages"]] == ["done", "skipped", "done", "done", "skipped"]
+    assert [r["status"] for r in made["stages"]] == ["done", "done", "skipped"]
 
 
-def test_open_serato_gets_its_crates_later(downloads, lib, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(cm, "serato_running", lambda: True)
-    made = cm.run_autopilot([str(downloads)])
-    assert made["stages"][4]["status"] == "skipped" and not list(crate_dir().glob("*.crate"))
-    assert len(cm.load_config()["autopilot_crates"]) == 1
-    monkeypatch.setattr(cm, "serato_running", lambda: False)
+def test_crates_that_waited_since_the_last_version_are_still_filled(lib, monkeypatch):  # noqa: F811
+    config = cm.load_config()
+    cm.save_config({**config, "autopilot_crates": [str(lib / "DJ - Song.mp3")]})
     cm.catch_up_crates()
     assert list(crate_dir().glob("*.crate")) and "autopilot_crates" not in cm.load_config()
 
@@ -244,7 +246,7 @@ def test_open_serato_gets_its_crates_later(downloads, lib, monkeypatch):  # noqa
 def test_cancel_keeps_what_was_done_undoable(downloads, lib, monkeypatch):  # noqa: F811
     def stop(*a, **k):
         raise cm.OperationCancelled
-    monkeypatch.setattr(cm, "remove_duplicates", stop)
+    monkeypatch.setattr(cm, "heal_tags", stop)
     with pytest.raises(cm.OperationCancelled):
         cm.run_autopilot([str(downloads)])
     assert not cm.core._ASSUME_YES and list(lib.glob("*.mp3"))
@@ -280,16 +282,18 @@ def test_tags_cues_and_comment_are_one_save(lib, offline, monkeypatch):  # noqa:
     n = saves(monkeypatch)
     out = cm.CueWriter(False, None)
     try:
-        assert cm.heal_tags(lib, [f], cues=out) == {"tagged": 1, "healed": 0, "failed": 0}
+        assert cm.heal_tags(lib, [f], cues=out) == {"tagged": 1, "healed": 0, "failed": 0, "done": 0}
     finally:
         out.close()
     assert n == [f.name]                                   # everything in one go
     mf = cm.open_media(f)
     assert (mf.genre, mf.year, mf.mood, mf.bpm) == ("House", 2020, "Dark & Club", bpm)
     assert mf.comments.startswith("[E") and cm.read_serato_cues(f)
-    step = cm._load_history()[-1]
-    assert len(step["actions"]) == 1
-    cm.undo_last_operation()
+    assert [len(e["actions"]) for e in cm._load_history()] == [1, 1]   # one save, two things to undo
+    cm.undo_last_operation(step=cm._load_history()[0]["id"], yes=True)
+    mf = cm.open_media(f)
+    assert not mf.genre and mf.comments and cm.read_serato_cues(f)     # the tags alone
+    cm.undo_last_operation(yes=True)
     mf = cm.open_media(f)
     assert not mf.genre and not mf.year and not mf.mood and not mf.comments and not cm.read_serato_cues(f)
     assert mf.bpm == bpm
@@ -374,7 +378,7 @@ def test_known_names(tmp_path, name, want):
 
 def test_command_line(downloads, lib, capsys):  # noqa: F811
     cm.main([str(downloads), "--dry-run"])
-    assert "5/5" in capsys.readouterr().out and not list(lib.glob("*.mp3"))
+    assert "3/3" in capsys.readouterr().out and not list(lib.glob("*.mp3"))
     cm.main([str(downloads), "--import-only"])
     assert list(lib.rglob("*.mp3"))
     with pytest.raises(SystemExit):

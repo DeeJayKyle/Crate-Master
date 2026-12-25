@@ -19,14 +19,14 @@ from .core import (
 from .media import REMUXED, VIDEO_EXTENSIONS, content_id, open_media, sound_hash
 from .safety import alone, reading
 from .undo import UndoLog, _save_undo
-from .loudness import measure_loudness
+from .loudness import known_loudness
 from .db import TRACKSENSE_CACHE_PREFIX, camelot_key, catalog, save_catalog_cache, user_mood
 from .crate_manager import axis_crates_for
 from .genres import artist_country, split_country_genre
 from .moods import classify_mood, mood_named
 from .dj_export import (
     SERATO_CUE_EXTENSIONS, energy_comment, export_serato_crates,
-    read_serato_cues, resolve_cue_targets, save_track,
+    read_serato_cues, resolve_cue_targets, save_track, split_action,
 )
 
 # ── SONG SECTIONS & CUE POINTS ──────────────────────────────────────────────
@@ -145,15 +145,25 @@ def _tracksense_cached(filepath: Path) -> tuple[str, dict | None]:
     return best, analysis_of(best)
 
 
+def quick_listening(on: bool | None = None) -> bool:
+    """Whether sections are found the quick way, as they are unless the user asked for the large
+    models: those take a minute or more a song without a good graphics card. ``on`` changes it."""
+    config = load_config()
+    if on is not None and config.get("quick_listening", True) != on:
+        config["quick_listening"] = on
+        save_config(config)
+    return bool(config.get("quick_listening", True))
+
+
 def _usable_mode() -> str:
     """How tracks are listened to: by the models where they are installed. Never online."""
-    return "models" if neural.neural_ready() else "offline"
+    return "models" if neural.neural_ready() and not quick_listening() else "offline"
 
 
 def tracksense_status() -> dict:
     """For the app and the start of a run."""
     return {"using": _usable_mode(), "models": neural.neural_ready(), "beats": neural.beats_ready(),
-            "hardware": neural.hardware_mode() if neural.beats_ready() else ""}
+            "quick": quick_listening(), "hardware": neural.hardware_mode() if neural.beats_ready() else ""}
 
 
 # ── corrections: sections put right by hand stay right ──
@@ -348,8 +358,8 @@ def _vocal_activity(mag, freqs):
     from scipy.ndimage import median_filter, uniform_filter1d
     band = (freqs >= 300) & (freqs <= 3400)
     B = mag[band]
-    # Held notes are level along time, hits along frequency.
-    held, hits = median_filter(B, (1, 17)) ** 2, median_filter(B, (31, 1)) ** 2
+    # Held notes are level along time, hits along frequency. Every other frame is enough to tell.
+    held, hits = (np.repeat(median_filter(B[:, ::2], size), 2, axis=1)[:, :B.shape[1]] ** 2 for size in ((1, 9), (31, 1)))
     harm = B * held / (held + hits + 1e-20)
     he, pe = (harm ** 2).sum(0), ((B - harm) ** 2).sum(0)
     total = (mag[(freqs >= 120)] ** 2).sum(0) + 1e-9
@@ -514,7 +524,7 @@ class ListenAhead:
         tick()
         ts = analyze_tracksense(f, tick=tick)
         self._stage.pop(f, None)
-        return {**ts, "lufs": (measure_loudness(f) or {}).get("lufs")}
+        return {**ts, "lufs": known_loudness(f)}
 
     def take(self, f: Path, waiting=lambda stage: None) -> dict:
         """What was heard in a track, once it is there. ``waiting(stage)`` is called while it
@@ -566,7 +576,7 @@ def measure_track(filepath: Path, tick=None) -> dict:
     audible = np.flatnonzero(rms_db > max(top_db - 45, -70))
     t0, t1 = audible[0] / fps, min(dur, (audible[-1] + 1) / fps)
 
-    tempo = 0.0 if neural.beats_ready() else _serato_bpm(filepath)
+    tempo = _serato_bpm(filepath)
     if not neural.beats_ready() and not 30 <= tempo <= 300:
         raise ValueError("no BPM in the file yet: analyse it in Serato first, or install the listening models")
     mel_db = dsp.db(dsp.mel(power))
@@ -577,13 +587,14 @@ def measure_track(filepath: Path, tick=None) -> dict:
         quick = []
 
         def enough(beat, down, spans) -> bool:
-            quick.append(structure.quick_grid(beat, down, spans, y, dur, _TS_SR))
+            quick.append(structure.quick_grid(structure.at_tempo(beat, down, tempo), down, spans, y, dur, _TS_SR))
             return quick[0] is not None
         beat_odds, down_odds = neural.worker.do(neural.beat_odds, y, _TS_SR, enough)
         if quick and quick[0]:
             beats, beat_len, ones = quick[0]
             steady, bar_at = True, beats[ones]
         else:
+            beat_odds = structure.at_tempo(beat_odds, down_odds, tempo)
             beats, beat_len, steady = structure.beat_grid(beat_odds, y, dur, _TS_SR)
             bar_at = beats[structure.bar_starts(beats, down_odds)]
     else:
@@ -1316,9 +1327,10 @@ class CueWriter:
         if not self.quiet:
             print(text)
 
-    def write(self, f: Path, ts: dict, undo: list, tags: dict | None = None) -> dict | None:
-        """One track: ``tags`` ({field: value}), cues and comment in a single save. Returns what
-        the preview shows, None when the file couldn't be written."""
+    def write(self, f: Path, ts: dict, undo: list, tags: dict | None = None, tag_undo: list | None = None) -> dict | None:
+        """One track: ``tags`` ({field: value}), cues and comment in a single save. How to undo
+        the tags goes in ``tag_undo`` when it is given, apart from the cues. Returns what the
+        preview shows, None when the file couldn't be written."""
         status, error, track = "preview", "", None
         try:
             can_cue = f.suffix.lower() in SERATO_CUE_EXTENSIONS
@@ -1349,7 +1361,13 @@ class CueWriter:
                 result, action = save_track(f, tags, track["cues"] if self.cues and can_cue else None,
                                             track["comment_preview"] if self.comments else "", self.overwrite)
                 if action:
-                    undo.append(action)
+                    ours, theirs = action, None
+                    if tag_undo is not None:
+                        theirs, ours = split_action(action)
+                    if theirs:
+                        tag_undo.append(theirs)
+                    if ours:
+                        undo.append(ours)
                     status = "written"
                     self.commented += "comments" in action or "comments" in action.get("tags", {})
                     _remember_audio(f, key)  # new tags, same sound
@@ -1400,7 +1418,7 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
     out.say(f"\n  Finding song sections in {len(files)} track(s)"
             f"  {C_DIM}· cue preset: {CUE_PRESETS.get(out.preset, out.preset)}"
             f" · {_LISTENS[now['using']]}{C_RESET}")
-    if now["using"] == "offline":
+    if not now["beats"]:
         out.say(f"  {C_YELLOW}The listening models aren't installed: the quick way is less accurate{C_RESET}")
     if not quiet:
         _report("tracksense_mode", **now)

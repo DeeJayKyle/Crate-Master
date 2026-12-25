@@ -14,7 +14,7 @@ from . import core
 from .core import (
     C_DIM, C_GREEN, C_RESET, C_YELLOW, TRASH_DIRNAME, _clean_path_input,
     _end_progress, _is_junk_file, _is_within, _path_key, _report, _start_progress,
-    get_library_dir, load_config, save_config,
+    get_library_dir, load_config, no_genre, save_config,
 )
 from .safety import _swap_in, after_serato
 from .media import MUSIC_EXTENSIONS, open_media
@@ -68,7 +68,7 @@ def axis_crates_for(t: dict) -> list[str]:
     def part(name: str) -> str:
         return re.sub(r'[<>:"\\/|?*\x00-\x1f%]+', " ", re.sub(r"\s*/\s*", " ", str(name))).strip(" .")[:80]
     genre = part(t.get("genre") or "")
-    if on["genres"] and genre and genre not in ("Unsorted", "Other"):
+    if on["genres"] and not no_genre(genre):
         mode = get_genre_world()["grouping"]
         if mode != "flat_genre":
             out.append(f"Genres%%{part(t.get('country') or UNKNOWN_COUNTRY)}%%{genre}")

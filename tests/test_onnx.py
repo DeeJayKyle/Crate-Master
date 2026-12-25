@@ -83,8 +83,11 @@ def test_stems_are_separated_once_and_shared(monkeypatch):
     assert heard["stems"] is stems
 
 
-def test_each_piece_overlaps_by_a_tenth_and_is_heard_once(monkeypatch):
+@pytest.mark.parametrize("at_once", [1, 4])
+def test_each_piece_overlaps_by_a_tenth_and_is_heard_once(monkeypatch, at_once):
     seen = []
+    monkeypatch.setattr(neural, "_open_session", lambda name: None)
+    monkeypatch.setattr(neural, "_mode", {"name": "CPU", "pieces": at_once})
 
     def run(name, feeds):
         seen.append(feeds["mix"].shape)

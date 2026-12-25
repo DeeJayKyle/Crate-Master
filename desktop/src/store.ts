@@ -24,7 +24,7 @@ export interface AppState {
   cue_presets: { builtin: Record<string, string>; custom: Record<string, { slots: CueRule[] }> };
   section_colors: Record<string, string>;
   section_defaults: Record<string, string>;
-  history: { operation: string; timestamp: string; count: number; stages?: { stage: string; count: number }[] }[];
+  history: { id: string; operation: string; timestamp: string; count: number; stages?: { stage: string; count: number }[] }[];
   autopilot: AutopilotSettings;
   failed_tags: number;
   doubts: number;
@@ -66,13 +66,13 @@ export interface TrackSense {
   using: TrackSenseMode;
   models: boolean;
   beats: boolean;
+  /** The quick way, not the large models. */
+  quick: boolean;
   hardware: string;
 }
 
 export interface AutopilotSettings {
   preview: boolean;
-  rekordbox: boolean;
-  traktor: boolean;
 }
 
 export interface TaskInfo {
@@ -425,6 +425,11 @@ export async function setLibrary(path: string) {
 
 export async function setKey(name: KeyName, value: string) {
   await engine.call("set_api_key", { name, value });
+  await refresh();
+}
+
+export async function setQuickListening(on: boolean) {
+  await engine.call("set_quick_listening", { on });
   await refresh();
 }
 

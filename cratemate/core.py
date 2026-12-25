@@ -202,6 +202,14 @@ DEFAULT_LIBRARY_DIR = Path.home() / "Music" / "DJ_Library"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 _OLD_CONFIG_FILE = Path.home() / ".cratemate_config.json"  # pre-v1.2 location, migrated on first load
 UNSORTED_GENRE = "Unsorted"
+# What programs write when they know no genre. None of these is one: such a file still needs its genre.
+_NO_GENRES = ("", "unsorted", "other", "others", "unknown", "unknown genre")
+NO_GENRE_SQL = "lower(trim(coalesce(genre,''))) IN (" + ",".join(f"'{g}'" for g in _NO_GENRES) + ")"
+
+
+def no_genre(name) -> bool:
+    """Whether a genre tag says nothing: empty, "Other", "Unknown"..."""
+    return str(name or "").strip().lower() in _NO_GENRES
 
 
 def load_config() -> dict:
@@ -443,7 +451,7 @@ C_GRAY = "\033[38;5;244m"
 C_BLUE = "\033[38;5;69m"
 C_BLUE_LT = "\033[38;5;111m"
 
-VERSION = "v3.4.0"
+VERSION = "v3.5.0"
 
 # ── SPLASH LOGO ────────────────────────────────────────────────────────────
 

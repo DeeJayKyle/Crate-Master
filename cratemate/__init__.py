@@ -8,7 +8,7 @@ import importlib
 import sys
 import types
 
-_MODULES = ("safety", "core", "media", "names", "jobs", "undo", "db", "genres", "moods", "evidence", "taggers", "waterfall", "audio_quality", "loudness", "importer", "dj_export",
+_MODULES = ("safety", "core", "media", "names", "jobs", "undo", "undo_alone", "db", "genres", "moods", "evidence", "taggers", "waterfall", "audio_quality", "loudness", "importer", "dj_export",
             "serato_db", "crates", "crate_manager", "crate_command", "tracksense", "exports", "playlists", "assistant",
             "drops", "healing", "pipeline", "caretaker", "player", "cli")
 

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { GraduationCap, Eye, ListStart, Loader2, Merge, Mic2, Minus, Palette, Play, Plus, RotateCcw, Scissors, ShieldCheck, Trash2, X } from "lucide-react";
 import { engine } from "./engine";
 import { Nav, PageHead, RunStatus, usePersisted } from "./pages";
-import { refresh, Run, runKey, runTask, setSectionColors, toast, useStore } from "./store";
+import { refresh, Run, runKey, runTask, setQuickListening, setSectionColors, toast, useStore } from "./store";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
 
 export interface Section {
@@ -242,6 +242,9 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
                   : "Mix-in and mix-out, where vocals come and go, and the biggest moments of each track, in order. All on the first beat of a bar."}
           </div>
 
+          {app?.tracksense.models && (
+            <Option title="Exact listening (slow)" help="Off: a few seconds a song. On: larger models separate vocals, drums and bass first, which takes a minute or more a song without a good graphics card. Also used by Autopilot." on={!app.tracksense.quick} onChange={(on) => setQuickListening(!on)} />
+          )}
           <Option title="Overwrite existing cues" help="Off: tracks that already have cues keep them. Loops and beatgrids are always kept." on={overwrite} onChange={setOverwrite} />
 
           <div className="row" style={{ marginTop: 18 }}>

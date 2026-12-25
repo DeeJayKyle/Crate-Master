@@ -1,4 +1,4 @@
-import { AudioLines, Bot, Cloud, DatabaseBackup, Disc3, Eye, Globe, HeartPulse, History, House, Info, Library, Link, ListChecks, LucideIcon, Settings, SwatchBook, WandSparkles } from "lucide-react";
+import { AudioLines, Bot, Cloud, DatabaseBackup, Disc3, Eye, Globe, HeartPulse, History, House, Info, Library, Link, ListChecks, LucideIcon, Settings, SwatchBook, WandSparkles, Wrench } from "lucide-react";
 import { toolById, TOOLS } from "./tools";
 
 /** Pages that aren't simple tools. */
@@ -12,7 +12,7 @@ export interface PageDef {
 
 export const PAGES: PageDef[] = [
   { id: "dashboard", title: "Home", short: "Your library at a glance.", icon: House },
-  { id: "autopilot", title: "Autopilot", short: "Drop music and it comes out named, tagged, cued and in crates.", icon: WandSparkles, tasks: ["autopilot", "retry_failed"] },
+  { id: "autopilot", title: "Autopilot", short: "Drop music and it comes out named, tagged and cued.", icon: WandSparkles, tasks: ["autopilot", "retry_failed"] },
   { id: "assistant", title: "Assistant", short: "Ask about your music. It only suggests; you decide.", icon: Bot },
   { id: "watch", title: "Watch folders", short: "New downloads go through Autopilot by themselves.", icon: Eye, tasks: ["watch_import"] },
   { id: "songs", title: "Compare a song list", short: "Which songs of a list you have, and where to get the rest.", icon: ListChecks, tasks: ["compare_songs"] },
@@ -51,6 +51,7 @@ export const HUBS: Hub[] = [
   { id: "add", title: "Add music", icon: WandSparkles, pages: ["autopilot", "watch", "playlists"], inside: ["songs"] },
   { id: "library", title: "Library", icon: Library, pages: ["library", "health"], inside: ["similar", "convert", "clean-source"] },
   { id: "serato", title: "Cues & crates", icon: Disc3, pages: ["auto-cue", "crates", "backups"] },
+  { id: "tools", title: "Tools", icon: Wrench, pages: ["rename", "fix-tags", "duplicates", "quality", "exports"] },
   { id: "assistant", title: "Assistant", icon: Bot, pages: ["assistant"] },
 ];
 export const FOOT: Hub[] = [
@@ -65,7 +66,7 @@ export const tabsOf = (page: string) => {
 };
 /** Pages that are part of another one now. */
 const MOVED: Record<string, string> = {
-  import: "autopilot", "fix-tags": "health", genres: "health", rename: "health", duplicates: "health", fakes: "health", mood: "auto-cue",
+  import: "autopilot", genres: "health", fakes: "quality", mood: "auto-cue",
   smart: "crates", settings: "settings/general", "settings/library": "settings/general", "settings/tags": "settings/online", "settings/look": "settings/general",
 };
 export const pageAt = (id: string) => MOVED[id] ?? (pageById(id) ? id : "dashboard");
@@ -81,7 +82,7 @@ EVERY_PAGE.find((p) => p.id === "auto-cue")!.tasks = ["tracksense_analyze", "tra
 export const pageById = (id: string) => EVERY_PAGE.find((p) => p.id === id);
 export const pageOfTask = (task: string) => EVERY_PAGE.find((p) => p.tasks?.includes(task))?.id ?? TOOLS.find((t) => t.task === task)?.id;
 
-const SHORT: Record<string, string> = { library: "Tracks", health: "Health", "settings/genres": "Genres & countries", backups: "Backups", "auto-cue": "Auto-Cue", convert: "FLAC to MP3", "clean-source": "Clean up downloads", songs: "Compare a list" };
+const SHORT: Record<string, string> = { library: "Tracks", health: "Health", "settings/genres": "Genres & countries", backups: "Backups", "auto-cue": "Auto-Cue", convert: "FLAC to MP3", "clean-source": "Clean up downloads", songs: "Compare a list", quality: "Sound quality" };
 export const tabName = (id: string) => SHORT[id] ?? pageById(id)?.title ?? id;
 
 /** Links at the end of a page: what people often do next. */
@@ -89,7 +90,12 @@ export const RELATED: Record<string, string[]> = {
   autopilot: ["history", "library"],
   playlists: ["songs", "crates"],
   songs: ["playlists", "autopilot"],
-  health: ["convert", "clean-source"],
+  health: ["fix-tags", "duplicates", "convert", "clean-source"],
+  rename: ["fix-tags", "history"],
+  "fix-tags": ["settings/genres", "history"],
+  duplicates: ["clean-source", "history"],
+  quality: ["duplicates", "history"],
+  exports: ["auto-cue"],
   similar: ["library", "crates"],
   convert: ["health", "history"],
   "clean-source": ["health", "history"],
