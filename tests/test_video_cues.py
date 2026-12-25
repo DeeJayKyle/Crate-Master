@@ -41,8 +41,12 @@ def lib(tmp_path, monkeypatch):
 
 
 def media(path):
-    return subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-c", "copy", "-f", "streamhash", "-"],
+    """A checksum of each stream, without FFmpeg's notes ("#…") on the kind of file it is in."""
+    out = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-c", "copy", "-f", "streamhash", "-"],
                           capture_output=True, check=True, stdin=subprocess.DEVNULL).stdout
+    sums = [x for x in out.splitlines() if not x.startswith(b"#")]
+    assert sums
+    return sums
 
 
 @pytest.mark.parametrize("ext", MADE)
