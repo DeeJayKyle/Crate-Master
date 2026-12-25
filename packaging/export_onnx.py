@@ -24,7 +24,8 @@ SOURCES = {
                  "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4"),
     "beat_this": ("https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/final0.ckpt",
                   "8c328b45f59d8dd3dff219253ff6a8d6482be57d0133a29140e2febbf8eb8331"),
-    "allin1": ("https://huggingface.co/taejunkim/allinone/resolve/main/harmonix-fold0-0vra4ys2.pth", None),
+    "allin1": ("https://huggingface.co/taejunkim/allinone/resolve/main/harmonix-fold0-0vra4ys2.pth",
+               "0db596dfb0995f41d62f6267d76a9d54c046f1649bd35e1dbeca0c5f9a7b8acd"),
 }
 
 
@@ -39,10 +40,7 @@ def fetch(name: str, folder: Path) -> Path:
             while chunk := r.read(1 << 20):
                 f.write(chunk)
         tmp.replace(path)
-    got = hashlib.sha256(path.read_bytes()).hexdigest()
-    if digest is None:
-        print(f"{name}: sha256 {got} (not pinned yet)")
-    elif got != digest:
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
         path.unlink()
         sys.exit(f"{name}: the download is not the expected file")
     return path

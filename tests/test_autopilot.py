@@ -308,6 +308,21 @@ def test_tags_are_written_when_a_song_cannot_be_heard(lib, offline, monkeypatch)
     assert out.failed == 1 and cm.open_media(f).genre == "House" and not cm.read_serato_cues(f)
 
 
+def test_cues_that_cannot_be_written_do_not_cost_the_tags(lib, offline, monkeypatch):  # noqa: F811
+    f = lib / "DJ - Song.mp3"
+    offline.known[("DJ", "Song")] = {"genre": "House", "year": "2020"}
+    monkeypatch.setattr(cm.dj_export, "_put_cues", lambda *a: (_ for _ in ()).throw(ValueError("damaged cues")))
+    out = cm.CueWriter(False, None)
+    try:
+        cm.heal_tags(lib, [f], cues=out)
+    finally:
+        out.close()
+    mf = cm.open_media(f)
+    assert out.failed == 1 and (mf.genre, mf.year) == ("House", 2020) and not cm.read_serato_cues(f)
+    cm.undo_last_operation()
+    assert not cm.open_media(f).genre
+
+
 def test_what_google_refused_is_tried_again(lib, offline):  # noqa: F811
     f = lib / "DJ - Song.mp3"
     offline.known[("DJ", "Song")] = {"genre": "House", "year": "2020", "unsure": ["genre", "year"], "later": cm.waterfall.QUOTA}

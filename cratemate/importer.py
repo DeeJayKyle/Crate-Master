@@ -446,10 +446,9 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False, files: list[Path] |
             found[str(filepath)] = match or None
             status, changes = _plan_match(filepath, who(filepath), match, dry_run, str(filepath) in sync, fill,
                                           (ours or {}).get(str(filepath)))
-            if heard:
-                if not cues.write(filepath, heard, undo_actions, changes) and changes:
-                    status = "failed"
-            elif changes and not dry_run:
+            if heard and cues.write(filepath, heard, undo_actions, changes):
+                pass  # tags, cues and comment, in one save
+            elif changes and not dry_run:  # nothing heard, or its cues can't be written: the tags still can
                 try:
                     action = save_track(filepath, changes)[1]
                     if action:
