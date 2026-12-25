@@ -191,14 +191,13 @@ function set(patch: Partial<Store> | ((s: Store) => Partial<Store>)) {
   subscribers.forEach((fn) => fn());
 }
 
+export function subscribe(fn: () => void): () => void {
+  subscribers.add(fn);
+  return () => void subscribers.delete(fn);
+}
+
 export function useStore<T>(select: (s: Store) => T): T {
-  return useSyncExternalStore(
-    (fn) => {
-      subscribers.add(fn);
-      return () => subscribers.delete(fn);
-    },
-    () => select(state),
-  );
+  return useSyncExternalStore(subscribe, () => select(state));
 }
 
 export const getState = () => state;

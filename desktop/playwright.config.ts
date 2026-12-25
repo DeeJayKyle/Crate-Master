@@ -48,7 +48,7 @@ export default defineConfig({
     {
       command: "node scripts/dev-bridge.mjs",
       port: bridge,
-      env: { CRATEMATE_OFFLINE: "1", CRATEMATE_CONFIG_DIR: path.join(root, "config"), BRIDGE_PORT: String(bridge) },
+      env: { CRATEMATE_OFFLINE: "1", CRATEMATE_CONFIG_DIR: path.join(root, "config"), CRATEMATE_MODELS: path.join(root, "no-models"), BRIDGE_PORT: String(bridge) },
       reuseExistingServer: false,
     },
     { command: `npx vite --host 127.0.0.1 --port ${port}${process.env.UI_PORT ? " --bypass-lock" : ""}`, env: { BRIDGE_PORT: String(bridge) }, port, reuseExistingServer: false },

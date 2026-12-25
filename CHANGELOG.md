@@ -23,6 +23,9 @@
 ### One write per song
 - Autopilot has five stages instead of seven. Tags are looked up while a song is listened to, and tags, cues and comment go into the file together. Undo takes them all back.
 
+### Start screen
+- **The app greets you with an animated start screen** while its engine starts. A click or any key skips it, and it stands still when animations are switched off in Windows.
+
 ## v3.3.0 — Faster, more precise, and fixes problems by itself
 
 ### Tags you can trust

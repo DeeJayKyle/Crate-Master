@@ -89,9 +89,11 @@ def _threads() -> int:
 
 
 def _folder(*needed: str) -> Path | None:
-    for d in (os.environ.get("CRATEMATE_MODELS"), Path(getattr(sys, "_MEIPASS", _SCRIPT_DIR)) / "models",
-              _SCRIPT_DIR / "models", _SCRIPT_DIR / "packaging" / "models", core.CONFIG_DIR / "models"):
-        if d and all(any(Path(d).glob(f)) for f in needed):
+    chosen = os.environ.get("CRATEMATE_MODELS")  # a folder named there is the only one used
+    for d in [chosen] if chosen else (
+            Path(getattr(sys, "_MEIPASS", _SCRIPT_DIR)) / "models",
+            _SCRIPT_DIR / "models", _SCRIPT_DIR / "packaging" / "models", core.CONFIG_DIR / "models"):
+        if all(any(Path(d).glob(f)) for f in needed):
             return Path(d)
     return None
 
