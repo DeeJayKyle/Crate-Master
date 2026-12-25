@@ -1,4 +1,5 @@
 import {
+  ArrowRightLeft,
   CopyMinus,
   FileAudio,
   FileOutput,
@@ -104,6 +105,19 @@ export const TOOLS: ToolDef[] = [
     action: "Make the files",
     steps: ["Takes every track that has been listed.", "Writes the files you ticked, over the ones of last time."],
     safety: "Your music and your tags aren't touched.",
+  },
+  {
+    id: "djay",
+    task: "djay_link",
+    title: "djay Pro link",
+    short: "Magic Cues and other cues from djay Pro, as Serato hot cues.",
+    description: "Copies the cues djay Pro set into your files, where Serato reads them, with their names and colours. djay itself is never changed.",
+    icon: ArrowRightLeft,
+    options: [{ key: "replace", title: "Replace cues I set in Serato", help: "Off: a song with cues of your own keeps them. Cues CrateMate set are replaced either way." }],
+    preview: true,
+    action: "Copy cues",
+    steps: ["In djay, right-click a playlist and choose “Save Magic Cue Points”. Cues that aren't saved are gone when the song leaves the deck.", "CrateMate reads a copy of djay's library and finds the file of each song, also those you played from Serato's crates.", "Up to 8 cues go into each MP3 or FLAC, and a BPM where the file has none."],
+    safety: "Everything can be undone from History.",
   },
   {
     id: "clean-source",

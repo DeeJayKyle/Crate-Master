@@ -50,7 +50,7 @@ export const HUBS: Hub[] = [
   { id: "dashboard", title: "Home", icon: House, pages: ["dashboard"] },
   { id: "add", title: "Add music", icon: WandSparkles, pages: ["autopilot", "watch", "playlists"], inside: ["songs"] },
   { id: "library", title: "Library", icon: Library, pages: ["library", "health"], inside: ["similar", "convert", "clean-source"] },
-  { id: "serato", title: "Cues & crates", icon: Disc3, pages: ["auto-cue", "crates", "backups"] },
+  { id: "serato", title: "Cues & crates", icon: Disc3, pages: ["auto-cue", "crates", "djay", "backups"] },
   { id: "tools", title: "Tools", icon: Wrench, pages: ["rename", "fix-tags", "duplicates", "quality", "exports"] },
   { id: "assistant", title: "Assistant", icon: Bot, pages: ["assistant"] },
 ];

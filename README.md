@@ -216,6 +216,18 @@ Paste a chart or open a CSV to see which songs you have, which are unclear, and 
 - **YouTube and YouTube Music:** public playlists and albums, and DJ mixes whose description has a timed tracklist. No account needed.
 - **Spotify:** create an app on [Spotify's developer page](https://developer.spotify.com/dashboard) (Spotify asks for a Premium account) with the redirect address `http://127.0.0.1:8898/callback`, paste its Client ID in **Playlist links** and sign in. CrateMate asks only for permission to read playlists. Without this, export the playlist as CSV and use **Compare a song list**.
 
+### djay Pro link
+Copies the cues djay Pro set into your files as Serato hot cues, with their names and colours (**Cues & crates → djay Pro link**, or `--djay`).
+
+1. In djay, right-click a playlist in My Collection and choose **Save Magic Cue Points**. Magic Cues that aren't saved are gone when the song leaves the deck.
+2. In CrateMate, choose **Preview**, then **Copy cues**.
+3. Load the song in Serato again to see them.
+
+- djay's library (`Music\djay\djay Media Library`) is read from a copy and never changed.
+- Up to 8 cues for each MP3 or FLAC. Loops, playlists and djay's sections aren't copied, and the key is left to Serato.
+- Cues you set in Serato stay unless you choose to replace them. **Copy new cues by itself** follows djay's changes while Serato is closed.
+- djay's file format isn't documented. When a new version of djay changes it, CrateMate says so and writes nothing. Made with djay Pro 6 for Windows.
+
 ### Watch folders and Autopilot
 While the app is open, folders such as Downloads are checked every 20 seconds, and new songs go through Autopilot by themselves. Your downloads stay where they are. Watching switches itself off if a run fails.
 
@@ -324,6 +336,7 @@ cratemate --tracksense "House/Deep" --cue-preset mix_points --serato-crates
 cratemate --tracksense /path/to/folder --overwrite-cues
 cratemate --rekordbox                          # cues, grids and playlists for Rekordbox
 cratemate --traktor                            # the same for Traktor
+cratemate --djay                               # cues from djay Pro into your files, for Serato
 cratemate --learn-cues "My cued crate"         # learn a preset, then --cue-preset custom
 
 # Library, Serato and crates

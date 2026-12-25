@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.6.0 — Cues from djay Pro
+
+- **djay Pro link**, beside Crate Studio: copies the cues djay Pro set, saved Magic Cues included, into your files as Serato hot cues, with their names and colours.
+- **Finds the right file by its address**, also for songs you played in djay from Serato's own crates. By title, artist and length only when that fails and a single file fits.
+- **Your own Serato cues stay**, unless you ask for them to be replaced. A BPM is only added where the file has none.
+- **Copy new cues by itself** (off at first): follows djay while CrateMate is open and Serato is closed.
+- djay's library is only read, never changed. Everything can be undone from History. On the command line: `cratemate --djay`.
+
 ## v3.5.0 — Fast cues again, a simpler Autopilot, and undo for anything
 
 ### Auto-cue is quick

@@ -47,6 +47,7 @@ from .serato_db import sync_all_databases
 from .tracksense import CUE_PRESETS, auto_cue, custom_cue_presets, learn_magic_cue_preset, quick_listening
 from .playlists import compare_song_list, import_playlist
 from .loudness import tag_loudness
+from .djay import link_djay
 from .exports import export_dj_software
 from .healing import fix_all_tags, link_countries, retry_failed
 from .pipeline import clean_names, import_watched, refresh_own_crates, run_autopilot
@@ -711,6 +712,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--traktor", action="store_true", help="The same as a Traktor .nml file")
     parser.add_argument("--loudness", nargs="*", metavar="PATH",
                         help="Measure loudness and write LUFS and ReplayGain tags")
+    parser.add_argument("--djay", action="store_true",
+                        help="Copy the cues djay Pro set into your files, for Serato (with --overwrite-cues: "
+                             "also over cues of your own)")
     parser.add_argument("--retry-tags", action="store_true",
                         help="Search again for tracks whose tags couldn't be found")
     parser.add_argument("--version", action="version", version=f"CrateMate {VERSION}")
@@ -1045,7 +1049,7 @@ def main(argv: list[str] | None = None):
 
     actions = [name for name, on in (
         ("folder", bool(args.targets)), ("--retry-tags", args.retry_tags),
-        ("--loudness", args.loudness is not None),
+        ("--loudness", args.loudness is not None), ("--djay", args.djay),
         ("--rekordbox/--traktor", (args.rekordbox or args.traktor) and not args.targets),
         ("--fix-tags", args.fix_tags), ("--remove-dupes", args.remove_dupes),
         ("--clean-source", bool(args.clean_source)),
@@ -1190,6 +1194,9 @@ def main(argv: list[str] | None = None):
     try:
         if args.retry_tags:
             retry_failed(args.dry_run)
+            return
+        if args.djay:
+            link_djay(args.dry_run, args.overwrite_cues)
             return
         if args.loudness is not None:
             tag_loudness(args.loudness or [library_dir], args.dry_run, quality=True)

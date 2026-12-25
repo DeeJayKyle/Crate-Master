@@ -433,6 +433,12 @@ export async function setQuickListening(on: boolean) {
   await refresh();
 }
 
+/** Where djay Pro keeps its library ("" when it wasn't found), and whether its cues are copied by themselves. */
+export interface DjayLink {
+  path: string;
+  auto: boolean;
+}
+
 export async function setLookAfter(on: boolean) {
   await engine.call("set_look_after", { on });
   await refresh();
