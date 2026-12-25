@@ -23,7 +23,7 @@ CUES = [[1, 1.5, "Intro", 2], [2, 9.25, "Verse", 10], [3, 20.0, "Chorus", 14]]
 def made(tmp_path_factory):
     d = tmp_path_factory.mktemp("songs")
     return {ext: write(d / f"a.{ext}", tune(3, 12), *args) for ext, args in
-            {"mp3": ("-write_xing", "0"), "info.mp3": (), "flac": (), "m4a": ("-b:a", "128k")}.items()}
+            {"mp3": ("-write_xing", "0"), "info.mp3": (), "flac": (), "m4a": ("-b:a", "128k"), "wav": ()}.items()}
 
 
 @pytest.fixture
@@ -50,8 +50,8 @@ def place(tmp_path, made, monkeypatch):
             s = tmp_path / "_Serato_"
             (s / "Subcrates" / "Party.crate").write_bytes(cm.new_serato_crate([cm._serato_path(f, s) for f in files]))
 
-        def djay(self, *songs):
-            write_library(self.db, [{"cues": CUES, "duration": 12.0, "artist": "Someone", **s} for s in songs])
+        def djay(self, *songs, lists=None):
+            write_library(self.db, [{"cues": CUES, "duration": 12.0, "artist": "Someone", **s} for s in songs], lists)
             cm.djay_database(str(tmp_path / "Music"))
     return Place()
 
@@ -72,10 +72,9 @@ WANTED = [(1, 1.5, "Intro", "#007EFF"), (2, 9.25, "Verse", "#00E586"), (3, 20.0,
 
 
 def test_address_and_code_as_djay_makes_them():
-    # An address and its code from a real library.
-    a = cm.djay_address("D:/MUSIC/Sunnify/Detty Detty/Asake - Forgiveness (MP3 320K).mp3")
-    assert a == "file:///D:/MUSIC/Sunnify/Detty%20Detty/Asake%20-%20Forgiveness%20(MP3%20320K).mp3"
-    assert hashlib.md5(a.encode()).hexdigest() in ("38ae37f9617bb393953f1f47b638c801", "461d2851cc640647d4b303e15b7265dc")
+    a = cm.djay_address("D:/MUSIC/Party & Co/Nova Reyes - Night Signal (MP3 320K).mp3")
+    assert a == "file:///D:/MUSIC/Party%20&%20Co/Nova%20Reyes%20-%20Night%20Signal%20(MP3%20320K).mp3"
+    assert hashlib.md5(a.encode()).hexdigest() == "b4de7a95f5e10beda673b7ae4afe9ae1"
 
 
 def test_records():
@@ -119,19 +118,69 @@ def test_cues_of_the_user_stay_and_cratemates_make_room(place):
     assert cm.link_djay(replace=True)["written"] == 1 and pads(mine) == WANTED
 
 
-def test_what_has_no_place_in_serato(place):
-    f, m4a = place.song("F.mp3"), place.song("M.m4a", "m4a")
+def test_loops_and_what_has_no_place_in_serato(place):
+    f, m4a, wav = place.song("F.mp3"), place.song("M.m4a", "m4a"), place.song("W.wav", "wav")
     place.djay({"title": "F", "addresses": [address(f)], "cues": [*CUES, [4, 5.0, "Loop", 1, 7.0], [9, 6.0, "Ninth", 1]]},
-               {"title": "M", "addresses": [address(m4a)]})
+               {"title": "M", "addresses": [address(m4a)], "cues": [*CUES, [4, 5.0, "Loop", 1, 7.0]]},
+               {"title": "W", "addresses": [address(wav)]})
     n = cm.link_djay()
-    assert pads(f) == WANTED and n["left_out"] == 2 and n["no_place"] == 1
+    loop = [{"slot": 1, "sec": 5.0, "end": 7.0, "name": "Loop", "color": "#27AAE1"}]
+    assert pads(f) == pads(m4a) == WANTED and n["left_out"] == 1 and n["no_place"] == 1
+    assert cm.read_serato_marks(f)[1] == cm.read_serato_marks(m4a)[1] == loop
+    assert cm.link_djay()["same"] == 2
+    mine = [{**loop[0], "sec": 1.0, "name": "Mine"}]
+    cm.save_track(f, loops=mine, overwrite=True)  # a loop of the user stays
+    assert cm.link_djay()["kept"] == 1 and cm.read_serato_marks(f) == (cm.read_serato_cues(f), mine) and pads(f) == WANTED
 
 
-def test_only_a_missing_bpm(place):
-    a, b = place.song("A.mp3"), place.song("B.mp3", bpm=90)
-    place.djay({"title": "A", "addresses": [address(a)], "bpm": 98, "cues": []}, {"title": "B", "addresses": [address(b)], "bpm": 98})
+def test_only_a_missing_bpm_and_key(place):
+    a, b = place.song("A.mp3"), place.song("B.mp3", bpm=90, initial_key="Am")
+    place.djay({"title": "A", "addresses": [address(a)], "bpm": 98, "key": 15, "cues": []},
+               {"title": "B", "addresses": [address(b)], "bpm": 98, "key": 2})
     assert cm.link_djay()["tags"] == 1
-    assert (cm.open_media(a).bpm, cm.open_media(b).bpm) == (98, 90) and not cm.open_media(a).initial_key
+    assert [(cm.open_media(f).bpm, cm.open_media(f).initial_key) for f in (a, b)] == [(98, "Em"), (90, "Am")]
+
+
+def crates(tmp_path):
+    return {f.stem: [r.rpartition("/")[2] for r in cm.parse_serato_crate(f.read_bytes())]
+            for f in (tmp_path / "_Serato_" / "Subcrates").glob("djay*.crate")}
+
+
+def test_playlists_and_history_become_crates(place, tmp_path, monkeypatch):
+    a, b = place.song("A.mp3"), place.song("B.mp3")
+    k = [f"{i:032x}" for i in range(2)]
+
+    def entry(i, **more):
+        return Blob("ADCItem", titleID=Blob("ADCMediaItemTitleID", uuid=k[i], title="x"), **more)
+    root = "mediaItemPlaylist-root"
+    lists = {"mediaItemPlaylists": {
+        root: Blob("P", uuid=root, name="Playlists", type=1, childUUIDs=["dir", "smart"]),
+        "dir": Blob("P", uuid="dir", name="Party: 1", parentUUID=root, type=1, childUUIDs=["by-entry", "by-key", "back"]),
+        "by-entry": Blob("P", uuid="by-entry", name="Entries", parentUUID="dir", type=0, itemUUIDs=["e1", "e0"]),
+        "by-key": Blob("P", uuid="by-key", name="Keys", parentUUID="dir", type=0, songs=[k[0]]),
+        "back": Blob("P", uuid="back", name="Back", parentUUID="dir", type=0),
+        "smart": Blob("P", uuid="smart", name="Smart", parentUUID=root, type=2, filterSet=Blob("F", uuid="f"))},
+        "mediaItemPlaylistItems": {"e0": entry(0), "e1": entry(1), "e2": entry(1, playlistUUID="back")},
+        "historySessions": {"h": Blob("S", uuid="h", startDate=819897291.5, itemUUIDs=["s0", "s1", "s0"])},
+        "historySessionItems": {"s0": entry(0, sessionUUID="h"), "s1": entry(1, sessionUUID="h")}}
+    place.djay({"title": "A", "addresses": [address(a)]}, {"title": "B", "addresses": [address(b)], "cues": []}, lists=lists)
+    assert cm.read_djay_library(place.db)["empty"] == ["Smart"]
+    assert cm.link_djay(dry_run=True)["crates"] == 4 and not crates(tmp_path)
+
+    monkeypatch.setattr(cm, "serato_running", lambda: True)  # cues go in, crates wait
+    assert (n := cm.link_djay())["written"] == 1 and n["crates"] == 0 and not crates(tmp_path)
+    cm.set_djay_auto(True)
+    os.utime(place.db, (time.time() - 60,) * 2)
+    assert cm.djay_has_news()
+    monkeypatch.setattr(cm, "serato_running", lambda: False)
+    assert cm.link_djay(auto=True)["crates"] == 4 and not cm.djay_has_news()
+    got = crates(tmp_path)
+    history = next(x for x in got if x.startswith("djay%%History%%2026-12-2"))
+    assert got.pop(history) == ["A.mp3", "B.mp3"]
+    assert got == {"djay%%Party- 1%%Entries": ["B.mp3", "A.mp3"], "djay%%Party- 1%%Keys": ["A.mp3"], "djay%%Party- 1%%Back": ["B.mp3"]}
+    cm.undo_last_operation(yes=True)
+    assert not crates(tmp_path) and cm.link_djay(auto=True)["crates"] == 0  # what was undone stays that way
+    assert cm.link_djay(crates=False)["crates"] == 0
 
 
 def test_mp3_with_an_info_frame_is_50_ms_later(place):

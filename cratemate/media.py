@@ -37,7 +37,8 @@ _NAMES = {"artist": ("ARTIST",), "title": ("TITLE",), "album": ("ALBUM",),
           "year": ("DATE", "DATE_RELEASED", "YEAR"), "comments": ("COMMENT", "DESCRIPTION"),
           "bpm": ("BPM", "TBPM"), "initial_key": ("INITIALKEY", "INITIAL_KEY", "KEY"),
           "mood": ("MOOD",), "lufs": ("LUFS",), "rg_track_gain": ("REPLAYGAIN_TRACK_GAIN",),
-          "rg_track_peak": ("REPLAYGAIN_TRACK_PEAK",), "cratemate": ("CRATEMATE",)}
+          "rg_track_peak": ("REPLAYGAIN_TRACK_PEAK",), "cratemate": ("CRATEMATE",),
+          "serato_markers": ("SERATO_MARKERS_V2",)}  # hot cues, in an MKV or WebM
 _NUMBERS = {"bpm", "rg_track_gain", "rg_track_peak"}
 _AVI = {"artist", "title", "album", "genre", "year", "comments"}  # all that fits in one
 _lock = threading.Lock()

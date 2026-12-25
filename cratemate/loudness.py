@@ -14,11 +14,11 @@ from .safety import alone, reading
 from .core import (
     _hold,
     C_DIM, C_GREEN, C_RESET, C_YELLOW, FORMAT_RANK, _SUBPROCESS_FLAGS, _end_progress, _report,
-    _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint, find_audio_files,
+    _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint,
 )
 from .media import open_media
 from .undo import UndoLog, _save_undo, tag_snapshot
-from .db import catalog, save_catalog_cache
+from .db import _music_files, catalog, save_catalog_cache
 from .audio_quality import (
     CUTOFF_TO_BITRATE, LOSSLESS_EXTENSIONS, _check_numpy, classify_quality, detect_spectral_cutoff,
 )
@@ -178,7 +178,7 @@ def tag_loudness(targets: list[str | Path], dry_run: bool = False, quality: bool
         raise ValueError(f"FFmpeg not found. {ffmpeg_install_hint()}")
     files: list[Path] = []
     for t in map(Path, targets):
-        files += [t] if t.is_file() else find_audio_files(t)
+        files += [t] if t.is_file() else _music_files(t)
     files = list(dict.fromkeys(files))
     if not files:
         print("  No audio files found")

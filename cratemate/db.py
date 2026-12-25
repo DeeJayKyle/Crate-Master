@@ -374,7 +374,7 @@ def _read_track(path: Path, folder: Path, serato: dict | None = None) -> dict:
         row["error"] = str(e)[:200] or e.__class__.__name__
     if path.suffix.lower() in SERATO_CUE_EXTENSIONS and not row["error"]:
         try:
-            raw = _RawTags(path).get("Serato Markers2")
+            raw = _RawTags(path, mf).get("Serato Markers2")
             entries = parse_serato_markers2(raw) if raw else []
             row["cues"] = json.dumps(serato_cues_from(entries))
             color = next((d[1:4].hex().upper() for n, d in entries if n == "COLOR"), "")

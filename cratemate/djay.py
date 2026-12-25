@@ -1,4 +1,5 @@
-"""djay Pro link: the cues djay Pro set, written into the files as Serato hot cues.
+"""djay Pro link: the cues djay Pro set, written into the files as Serato hot cues, and its
+playlists and history as crates.
 
 djay keeps cues in a database of its own, never in the files. That database is only
 ever read, from a copy. The way its records ("TSAF") are laid out and the 50 ms between
@@ -15,21 +16,23 @@ import struct
 import tempfile
 import time
 import urllib.parse
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .core import (
-    AUDIO_EXTENSIONS, C_DIM, C_GREEN, C_RESET, C_YELLOW, CONFIG_DIR, _clean_path_input, _end_progress,
+    C_DIM, C_GREEN, C_RESET, C_YELLOW, CONFIG_DIR, _clean_path_input, _end_progress,
     _hold, _path_key, _report, _start_progress, get_library_dir, load_config, save_config,
 )
 from .safety import _write_atomic
-from .media import open_media
+from .media import MUSIC_EXTENSIONS, open_media
 from .undo import UndoLog, _save_undo
 from .db import _TRACK_SELECT, _db, catalog, save_catalog_cache
 from .dj_export import (
-    SERATO_CUE_EXTENSIONS, _drive_root, find_serato_dirs, parse_serato_crate, read_serato_cues,
-    save_track,
+    NOT_IN_SERATO, SERATO_CUE_EXTENSIONS, _drive_root, export_serato_crates, find_serato_dirs, parse_serato_crate,
+    read_serato_marks, save_track,
 )
 from .serato_db import serato_library_index
+from .crate_manager import _crate_part
 from .tracksense import (
     _WROTE_PREFIX, _clock, _places, _remember_audio, _sound_of, _tracksense_cached, note_our_cues, section_colors,
     section_label,
@@ -38,6 +41,11 @@ from .tracksense import (
 DJAY_DONE_FILE = CONFIG_DIR / "djay_link.json"  # what was copied, so that nothing is copied twice
 _COLORS = {2: "#007EFF", 5: "#D12AB5", 10: "#00E586", 13: "#F25100", 14: "#FF3377"}  # as djay draws them
 _PADS = ("#CC0000", "#CC8800", "#0000CC", "#CCCC00", "#00CC00", "#CC00CC", "#00CCCC", "#8800CC")
+_LOOP = "#27AAE1"  # the colour Serato gives a loop
+# djay numbers keys from C in half tones, each major followed by its relative minor. The names djay's own
+# search list has for 12,000 songs say so.
+_KEYS = ("C", "Am", "Db", "Bbm", "D", "Bm", "Eb", "Cm", "E", "C#m", "F", "Dm", "Gb", "Ebm", "G", "Em", "Ab", "Fm",
+         "A", "F#m", "Bb", "Gm", "B", "G#m")
 _EARLY = 0.05  # s: djay skips the silent first frame of these MP3s, Serato plays it
 
 
@@ -145,9 +153,11 @@ def _changed_at(db: Path) -> int:
     return max((f.stat().st_mtime_ns for s in ("", "-wal") if (f := db.with_name(db.name + s)).exists()), default=0)
 
 
-def read_djay_library(db: Path) -> list[dict]:
-    """The songs djay has cues or a tempo for: [{title, artist, duration, addresses, bpm,
-    cues, left_out}]. Reads a copy, so djay may be open."""
+def read_djay_library(db: Path) -> dict:
+    """What djay knows, read from a copy, so djay may be open:
+    "songs", those it has cues, a tempo or a key for: [{title, artist, duration, addresses, bpm, key,
+    cues, loops, left_out}]; "crates": [(crate name, [song])] for its playlists and history; and
+    "empty", the playlists no songs were found in (smart ones hold a search, not songs)."""
     with tempfile.TemporaryDirectory(prefix="cratemate-djay-", ignore_cleanup_errors=True) as tmp:
         for suffix in ("", "-wal"):
             if (f := db.with_name(db.name + suffix)).exists():
@@ -158,23 +168,67 @@ def read_djay_library(db: Path) -> list[dict]:
                 return con.execute(f"SELECT key, data FROM database2 WHERE collection=?{more}", (kind, *args))
             user = _decode(rows("mediaItemUserData", " AND instr(data, ?) > 0", (b"cuePoints",)))
             heard = _decode(rows("mediaItemAnalyzedData"))
+            playlists, sessions = _decode(rows("mediaItemPlaylists")), _decode(rows("historySessions"))
+            items = _decode(con.execute("SELECT key, data FROM database2 WHERE collection='historySessionItems' OR "
+                                        "(collection LIKE 'mediaItemPlaylist%' AND collection<>'mediaItemPlaylists')"))
+            known = {k for (k,) in con.execute("SELECT key FROM database2 WHERE collection='localMediaItemLocations'")}
+            lists = _song_lists(playlists, sessions, items, known)
             wanted = user.keys() | heard.keys()
-            where = _decode((k, d) for k, d in rows("localMediaItemLocations") if k in wanted)
+            listed = {k for _, keys in lists for k in keys}
+            where = _decode((k, d) for k, d in rows("localMediaItemLocations") if k in wanted or k in listed)
         except sqlite3.Error as e:
             raise ValueError(f"djay's library couldn't be read ({e}). Close djay and try again.") from None
         finally:
             con.close()
-    out = []
+    songs = {}
     for k, place in where.items():
         name = next((t for t in place.get("titleIDs") or [] if isinstance(t, dict)), {})
         h, points = heard.get(k, {}), (user.get(k) or {}).get("cuePoints") or []
-        bpm = h.get("manualBPM", h.get("bpm"))
-        cues = [c for c in map(_cue, points) if c]
-        out.append({
+        bpm, key = h.get("manualBPM", h.get("bpm")), h.get("manualKeySignatureIndex", h.get("keySignatureIndex"))
+        cues, loops = _marks(points)
+        songs[k] = {
             "title": name.get("title") or "", "artist": name.get("artist") or "", "duration": name.get("duration"),
             "addresses": [a for a in place.get("sourceURIs") or [] if isinstance(a, str)],
             "bpm": float(bpm) if isinstance(bpm, (int, float)) and bpm > 0 else None,
-            "cues": sorted(cues, key=lambda c: c["slot"]), "left_out": len(points) - len(cues)})
+            "key": _KEYS[key] if type(key) is int and 0 <= key < 24 else None,
+            "cues": cues, "loops": loops, "left_out": len(points) - len(cues) - len(loops)}
+    return {"songs": [s for k, s in songs.items() if k in wanted],
+            "crates": [(name, [songs[k] for k in keys if k in songs]) for name, keys in lists if keys],
+            "empty": [name.split("%%")[-1] for name, keys in lists if not keys]}
+
+
+def _song_lists(playlists: dict, sessions: dict, items: dict, known: set) -> list[tuple[str, list[str]]]:
+    """[(crate name, keys of its songs)]. A history session names its entries, and each entry its
+    song. How a playlist does it isn't documented, so each way that leads to a real song is
+    followed: a song's key, or an entry that names one, listed in the playlist or pointing to it."""
+    def song(x) -> str | None:
+        if isinstance(x, dict):
+            t = x.get("titleID") or next(iter(x.get("titleIDs") or []), None)
+            x = t.get("uuid") if isinstance(t, dict) else x.get("uuid")
+        elif isinstance(x, str) and x not in known and x in items:
+            return song(items[x])
+        return x if isinstance(x, str) and x in known else None
+
+    def songs_of(record: dict, uuid: str) -> list[str]:
+        out = [song(x) for k, v in record.items() if isinstance(v, list) and k != "childUUIDs" for x in v]
+        out += [song(i) for i in items.values() if uuid in (v for k, v in i.items() if k != "uuid" and isinstance(v, str))]
+        return list(dict.fromkeys(filter(None, out)))
+
+    out = []
+    for k, p in playlists.items():
+        if k == "mediaItemPlaylist-root" or not p.get("name") or "childUUIDs" in p:
+            continue  # a folder is part of the names of what is in it
+        names, up = [_crate_part(p["name"])], p.get("parentUUID")
+        while up in playlists and up != "mediaItemPlaylist-root" and len(names) < 20:
+            names.append(_crate_part(playlists[up].get("name") or "Folder"))
+            up = playlists[up].get("parentUUID")
+        out.append(("%%".join(["djay", *reversed(names)]), songs_of(p, k)))
+    for s in sessions.values():
+        if isinstance(s.get("startDate"), float):  # seconds since 2001
+            at = (datetime(2001, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=s["startDate"])).astimezone()
+            keys = [song(x) for x in s.get("itemUUIDs") or []]
+            if any(keys):
+                out.append((f"djay%%History%%{at:%Y-%m-%d %H.%M}", list(dict.fromkeys(filter(None, keys)))))
     return out
 
 
@@ -190,19 +244,26 @@ def _decode(rows) -> dict[str, dict]:
     return out
 
 
-def _cue(c) -> dict | None:
-    """A hot cue as Serato has them; None for a loop or a ninth cue, which have no place there."""
-    if not isinstance(c, dict):
-        return None
-    slot, sec, end = c.get("number"), c.get("time"), c.get("endTime")
-    if not isinstance(slot, int) or not 1 <= slot <= 8 or not isinstance(sec, float) or not 0 <= sec < 86400:
-        return None
-    if isinstance(end, float) and end > sec:
-        return None
-    name, color = c.get("comment") or "", c.get("color")
-    if not (isinstance(color, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", color)):
-        color = _COLORS.get(c.get("colorIndex")) or section_colors().get(section_label(name)) or _PADS[slot - 1]
-    return {"slot": slot, "sec": sec, "name": name, "color": color.upper()}
+def _marks(points: list) -> tuple[list[dict], list[dict]]:
+    """djay's cue points as Serato's hot cues and loops: up to 8 of each. A point with an end is a loop."""
+    cues, loops = {}, []
+    for c in points:
+        if not isinstance(c, dict):
+            continue
+        slot, sec, end = c.get("number"), c.get("time"), c.get("endTime")
+        if not isinstance(slot, int) or not isinstance(sec, float) or not 0 <= sec < 86400:
+            continue
+        name, color = c.get("comment") or "", c.get("color")
+        if isinstance(end, float) and end > sec:
+            if len(loops) < 8:
+                loops.append({"slot": len(loops) + 1, "sec": sec, "end": end, "name": name, "color": _LOOP})
+            continue
+        if not 1 <= slot <= 8 or slot in cues:
+            continue
+        if not (isinstance(color, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", color)):
+            color = _COLORS.get(c.get("colorIndex")) or section_colors().get(section_label(name)) or _PADS[slot - 1]
+        cues[slot] = {"slot": slot, "sec": sec, "name": name, "color": color.upper()}
+    return [cues[k] for k in sorted(cues)], loops
 
 
 # ── which file is it? ──
@@ -299,9 +360,9 @@ def set_djay_auto(on: bool) -> dict:
 def _done() -> dict:
     try:
         d = json.loads(DJAY_DONE_FILE.read_text(encoding="utf-8"))
-        return {"read": int(d["read"]), "files": dict(d["files"])}
+        return {"read": int(d["read"]), "files": dict(d["files"]), "crates": dict(d.get("crates") or {})}
     except (OSError, ValueError, KeyError, TypeError):
-        return {"read": 0, "files": {}}
+        return {"read": 0, "files": {}, "crates": {}}
 
 
 def djay_has_news() -> bool:
@@ -314,7 +375,8 @@ def djay_has_news() -> bool:
 
 def _same(a: list[dict], b: list[dict]) -> bool:
     return len(a) == len(b) and all(
-        x["slot"] == y["slot"] and abs(x["sec"] - y["sec"]) < 0.002 and x["name"] == y["name"]
+        x["slot"] == y["slot"] and abs(x["sec"] - y["sec"]) < 0.002
+        and abs(x.get("end", 0) - y.get("end", 0)) < 0.002 and x["name"] == y["name"]
         and x["color"] == y["color"] for x, y in zip(a, b))
 
 
@@ -325,9 +387,9 @@ def _is_ours(f: Path, cues: list[dict]) -> bool:
         a[0] == b[0] and abs(a[1] - b[1]) <= 0.11 for a, b in zip(note["cues"], _places(cues)))
 
 
-def link_djay(dry_run: bool = False, replace: bool = False, auto: bool = False) -> dict:
-    """Write djay's cues into the files, and its tempo where a file has none.
-    The key is left to Serato: how djay notes minor keys isn't certain.
+def link_djay(dry_run: bool = False, replace: bool = False, auto: bool = False, crates: bool = True) -> dict:
+    """Write djay's cues and loops into the files, its tempo and key where a file has none, and
+    make crates of its playlists and history (``crates``).
 
     Cues the user set in Serato stay, unless ``replace``. ``auto``: only what changed in djay
     since the last time, so what was undone or changed in Serato afterwards stays that way."""
@@ -335,31 +397,33 @@ def link_djay(dry_run: bool = False, replace: bool = False, auto: bool = False) 
     if not db:
         raise ValueError("djay Pro's library wasn't found. Choose the folder “djay” that is in your Music folder.")
     changed = _changed_at(db)
-    songs, files, done = read_djay_library(db), _Files(), _done()
-    print(f"\n  djay Pro: cues for {sum(bool(s['cues']) for s in songs)} song(s)  {C_DIM}{db}{C_RESET}")
-    count = dict.fromkeys(("written", "same", "kept", "tags", "missing", "no_place", "failed"), 0)
+    got, files, done = read_djay_library(db), _Files(), _done()
+    songs = got["songs"]
+    print(f"\n  djay Pro: cues for {sum(bool(s['cues'] or s['loops']) for s in songs)} song(s)  {C_DIM}{db}{C_RESET}")
+    count = dict.fromkeys(("written", "same", "kept", "tags", "missing", "no_place", "failed", "video"), 0)
     undo: list[dict] = UndoLog("djay Pro link")
-    finished = False
+    finished, made, crate_error = False, [], ""
     progress = _start_progress(len(songs), "Copying cues from djay")
     try:
         for i, song in enumerate(songs, 1):
             _hold()
             title = " - ".join(filter(None, (song["artist"], song["title"])))
             progress.update(i, title[:40])
-            found = [f for f in files.find(song) if f.suffix.lower() in AUDIO_EXTENSIONS]
-            if not found and song["cues"]:
+            found = [f for f in files.find(song) if f.suffix.lower() in MUSIC_EXTENSIONS]
+            if not found and (song["cues"] or song["loops"]):
                 count["missing"] += 1
-                _report("djay_song", file=title, status="missing", cues=song["cues"], error="", tags=[])
+                _report("djay_song", file=title, status="missing", cues=song["cues"], loops=song["loops"], error="", tags=[])
             for f in found:
-                mark = hashlib.sha1(json.dumps([song["cues"], song["bpm"]]).encode()).hexdigest()  # noqa: S324
+                what = [song["cues"], song["loops"], song["bpm"], song["key"]]
+                mark = hashlib.sha1(json.dumps(what).encode()).hexdigest()  # noqa: S324
                 if auto and done["files"].get(_path_key(str(f))) == mark:
                     continue
-                status, tags, cues, error = "failed", {}, song["cues"], ""
+                status, tags, error = "failed", {}, ""
+                late = _EARLY if starts_with_info_frame(f) else 0
+                cues, loops = ([{**c, **{k: round(c[k] + late, 3) for k in ("sec", "end") if k in c}} for c in song[x]]
+                               for x in ("cues", "loops"))
                 try:
-                    if starts_with_info_frame(f):
-                        cues = [{**c, "sec": c["sec"] + _EARLY} for c in cues]
-                    cues = [{**c, "sec": round(c["sec"], 3)} for c in cues]
-                    status, tags, action = _copy(f, song, cues, replace, dry_run)
+                    status, tags, action = _copy(f, song, cues, loops, replace, dry_run)
                     if action:
                         undo.append(action)
                     if not dry_run:
@@ -370,12 +434,15 @@ def link_djay(dry_run: bool = False, replace: bool = False, auto: bool = False) 
                 count["tags"] += bool(tags)
                 if status:
                     count[status] += 1
+                    count["video"] += status in ("written", "same") and f.suffix.lower() in NOT_IN_SERATO
                 if status == "written":
-                    print(f"  {f.name}\n    {C_DIM}{', '.join(f'''{c['slot']} {c['name']} {_clock(c['sec'])}''' for c in cues)}{C_RESET}")
+                    print(f"  {f.name}\n    {C_DIM}{', '.join(f'''{c['slot']} {c['name']} {_clock(c['sec'])}''' for c in cues + loops)}{C_RESET}")
                 if status or tags:
-                    _report("djay_song", path=str(f), file=f.name, status=status or "tags", cues=cues, error=error,
-                            tags=list(tags))
-        finished = True
+                    _report("djay_song", path=str(f), file=f.name, status=status or "tags", cues=cues, loops=loops,
+                            error=error, tags=list(tags))
+        if crates:
+            made, crate_error = _crates(got["crates"], files, done, dry_run, auto, undo)
+        finished = not crate_error  # it comes back for the crates when Serato is closed
     finally:
         _end_progress(progress)
         save_catalog_cache()
@@ -386,35 +453,67 @@ def link_djay(dry_run: bool = False, replace: bool = False, auto: bool = False) 
         if undo:
             _save_undo("djay Pro link", undo)
     left_out = sum(s["left_out"] for s in songs)
-    _report("djay_done", **count, left_out=left_out, dry_run=dry_run)
+    result = {**count, "left_out": left_out, "crates": len(made)}
+    _report("djay_done", **{**result, "crates": made}, crate_error=crate_error, empty=got["empty"] if crates else [], dry_run=dry_run)
     print(f"\n  {C_GREEN}{'Would write' if dry_run else 'Wrote'} the cues of {count['written']} file(s){C_RESET}, "
           f"{count['same']} had them already, {count['kept']} kept their own")
-    for n, text in ((count["tags"], "got a missing BPM"), (count["missing"], "song(s) whose file wasn't found"),
-                    (count["no_place"], "file(s) of a type that can't hold Serato cues (only MP3 and FLAC do)"),
-                    (count["failed"], "failed"), (left_out, "loop(s) or cues after the 8th left out")):
+    for n, text in ((count["tags"], "got a missing BPM or key"), (count["missing"], "song(s) whose file wasn't found"),
+                    (count["no_place"], "file(s) of a type that can't hold cues"),
+                    (count["video"], "MKV or WebM video(s): Serato can't open those. --convert-videos makes MP4s of them"),
+                    (count["failed"], "failed"), (left_out, "loop(s) or cues after the 8th left out"),
+                    (len(made), "crate(s) filled")):
         if n:
             print(f"  {n} {text}")
-    return {**count, "left_out": left_out}
+    if crate_error:
+        print(f"  {C_YELLOW}No crates yet: {crate_error}{C_RESET}")
+    return result
 
 
-def _copy(f: Path, song: dict, cues: list[dict], replace: bool, dry_run: bool) -> tuple[str, dict, dict | None]:
+def _crates(lists: list, files: _Files, done: dict, dry_run: bool, auto: bool, undo: list) -> tuple[list[dict], str]:
+    """djay's playlists and history as crates: ([{name, added, total}], why it didn't work)."""
+    members, marks = {}, {}
+    for name, songs in lists:
+        paths = [f for s in songs for f in files.find(s)[:1] if f.suffix.lower() not in NOT_IN_SERATO]
+        mark = hashlib.sha1(json.dumps([str(f) for f in paths]).encode()).hexdigest()  # noqa: S324
+        if paths and not (auto and done["crates"].get(name) == mark):
+            members[name] = [*members.get(name, []), *paths]
+            marks[name] = mark
+    if not members:
+        return [], ""
+    try:
+        plan = export_serato_crates(members, get_library_dir(), dry_run, undo, reason="djay Pro link")
+    except (OSError, ValueError) as e:
+        return [], str(e)
+    if not dry_run:
+        done["crates"].update(marks)
+    return [{"name": c["crate"], "added": c["added"], "total": c["total"]} for c in plan if c["added"]], ""
+
+
+def _copy(f: Path, song: dict, cues: list[dict], loops: list[dict], replace: bool, dry_run: bool) -> tuple[str, dict, dict | None]:
     """One file: (what became of its cues, tags it gets, undo action)."""
     mf = open_media(f)
     tags = {}
     if song["bpm"] and not mf.bpm:
         tags["bpm"] = round(song["bpm"])
-    status = ""
-    if cues and f.suffix.lower() not in SERATO_CUE_EXTENSIONS:
+    if song["key"] and not mf.initial_key:
+        tags["initial_key"] = song["key"]
+    status, new_cues, new_loops = "", None, None
+    if (cues or loops) and f.suffix.lower() not in SERATO_CUE_EXTENSIONS:
         status = "no_place"
-    elif cues:
-        there = read_serato_cues(f)
-        status = "same" if _same(there, cues) else "kept" if there and not replace and not _is_ours(f, there) else "written"
+    elif cues or loops:
+        there, looped = read_serato_marks(f)
+        if cues and not _same(there, cues) and (not there or replace or _is_ours(f, there)):
+            new_cues = cues
+        if loops and not _same(looped, loops) and (not looped or replace):
+            new_loops = loops
+        kept = cues and not new_cues and not _same(there, cues) or loops and not new_loops and not _same(looped, loops)
+        status = "written" if new_cues or new_loops else "kept" if kept else "same"
     if dry_run or not (tags or status == "written"):
         return status, tags, None
     key = _tracksense_cached(f)[0]
-    result, action = save_track(f, tags, cues if status == "written" else None, overwrite=True)
+    result, action = save_track(f, tags, new_cues, overwrite=True, loops=new_loops)
     if action:
         _remember_audio(f, key)  # new tags, same sound
-    if result == "written":
+    if result == "written" and new_cues:
         note_our_cues(f, cues)
     return status, tags, action

@@ -14,13 +14,13 @@ from . import core, dsp, neural, structure
 from .core import (
     AUDIO_EXTENSIONS, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress,
     _path_key, _report, _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint,
-    find_audio_files, get_library_dir, load_config, save_config,
+    get_library_dir, load_config, save_config,
 )
 from .media import REMUXED, VIDEO_EXTENSIONS, content_id, open_media, sound_hash
 from .safety import alone, reading
 from .undo import UndoLog, _save_undo
 from .loudness import known_loudness
-from .db import TRACKSENSE_CACHE_PREFIX, camelot_key, catalog, save_catalog_cache, user_mood
+from .db import TRACKSENSE_CACHE_PREFIX, _music_files, camelot_key, catalog, save_catalog_cache, user_mood
 from .crate_manager import axis_crates_for
 from .genres import artist_country, split_country_genre
 from .moods import classify_mood, mood_named
@@ -1405,7 +1405,7 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
         files = list({_path_key(str(f)): f for t in targets
                       for f in resolve_cue_targets(t, library_dir)}.values())
     else:
-        files = find_audio_files(library_dir)
+        files = _music_files(library_dir)
     skip = {_path_key(str(p)) for p in exclude or ()}
     files = [f for f in files if _path_key(str(f)) not in skip]
     if not files:

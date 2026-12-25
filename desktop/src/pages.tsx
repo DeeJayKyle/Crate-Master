@@ -146,7 +146,7 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
   const start = (dry: boolean) => {
     const options: Record<string, unknown> = { dry_run: dry };
     for (const o of tool.options ?? []) {
-      options[o.key] = !!opts[o.key] && missing(o.needs, app).length === 0;
+      options[o.key] = !!(opts[o.key] ?? o.default) && missing(o.needs, app).length === 0;
     }
     if (tool.folder) {
       const f = folder.trim();
@@ -212,7 +212,7 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
                 key={o.key}
                 title={o.title}
                 help={o.help}
-                on={!!opts[o.key] && miss.length === 0}
+                on={!!(opts[o.key] ?? o.default) && miss.length === 0}
                 disabled={miss.length > 0}
                 onChange={(v) => setOpts({ ...opts, [o.key]: v })}
                 badge={

@@ -172,7 +172,8 @@ TASKS = {
         bool(o.get("dry_run"))), "Export for DJ software"),
     "tracksense_analyze": (lambda o: _task_tracksense(o, True), "Auto-cue"),
     "tracksense_apply": (lambda o: _task_tracksense(o, bool(o.get("dry_run"))), "Auto-cue"),
-    "djay_link": (lambda o: cm.link_djay(bool(o.get("dry_run")), bool(o.get("replace")), bool(o.get("auto"))), "djay Pro link"),
+    "djay_link": (lambda o: cm.link_djay(bool(o.get("dry_run")), bool(o.get("replace")), bool(o.get("auto")),
+                                         o.get("crates") is not False), "djay Pro link"),
     "tracksense_learn_preset": (lambda o: cm.learn_magic_cue_preset(
         o.get("source") or "", str(o.get("name") or ""), _library(o)), "Learn cue preset"),
     "import": (_task_import, "Import"),
@@ -187,6 +188,8 @@ TASKS = {
         _library(o), bool(o.get("dry_run")), keep_original=bool(o.get("keep")),
         convert_cued=bool(o.get("cued"))),
         "Convert FLAC to MP3"),
+    "convert_videos": (lambda o: cm.batch_convert_videos(
+        _library(o), bool(o.get("dry_run")), keep_original=bool(o.get("keep"))), "Convert videos to MP4"),
     "ai_genres": (lambda o: cm.ai_genre_tag(
         _library(o), bool(o.get("dry_run")), organize=bool(o.get("organize"))),
         "AI genre tagging"),
@@ -258,12 +261,12 @@ UNCANCELLABLE = {"undo", "empty_trash", "serato_restore", "crate_create", "crate
 
 # Long work that goes on by itself after a crash, a power cut or a closed window.
 RESUMABLE = {"look_after", "autopilot", "watch_import", "retry_failed", "loudness", "dj_exports", "tracksense_apply", "import",
-             "fix_tags", "dedup", "convert_flac", "ai_genres", "clean_names", "batch_rename", "scan", "clean_source",
+             "fix_tags", "dedup", "convert_flac", "convert_videos", "ai_genres", "clean_names", "batch_rename", "scan", "clean_source",
              "crate_repair_missing", "folders_to_crates", "crates_to_folders", "moods", "sound", "link_countries"}
 
 # After these the library says something else, and the crates CrateMate made follow at once.
 CHANGES_LIBRARY = {"look_after", "scan", "edit_tags", "settle_tags", "fix_tags", "retry_failed", "ai_genres", "batch_rename", "moods",
-                   "autopilot", "watch_import", "import", "dedup", "convert_flac", "tracksense_apply", "djay_link", "clean_names", "undo", "link_countries"}
+                   "autopilot", "watch_import", "import", "dedup", "convert_flac", "convert_videos", "tracksense_apply", "djay_link", "clean_names", "undo", "link_countries"}
 
 
 class Engine:

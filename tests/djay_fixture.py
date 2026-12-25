@@ -41,7 +41,7 @@ def encode(blob: Blob) -> bytes:
         elif isinstance(v, str):
             text(v)
         elif isinstance(v, float):
-            number(0x13, "f", v)
+            number(0x14, "d", v) if v > 1e6 else number(0x13, "f", v)  # a date
         elif isinstance(v, int):
             out.extend((0x0F, v))
         else:
@@ -52,8 +52,9 @@ def encode(blob: Blob) -> bytes:
     return bytes(out)
 
 
-def write_library(db: Path, songs: list[dict]) -> Path:
-    """songs: title, artist, duration, addresses, cues [[slot, sec, name, colour number, end]], bpm."""
+def write_library(db: Path, songs: list[dict], lists: dict | None = None) -> Path:
+    """songs: title, artist, duration, addresses, cues [[slot, sec, name, colour number, end]], bpm, key (djay's
+    number). ``lists``: {collection: {key: record}} besides them; song n has the key f"{n:032x}"."""
     db = Path(db)
     db.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(db)
@@ -67,9 +68,12 @@ def write_library(db: Path, songs: list[dict]) -> Path:
         records = {"localMediaItemLocations": Blob("ADCMediaItemLocation", uuid=key, titleIDs=[name], sourceURIs=s.get("addresses", [])),
                    "mediaItemUserData": Blob("ADCMediaItemUserData", uuid=key, titleIDs=[name], cuePoints=cues or None)}
         if s.get("bpm"):
-            records["mediaItemAnalyzedData"] = Blob("ADCMediaItemAnalyzedData", uuid=key, bpm=float(s["bpm"]))
+            records["mediaItemAnalyzedData"] = Blob("ADCMediaItemAnalyzedData", uuid=key, bpm=float(s["bpm"]), keySignatureIndex=s.get("key"))
         con.executemany("INSERT INTO database2 (collection, key, data) VALUES (?, ?, ?)",
                         [(k, key, encode(r)) for k, r in records.items()])
+    for kind, records in (lists or {}).items():
+        con.executemany("INSERT INTO database2 (collection, key, data) VALUES (?, ?, ?)",
+                        [(kind, k, encode(r)) for k, r in records.items()])
     con.commit()
     con.close()
     return db

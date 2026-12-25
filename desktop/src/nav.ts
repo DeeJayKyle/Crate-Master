@@ -51,7 +51,7 @@ export const HUBS: Hub[] = [
   { id: "add", title: "Add music", icon: WandSparkles, pages: ["autopilot", "watch", "playlists"], inside: ["songs"] },
   { id: "library", title: "Library", icon: Library, pages: ["library", "health"], inside: ["similar", "convert", "clean-source"] },
   { id: "serato", title: "Cues & crates", icon: Disc3, pages: ["auto-cue", "crates", "djay", "backups"] },
-  { id: "tools", title: "Tools", icon: Wrench, pages: ["rename", "fix-tags", "duplicates", "quality", "exports"] },
+  { id: "tools", title: "Tools", icon: Wrench, pages: ["rename", "fix-tags", "duplicates", "quality", "videos", "exports"] },
   { id: "assistant", title: "Assistant", icon: Bot, pages: ["assistant"] },
 ];
 export const FOOT: Hub[] = [
@@ -82,7 +82,7 @@ EVERY_PAGE.find((p) => p.id === "auto-cue")!.tasks = ["tracksense_analyze", "tra
 export const pageById = (id: string) => EVERY_PAGE.find((p) => p.id === id);
 export const pageOfTask = (task: string) => EVERY_PAGE.find((p) => p.tasks?.includes(task))?.id ?? TOOLS.find((t) => t.task === task)?.id;
 
-const SHORT: Record<string, string> = { library: "Tracks", health: "Health", "settings/genres": "Genres & countries", backups: "Backups", "auto-cue": "Auto-Cue", convert: "FLAC to MP3", "clean-source": "Clean up downloads", songs: "Compare a list", quality: "Sound quality" };
+const SHORT: Record<string, string> = { library: "Tracks", health: "Health", "settings/genres": "Genres & countries", backups: "Backups", "auto-cue": "Auto-Cue", convert: "FLAC to MP3", videos: "Videos to MP4", "clean-source": "Clean up downloads", songs: "Compare a list", quality: "Sound quality" };
 export const tabName = (id: string) => SHORT[id] ?? pageById(id)?.title ?? id;
 
 /** Links at the end of a page: what people often do next. */
@@ -90,7 +90,7 @@ export const RELATED: Record<string, string[]> = {
   autopilot: ["history", "library"],
   playlists: ["songs", "crates"],
   songs: ["playlists", "autopilot"],
-  health: ["fix-tags", "duplicates", "convert", "clean-source"],
+  health: ["fix-tags", "duplicates", "convert", "videos", "clean-source"],
   rename: ["fix-tags", "history"],
   "fix-tags": ["settings/genres", "history"],
   duplicates: ["clean-source", "history"],
@@ -98,6 +98,8 @@ export const RELATED: Record<string, string[]> = {
   exports: ["auto-cue"],
   similar: ["library", "crates"],
   convert: ["health", "history"],
+  videos: ["auto-cue", "history"],
+  djay: ["videos", "crates"],
   "clean-source": ["health", "history"],
   "auto-cue": ["crates", "settings/cues"],
   crates: ["settings/genres"],

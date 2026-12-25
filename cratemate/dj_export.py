@@ -14,23 +14,30 @@ from pathlib import Path
 
 from .core import (
     AUDIO_EXTENSIONS, CONFIG_DIR, C_GREEN, C_RESET, C_YELLOW, IS_WINDOWS, TRASH_DIRNAME,
-    _clean_path_input, _confirm, _path_key, _report, find_audio_files,
+    _clean_path_input, _confirm, _path_key, _report,
     get_library_dir, load_config, save_config,
 )
 from .safety import _write_atomic, save_tags, serato_job_count, serato_running
 from .media import open_media
 from .undo import restore_tags, tag_snapshot
-from .db import _library_follow
+from .db import _library_follow, _music_files
 
 # ── Serato tags in music files ──
 #
 # Serato keeps hot cues and loops in "Serato Markers2" and the beatgrid in
-# "Serato BeatGrid": GEOB frames in MP3, base64 comments in FLAC. The layout is
-# community documented (Mixxx, serato-tags); entries we don't know are kept.
+# "Serato BeatGrid": GEOB frames in MP3, base64 comments in FLAC, base64 atoms in MP4
+# and M4A. The layout is community documented (Mixxx, serato-tags); entries we don't know are kept.
+#
+# Serato can't open MKV and WebM. Cues are kept in them the way FLAC does it, for
+# CrateMate itself, and go along when the video is turned into an MP4.
 
-SERATO_CUE_EXTENSIONS = {".mp3", ".flac"}
+_MP4 = {".mp4", ".m4a", ".m4v", ".mov"}
+NOT_IN_SERATO = {".mkv", ".webm"}
+SERATO_CUE_EXTENSIONS = {".mp3", ".flac"} | _MP4 | NOT_IN_SERATO
 _SERATO_TAGS = {"Serato Markers2": "SERATO_MARKERS_V2", "Serato BeatGrid": "SERATO_BEATGRID"}
-_SERATO_OLD_MARKERS = "Serato Markers_"  # MP3 only: a second copy of cues 1–5
+_SERATO_OLD_MARKERS = "Serato Markers_"  # MP3 and MP4: a second copy of cues 1–5 and the loops
+_SERATO_ATOMS = {"Serato Markers2": "----:com.serato.dj:markersv2", "Serato BeatGrid": "----:com.serato.dj:beatgrid",
+                 _SERATO_OLD_MARKERS: "----:com.serato.dj:markers"}
 
 
 def _b64_loose(text: str) -> bytes:
@@ -92,6 +99,19 @@ def serato_cues_from(entries: list[tuple[str, bytes]]) -> list[dict]:
     return [out[k] for k in sorted(out)]
 
 
+def _loop_entry(loop: dict) -> tuple[str, bytes]:
+    return "LOOP", (bytes([0, loop["slot"] - 1]) + round(loop["sec"] * 1000).to_bytes(4, "big")
+                    + round(loop["end"] * 1000).to_bytes(4, "big") + b"\xff" * 4 + b"\0"
+                    + bytes.fromhex(loop["color"].lstrip("#")) + b"\0\0" + loop["name"].encode("utf-8") + b"\0")
+
+
+def serato_loops_from(entries: list[tuple[str, bytes]]) -> list[dict]:
+    out = [{"slot": d[1] + 1, "sec": int.from_bytes(d[2:6], "big") / 1000, "end": int.from_bytes(d[6:10], "big") / 1000,
+            "color": "#" + d[15:18].hex().upper(), "name": d[20:].split(b"\0", 1)[0].decode("utf-8", "replace")}
+           for name, d in entries if name == "LOOP" and len(d) >= 21]
+    return sorted(out, key=lambda x: x["slot"])
+
+
 def parse_serato_beatgrid(payload: bytes) -> list[tuple[float, float]]:
     """[(position, beats to next marker or, for the last one, BPM)]"""
     if payload[:2] != b"\x01\x00" or len(payload) < 6:
@@ -106,9 +126,9 @@ def parse_serato_beatgrid(payload: bytes) -> list[tuple[float, float]]:
     return out
 
 
-def _markers1_with_cues(payload: bytes, cues: list[dict]) -> bytes:
-    """The older MP3 tag with its five cue entries replaced. Serato reads both
-    tags, so leaving old cues here would bring them back."""
+def _markers1_with_cues(payload: bytes, cues: list[dict], loops: list[dict] | None = None) -> bytes:
+    """The older MP3 tag with its five cue entries replaced, and its loops when there are
+    any given. Serato reads both tags, so leaving old cues here would bring them back."""
     if payload[:2] != b"\x02\x05" or len(payload) < 6 + 22 * 5:
         raise ValueError("unknown Serato Markers_ tag")
 
@@ -126,7 +146,35 @@ def _markers1_with_cues(payload: bytes, cues: list[dict]) -> bytes:
                      + s32(int(c["color"].lstrip("#"), 16)) + b"\x01\0")
         else:
             rows += b"\x7f" + none + fixed + b"\0" * 4 + b"\0\0"
-    return payload[:6] + rows + payload[6 + 22 * 5:]
+    out = payload[:6] + rows + payload[6 + 22 * 5:]
+    for x in loops or []:
+        at = 6 + 22 * (4 + x["slot"])
+        if x["slot"] <= 9 and len(out) >= at + 22:
+            out = out[:at] + (b"\0" + s32(round(x["sec"] * 1000)) + b"\0" + s32(round(x["end"] * 1000)) + b"\0"
+                              + b"\x7f" * 5 + s32(int(x["color"].lstrip("#"), 16)) + b"\x03\0") + out[at + 22:]
+    return out
+
+
+def _markers1_mp4(old: bytes | None, entries: list[tuple[str, bytes]]) -> bytes:
+    """The older tag of an MP4, made from the entries of the newer one. Without it Serato
+    doesn't show the first five cues and the loops of an MP4."""
+    none, size = b"\xff" * 4, 19
+    if not old or old[:6] != b"\x02\x05\0\0\0\x0e" or len(old) < 6 + size * 14 + 4:
+        old = b"\x02\x05\0\0\0\x0e" + b"".join(
+            none * 2 + b"\0" + none + b"\0" * 4 + (b"\0" if i < 5 else b"\x03") + b"\0" for i in range(14)) + b"\0\xff\xff\xff"
+    rows = [old[6 + size * i:6 + size * (i + 1)] for i in range(14)]
+    cues, loops = [d for n, d in entries if n == "CUE"], [d for n, d in entries if n == "LOOP"]
+    rows[:5] = [none * 2 + b"\0" + none + b"\0" * 6] * 5
+    for d in cues:
+        if d[1] < 5:
+            rows[d[1]] = d[2:6] + none + b"\0" + none + b"\0" + d[7:10] + b"\x01\0"
+    if loops:
+        rows[5:] = [none * 2 + b"\0" + none + b"\0" * 4 + b"\x03\0"] * 9
+    for d in loops:
+        if d[1] < 9:
+            rows[5 + d[1]] = d[2:10] + b"\0" + none + b"\0" + d[15:18] + b"\x03" + d[19:20]
+    color = next((d[1:4] for n, d in entries if n == "COLOR"), old[-3:])
+    return old[:6] + b"".join(rows) + b"\0" + color
 
 
 def _markers1_has_cues(payload: bytes) -> bool:
@@ -135,19 +183,25 @@ def _markers1_has_cues(payload: bytes) -> bool:
         for i in range(5))
 
 
+_MP4_COMMENT = "\xa9cmt"
+
+
 class _RawTags:
-    """MP3 or FLAC tags at byte level: Serato data and comments are read and
+    """Tags at byte level: Serato data and comments are read and
     written without touching anything else (mediafile can't store GEOB). With ``mf``, an
     open media file, they go into that one, and are saved together with its other tags."""
 
     def __init__(self, filepath: Path, mf=None):
         self.path, self.mf = Path(filepath), mf
-        self.mp3 = self.path.suffix.lower() == ".mp3"
-        if mf is not None:
+        ext = self.path.suffix.lower()
+        self.mp3, self.mp4, self.kept = ext == ".mp3", ext in _MP4, ext in NOT_IN_SERATO
+        if self.kept:
+            self.mf = open_media(self.path) if mf is None else mf
+        elif mf is not None:
             if mf.mgfile.tags is None:
                 mf.mgfile.add_tags()
             self.tags = mf.mgfile.tags
-            if hasattr(self.tags, "getall") != self.mp3:
+            if hasattr(self.tags, "getall") != self.mp3 or (type(self.tags).__name__ == "MP4Tags") != self.mp4:
                 raise ValueError("this file is not what its name says, so it can't hold cues")
         elif self.mp3:
             from mutagen.id3 import ID3, ID3NoHeaderError
@@ -158,7 +212,8 @@ class _RawTags:
                 self.tags, self.v2 = ID3(), 3
         else:
             from mutagen.flac import FLAC
-            self.audio = FLAC(str(self.path))
+            from mutagen.mp4 import MP4
+            self.audio = (MP4 if self.mp4 else FLAC)(str(self.path))
             if self.audio.tags is None:
                 self.audio.add_tags()
             self.tags = self.audio.tags
@@ -169,7 +224,7 @@ class _RawTags:
                 if f.desc == name:
                     return f.data
             return None
-        values = self.tags.get(_SERATO_TAGS.get(name, ""), [])
+        values = self._texts(name)
         if not values:
             return None
         try:
@@ -178,6 +233,24 @@ class _RawTags:
         except (ValueError, IndexError):
             raise ValueError(f"damaged {name} tag") from None
 
+    def _texts(self, name: str) -> list[str]:
+        """What the file holds under this name, as it stands there."""
+        if self.kept:
+            text = self.mf.serato_markers if name == "Serato Markers2" else None
+            return [text] if text else []
+        if self.mp4:
+            return [bytes(v).decode("ascii", "replace") for v in self.tags.get(_SERATO_ATOMS[name], [])]
+        return self.tags.get(_SERATO_TAGS.get(name, ""), [])
+
+    def _set_texts(self, name: str, texts: list[str]) -> None:
+        if self.kept:
+            self.mf.serato_markers = texts[0]
+        elif self.mp4:
+            from mutagen.mp4 import AtomDataType, MP4FreeForm
+            self.tags[_SERATO_ATOMS[name]] = [MP4FreeForm(t.encode("ascii"), AtomDataType.UTF8) for t in texts]
+        else:
+            self.tags[_SERATO_TAGS[name]] = texts
+
     def put(self, name: str, data: bytes) -> None:
         if self.mp3:
             from mutagen.id3 import GEOB
@@ -185,14 +258,25 @@ class _RawTags:
             self.tags.add(GEOB(encoding=0, mime="application/octet-stream", filename="",
                                desc=name, data=data))
         else:
-            head = b"application/octet-stream\0\0" + name.encode() + b"\0"
-            self.tags[_SERATO_TAGS[name]] = [_b64_lines(head + data).decode()]
+            raw = b"application/octet-stream\0\0" + name.encode() + b"\0" + data
+            if self.mp4 and name == "Serato Markers2":  # the length Serato itself makes it
+                raw = raw.ljust(556, b"\0")
+                raw += b"\0" * ((1 - len(raw)) % 3)
+            text = _b64_lines(raw).decode()
+            if self.mp4 and len(raw) % 3 == 0:
+                text += "A"  # as Serato does
+            self._set_texts(name, [text.replace("\n", "") if self.kept else text])
 
     def drop(self, name: str) -> None:
         if self.mp3:
             for k in [k for k, f in self.tags.items()
                       if k.startswith("GEOB") and f.desc == name]:
                 del self.tags[k]
+        elif self.kept:
+            if name == "Serato Markers2":
+                self.mf.serato_markers = None
+        elif self.mp4:
+            self.tags.pop(_SERATO_ATOMS[name], None)
         elif _SERATO_TAGS[name] in self.tags:
             del self.tags[_SERATO_TAGS[name]]
 
@@ -202,12 +286,16 @@ class _RawTags:
         if self.mp3:
             return [[f.lang, f.desc, int(f.encoding), list(f.text)]
                     for f in self.tags.getall("COMM")]
+        if self.mp4:
+            return [[_MP4_COMMENT, list(self.tags[_MP4_COMMENT])]] if _MP4_COMMENT in self.tags else []
         return [[k, list(self.tags[k])] for k in ("comment", "description") if k in self.tags]
 
     def comment(self) -> str:
         if self.mp3:
             return next((str(f.text[0]) for f in self.tags.getall("COMM")
                          if not f.desc and f.text), "")
+        if self.mp4:
+            return next(iter(self.tags.get(_MP4_COMMENT) or []), "")
         return next((self.tags[k][0] for k in ("comment", "description")
                      if self.tags.get(k)), "")
 
@@ -220,6 +308,8 @@ class _RawTags:
                     f.encoding, f.text = 1, [text]
             else:
                 self.tags.add(COMM(encoding=1, lang="eng", desc="", text=[text]))
+        elif self.mp4:
+            self.tags[_MP4_COMMENT] = [text]
         else:
             # Some programs store the same note as "description" too.
             both = self.tags.get("description") == [self.comment()]
@@ -237,8 +327,8 @@ class _RawTags:
             elif self.mp3:
                 raw = self.get(name)
                 serato[name] = base64.b64encode(raw).decode() if raw is not None else None
-            elif name in _SERATO_TAGS:
-                serato[name] = self.tags.get(_SERATO_TAGS[name]) or None
+            elif name in (_SERATO_ATOMS if self.mp4 else _SERATO_TAGS):
+                serato[name] = self._texts(name) or None
         if serato:
             action["serato"] = serato
         return action
@@ -251,7 +341,7 @@ class _RawTags:
             if self.mp3:
                 self.put(name, base64.b64decode(value))
             else:
-                self.tags[_SERATO_TAGS[name]] = value
+                self._set_texts(name, value)
         if "comments" in action:
             if self.mp3:
                 from mutagen.id3 import COMM
@@ -259,7 +349,7 @@ class _RawTags:
                 for lang, desc, enc, text in action["comments"]:
                     self.tags.add(COMM(encoding=enc, lang=lang, desc=desc, text=text))
             else:
-                for k in ("comment", "description"):
+                for k in (_MP4_COMMENT,) if self.mp4 else ("comment", "description"):
                     if k in self.tags:
                         del self.tags[k]
                 for k, text in action["comments"]:
@@ -276,10 +366,16 @@ class _RawTags:
 
 def read_serato_cues(filepath: str | Path) -> list[dict]:
     """Hot cues Serato stored in a file ([] when it has none)."""
+    return read_serato_marks(filepath)[0]
+
+
+def read_serato_marks(filepath: str | Path) -> tuple[list[dict], list[dict]]:
+    """The hot cues and the loops of a file."""
     if Path(filepath).suffix.lower() not in SERATO_CUE_EXTENSIONS:
-        return []
+        return [], []
     raw = _RawTags(Path(filepath)).get("Serato Markers2")
-    return serato_cues_from(parse_serato_markers2(raw)) if raw else []
+    entries = parse_serato_markers2(raw) if raw else []
+    return serato_cues_from(entries), serato_loops_from(entries)
 
 
 def write_serato_cues(filepath: str | Path, cues: list[dict], overwrite: bool = False) -> tuple[str, dict | None]:
@@ -288,21 +384,23 @@ def write_serato_cues(filepath: str | Path, cues: list[dict], overwrite: bool = 
 
 
 def save_track(filepath: str | Path, changes: dict | None = None, cues: list[dict] | None = None,
-               comment: str = "", overwrite: bool = False) -> tuple[str, dict | None]:
+               comment: str = "", overwrite: bool = False, loops: list[dict] | None = None) -> tuple[str, dict | None]:
     """Everything there is for one track in a single save: tags ({field: value}), hot cues
     and the energy comment. The file is written once, or not at all when nothing changes.
 
     Returns (what became of the cues, one undo action for all of it). The cues are "written",
-    "kept" when the file has some of its own and ``overwrite`` is off, or "none". Loops, the
-    track colour and the beatgrid always stay as they are: the grid is Serato's to make."""
+    "kept" when the file has some of its own and ``overwrite`` is off, or "none". ``loops``
+    replace the file's own; without them they stay, as the track colour and the beatgrid
+    always do: the grid is Serato's to make."""
     path = Path(filepath)
     raw_ok = path.suffix.lower() in SERATO_CUE_EXTENSIONS
+    raw_comment = raw_ok and path.suffix.lower() not in NOT_IN_SERATO
     changes, action, status, wanted = dict(changes or {}), {}, "none", None
-    mf = open_media(path) if changes or not raw_ok else None
-    tags = _RawTags(path, mf) if raw_ok and (cues is not None or comment) else None
-    if tags and cues is not None:
-        status, wanted, action = _put_cues(tags, cues, overwrite)
-    if comment and raw_ok:
+    mf = open_media(path) if changes or not raw_comment else None
+    tags = _RawTags(path, mf) if raw_ok and (cues is not None or loops or comment) else None
+    if tags and (cues is not None or loops):
+        status, wanted, action = _put_cues(tags, cues, overwrite, loops)
+    if comment and raw_comment:
         new = merge_energy_comment(tags.comment(), comment)
         if new != tags.comment():
             action = {**action, **tags.snapshot("comments")}
@@ -319,7 +417,7 @@ def save_track(filepath: str | Path, changes: dict | None = None, cues: list[dic
     (mf or tags).save()
     if wanted is not None:
         saved = _RawTags(path).get("Serato Markers2")
-        if not saved or [e for e in parse_serato_markers2(saved) if e[0] == "CUE"] != wanted:
+        if not saved or [e for e in parse_serato_markers2(saved) if e[0] in ("CUE", "LOOP")] != wanted:
             _undo_auto_cues(action)
             raise ValueError("the cues didn't read back correctly, so the file is as it was before")
     return status, action
@@ -337,25 +435,40 @@ def split_action(action: dict) -> tuple[dict | None, dict | None]:
             {"type": "auto_cues" if len(rest) > ("tags" in rest) else "tags", "path": path, **rest} if rest else None)
 
 
-def _put_cues(tags: _RawTags, cues: list[dict], overwrite: bool) -> tuple[str, list | None, dict]:
+def _put_cues(tags: _RawTags, cues: list[dict] | None, overwrite: bool,
+              loops: list[dict] | None = None) -> tuple[str, list | None, dict]:
     """Set the cues, not saved yet: (status, the entries to find there afterwards, undo action)."""
     raw = tags.get("Serato Markers2")
     old = tags.get(_SERATO_OLD_MARKERS) if tags.mp3 else None
     entries = parse_serato_markers2(raw) if raw else []
     if not overwrite and (serato_cues_from(entries) or (old and _markers1_has_cues(old))):
         return "kept", None, {}
-    if not cues:
+    if not cues and not loops:
         return "none", None, {}
     action = tags.snapshot("Serato Markers2", _SERATO_OLD_MARKERS)
     if not entries:
         entries = [("COLOR", b"\0\xff\xff\xff"), ("BPMLOCK", b"\0")]
-    rest = [e for e in entries if e[0] != "CUE"]
+    rest = [e for e in entries if e[0] not in ("CUE", "LOOP")]
     at = 1 if rest and rest[0][0] == "COLOR" else 0
-    wanted = [_cue_entry(c) for c in cues]
-    tags.put("Serato Markers2", encode_serato_markers2(rest[:at] + wanted + rest[at:]))
-    if old:
-        tags.put(_SERATO_OLD_MARKERS, _markers1_with_cues(old, cues))
+    wanted = [_cue_entry(c) for c in cues] if cues else [e for e in entries if e[0] == "CUE"]
+    wanted += [_loop_entry(x) for x in loops] if loops else [e for e in entries if e[0] == "LOOP"]
+    entries = rest[:at] + wanted + rest[at:]
+    tags.put("Serato Markers2", encode_serato_markers2(entries))
+    if tags.mp4:
+        tags.put(_SERATO_OLD_MARKERS, _markers1_mp4(tags.get(_SERATO_OLD_MARKERS), entries))
+    elif old:
+        tags.put(_SERATO_OLD_MARKERS, _markers1_with_cues(old, serato_cues_from(entries), loops))
     return "written", wanted, action
+
+
+def copy_serato_cues(src: Path, dest: Path, mf) -> None:
+    """Every cue, loop and colour of one file into ``mf``, another one that is open and not saved yet."""
+    raw = _RawTags(src).get("Serato Markers2")
+    if raw:
+        tags, entries = _RawTags(dest, mf), parse_serato_markers2(raw)
+        tags.put("Serato Markers2", encode_serato_markers2(entries))
+        if tags.mp4:
+            tags.put(_SERATO_OLD_MARKERS, _markers1_mp4(None, entries))
 
 
 # ── energy comment ──
@@ -535,7 +648,7 @@ def resolve_cue_targets(spec: str | Path, library_dir: str | Path) -> list[Path]
         return list(files.values())
     p = Path(os.path.expanduser(_clean_path_input(str(spec))))
     if p.is_dir():
-        return find_audio_files(p)
+        return _music_files(p)
     if p.is_file():
         return crate_files(p) if p.suffix.lower() == ".crate" else [p]
     want = re.sub(r"\s*(?:%%|›|/)\s*", "%%", str(spec)).strip().lower()

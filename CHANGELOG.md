@@ -1,12 +1,16 @@
 # Changelog
 
-## v3.6.0 — Cues from djay Pro
+## v3.6.0 — Cues from djay Pro, and cues in videos
 
-- **djay Pro link**, beside Crate Studio: copies the cues djay Pro set, saved Magic Cues included, into your files as Serato hot cues, with their names and colours.
+- **djay Pro link**, beside Crate Studio: copies the cues and loops djay Pro set, saved Magic Cues included, into your files as Serato hot cues, with their names and colours.
 - **Finds the right file by its address**, also for songs you played in djay from Serato's own crates. By title, artist and length only when that fails and a single file fits.
-- **Your own Serato cues stay**, unless you ask for them to be replaced. A BPM is only added where the file has none.
+- **Your own Serato cues stay**, unless you ask for them to be replaced. A BPM and key are only added where the file has none.
+- **djay's playlists and history** become Serato crates under “djay”. Smart playlists don't.
 - **Copy new cues by itself** (off at first): follows djay while CrateMate is open and Serato is closed.
 - djay's library is only read, never changed. Everything can be undone from History. On the command line: `cratemate --djay`.
+- **Cues in M4A, MP4, M4V, MOV, MKV and WebM** as well as MP3 and FLAC, in every feature that writes them.
+- **Videos to MP4** (Tools, or `--convert-videos`): Serato can't open MKV and WebM. This makes MP4s of them with their tags, cover and cues, and copies the picture as it is where it can.
+- **Auto-Cue and Loudness** now also take the videos in a folder.
 
 ## v3.5.0 — Fast cues again, a simpler Autopilot, and undo for anything
 

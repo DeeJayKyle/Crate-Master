@@ -1,6 +1,7 @@
 """Importing, fixing, renaming, converting and removing duplicates."""
 
 import dataclasses
+import os
 import re
 import shutil
 import subprocess
@@ -10,11 +11,11 @@ from pathlib import Path
 from .core import (
     C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, FORMAT_RANK,
     GEMINI_API_KEY, TRASH_DIRNAME, UNSORTED_GENRE, _DEDUP_FEAT, _DEDUP_MIX, _DEDUP_NORM,
-    _DEDUP_SEP, _SUBPROCESS_FLAGS, _confirm, _end_progress, _is_within, _library_filename, _report,
+    _DEDUP_SEP, _SUBPROCESS_FLAGS, _confirm, _end_progress, _hold, _is_within, _library_filename, _report,
     _safe_rename, _same_name, _start_progress, check_ffmpeg, ffmpeg_install_hint,
     find_audio_files, no_genre, parse_library_filename,
 )
-from .media import MUSIC_EXTENSIONS, VIDEO_EXTENSIONS, open_media
+from .media import MUSIC_EXTENSIONS, VIDEO_EXTENSIONS, _probe, _run, open_media
 from .names import parse_filename, smart_title
 from .evidence import keep_what_fits, note_doubts
 from .undo import _fmt_size, _new_trash_session, UndoLog, _save_undo, move_to_trash, tag_snapshot
@@ -1050,6 +1051,106 @@ def batch_convert_flac(library_dir: str | Path, dry_run: bool = False,
                   f"or free the space with 't' (Empty trash) / --empty-trash{C_RESET}")
 
 
+# ── VIDEOS SERATO CAN'T OPEN ─────────────────────────────────────────────────
+
+def _streams(path: Path) -> tuple[dict | None, dict | None, float]:
+    """A file's picture, its sound and its length in seconds."""
+    info = _probe(path) or {"streams": []}
+    def first(kind):
+        return next((s for s in info["streams"] if s.get("codec_type") == kind
+                     and not s.get("disposition", {}).get("attached_pic")), None)
+    return first("video"), first("audio"), float(info.get("format", {}).get("duration") or 0)
+
+
+def video_to_mp4(src: Path) -> tuple[Path, bool]:
+    """An MP4 beside an MKV or WebM (an M4A when there is only sound), with its tags, cover and
+    cues. Sound and picture are copied as they are where an MP4 and Serato take them, and
+    converted otherwise. Returns (the new file, whether the picture was converted)."""
+    picture, sound, secs = _streams(src)
+    if not sound:
+        raise ValueError("it has no sound")
+    dest = src.with_suffix(".mp4" if picture else ".m4a")
+    if dest.exists():
+        raise FileExistsError(f"{dest.name} is there already")
+    if shutil.disk_usage(src.parent).free < src.stat().st_size * 3 + 50_000_000:
+        raise OSError("not enough free space")
+    args, convert = ["-map", "0:a:0"], False
+    if picture:
+        convert = picture.get("codec_name") != "h264" or picture.get("pix_fmt") not in ("yuv420p", "yuvj420p")
+        args += ["-map", "0:V:0", *(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                                     "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"] if convert else ["-c:v", "copy"])]
+    args += ["-c:a", "copy"] if sound.get("codec_name") == "aac" else ["-c:a", "aac", "-b:a", "320k"]
+    tmp = src.with_name(f".__cmtmp__{os.getpid()}{dest.suffix}")
+    try:
+        r = _run("ffmpeg", "-y", "-i", src, *args, "-map_metadata", "-1", "-movflags", "+faststart", tmp, timeout=4 * 3600)
+        if r.returncode or not tmp.exists():
+            why = r.stderr.decode("utf-8", "replace").strip().splitlines()
+            raise ValueError(why[-1][:200] if why else "FFmpeg couldn't convert it")
+        made = _streams(tmp)
+        if not made[1] or bool(made[0]) != bool(picture) or abs(made[2] - secs) > 1:
+            raise ValueError("the MP4 didn't come out whole")
+        old, new = open_media(src), open_media(tmp)
+        for field in ("artist", "title", "album", "albumartist", "genre", "year", "comments", "bpm", "initial_key",
+                      "mood", "rg_track_gain", "rg_track_peak", "cratemate", "art"):
+            if (value := getattr(old, field)) is not None:
+                setattr(new, field, round(value) if field == "bpm" else value)
+        copy_serato_cues(src, tmp, new)
+        new.save()
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return dest, convert
+
+
+def batch_convert_videos(library_dir: str | Path, dry_run: bool = False, keep_original: bool = False) -> dict:
+    """Turn every MKV and WebM of the library into an MP4, which Serato can open. The old file
+    goes to CrateMate's trash unless ``keep_original``, and one undo takes everything back."""
+    library_dir = Path(library_dir)
+    if not check_ffmpeg():
+        raise ValueError(f"FFmpeg not found. {ffmpeg_install_hint()}")
+    files = [f for f in _music_files(library_dir) if f.suffix.lower() in NOT_IN_SERATO]
+    count = {"converted": 0, "exists": 0, "failed": 0}
+    if not files:
+        print(f"  No MKV or WebM files found in {library_dir}")
+        return count
+    undo: list[dict] = UndoLog("Convert videos to MP4")
+    session = None if dry_run or keep_original else _new_trash_session(library_dir)
+    progress = _start_progress(len(files), "Converting videos")
+    try:
+        for i, f in enumerate(files, 1):
+            _hold()
+            progress.update(i - 1, f"Converting {f.name[:40]}")
+            size, after, error = f.stat().st_size, None, ""
+            if any(f.with_suffix(x).exists() for x in (".mp4", ".m4a")):
+                status = "exists"
+            elif dry_run:
+                status = "preview"
+            else:
+                try:
+                    dest, again = video_to_mp4(f)
+                    status, after = "converted", dest.stat().st_size
+                    undo.append({"type": "copy", "src": str(f), "dest": str(dest)})
+                    print(f"  {f.name} → {dest.suffix}  {C_DIM}{'picture converted' if again else 'same picture'}{C_RESET}")
+                    if session is not None:
+                        try:
+                            undo.append({"type": "move", "src": str(f), "keeper": str(dest),
+                                         "dest": str(move_to_trash(f, library_dir, session))})
+                        except OSError as e:  # e.g. open in another program
+                            print(f"    {C_YELLOW}kept {f.name}: {e}{C_RESET}")
+                except Exception as e:  # noqa: BLE001 — the next one may work
+                    status, error = "failed", str(e) or e.__class__.__name__
+                    print(f"  {f.name}  {C_RED}not converted: {error}{C_RESET}")
+            count["converted" if status == "preview" else status] += 1
+            _report("convert", file=f.name, status=status, before=size, after=after, error=error)
+            progress.update(i)
+    finally:
+        _end_progress(progress)
+        _save_undo("Convert videos to MP4", undo)
+    print(f"\n  {'Would convert' if dry_run else 'Converted'} {count['converted']} video(s), "
+          f"{count['exists']} have an MP4 already, {count['failed']} failed")
+    return count
+
+
 # ── BATCH RENAME LIBRARY FILES VIA GEMINI ────────────────────────────────────
 
 def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None:
@@ -1186,7 +1287,7 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
 def _link() -> None:
     """Names from modules that use this one too. The package calls this once
     every module is loaded."""
-    global can_compare_sound, note_unfinished, read_serato_cues, save_track
-    from .dj_export import read_serato_cues, save_track
+    global NOT_IN_SERATO, can_compare_sound, copy_serato_cues, note_unfinished, read_serato_cues, save_track
+    from .dj_export import NOT_IN_SERATO, copy_serato_cues, read_serato_cues, save_track
     from .healing import note_unfinished
     from .loudness import can_compare_sound

@@ -154,7 +154,7 @@ Re-parses existing library filenames using Gemini AI and renames files with clea
 Sets the genre of every track, through the tiers above. Optionally reorganizes the library into genre subfolders. Undoable. Set `GEMINI_MODEL` in `.env` to use another Gemini model (default `gemini-3.8-flash`; `gemini-3.5-flash-lite` is quicker and cheaper, and steps in when the default isn't available to your key).
 
 ### Auto-Cue & Energy Crates
-Finds each track's bars and sections, scores its energy 1–10, and writes Serato hot cues (MP3 and FLAC), an energy comment like `[E8] [Vocal] [16B Intro] Intro→Drop→Outro`, and Serato crates sorted by energy, intro length and vocals.
+Finds each track's bars and sections, scores its energy 1–10, and writes Serato hot cues (MP3, FLAC, M4A, MP4, M4V, MOV, MKV and WebM), an energy comment like `[E8] [Vocal] [16B Intro] Intro→Drop→Outro`, and Serato crates sorted by energy, intro length and vocals.
 
 <p align="center">
   <img src="docs/screenshot-track.png" alt="Track view with waveform, sections and cues" width="860">
@@ -217,16 +217,20 @@ Paste a chart or open a CSV to see which songs you have, which are unclear, and 
 - **Spotify:** create an app on [Spotify's developer page](https://developer.spotify.com/dashboard) (Spotify asks for a Premium account) with the redirect address `http://127.0.0.1:8898/callback`, paste its Client ID in **Playlist links** and sign in. CrateMate asks only for permission to read playlists. Without this, export the playlist as CSV and use **Compare a song list**.
 
 ### djay Pro link
-Copies the cues djay Pro set into your files as Serato hot cues, with their names and colours (**Cues & crates → djay Pro link**, or `--djay`).
+Copies the cues and loops djay Pro set into your files as Serato hot cues, with their names and colours, and makes crates of its playlists and history (**Cues & crates → djay Pro link**, or `--djay`).
 
 1. In djay, right-click a playlist in My Collection and choose **Save Magic Cue Points**. Magic Cues that aren't saved are gone when the song leaves the deck.
 2. In CrateMate, choose **Preview**, then **Copy cues**.
 3. Load the song in Serato again to see them.
 
 - djay's library (`Music\djay\djay Media Library`) is read from a copy and never changed.
-- Up to 8 cues for each MP3 or FLAC. Loops, playlists and djay's sections aren't copied, and the key is left to Serato.
+- Up to 8 cues and 8 loops for each file, and a BPM and key where it has none.
+- Crates come under `djay` once Serato is closed. Smart playlists and djay's sections aren't copied.
 - Cues you set in Serato stay unless you choose to replace them. **Copy new cues by itself** follows djay's changes while Serato is closed.
 - djay's file format isn't documented. When a new version of djay changes it, CrateMate says so and writes nothing. Made with djay Pro 6 for Windows.
+
+### Videos to MP4
+Serato can't open MKV and WebM. **Tools → Videos to MP4** (`--convert-videos`) makes an MP4 of each one in your library, with its tags, cover and cues. H.264 pictures and AAC sound are copied as they are; anything else is converted, which takes a while for long videos. The originals go to CrateMate's trash unless you keep them (`--keep-videos`).
 
 ### Watch folders and Autopilot
 While the app is open, folders such as Downloads are checked every 20 seconds, and new songs go through Autopilot by themselves. Your downloads stay where they are. Watching switches itself off if a run fails.
