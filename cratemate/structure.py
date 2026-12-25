@@ -838,9 +838,13 @@ def _club_view(pop, bars: dict, four: float) -> tuple:
 
 def _kicks_on_every_beat(drums, beats, period: float) -> float:
     """The share of the beats, where the drums play in full, that have a kick on them and
-    none halfway to the next one: four to the floor."""
+    none halfway to the next one: four to the floor. In a bare intro the beats may have been
+    heard on the hi-hats instead; there it is the other way round, for the whole stretch.
+    0 for people playing, whose beats aren't evenly spaced."""
     import numpy as np
     from scipy.signal import butter, sosfilt
+    if len(beats) < 16 or (np.abs(np.diff(beats) / period - 1) < 0.02).mean() < 0.9:
+        return 0.0
     x = drums.astype(np.float32) / (32768.0 if drums.dtype.kind == "i" else 1.0)
     low = _rms(sosfilt(butter(2, 120, "lowpass", fs=SR, output="sos").astype(np.float32), x))
     total = np.concatenate([[0], np.cumsum(low)])
@@ -850,10 +854,13 @@ def _kicks_on_every_beat(drums, beats, period: float) -> float:
         b = np.clip(a + 9, 0, len(low))
         return (total[b] - total[a]) / 9
     on, off = at(beats), at(beats + period / 2)
-    loud = on > np.percentile(on, 90) * 0.1
+    hit, rest = np.maximum(on, off), np.minimum(on, off)
+    loud = hit > np.percentile(hit, 90) * 0.1
+    here = on > off
+    usual = np.convolve(here * 2.0 - 1, np.ones(9), "same") > 0  # where the kick is in this stretch
     # Only stretches with a beat count; there every fourth beat may not be missing.
     near = np.convolve(loud, np.ones(8) / 8, "same") >= 0.25
-    return float((loud & (on > 3 * off))[near].mean()) if near.any() else 0.0
+    return float((loud & (hit > 3 * rest) & (here == usual))[near].mean()) if near.any() else 0.0
 
 
 def analyse(heard: dict, mix) -> dict:
@@ -894,7 +901,7 @@ def analyse(heard: dict, mix) -> dict:
 
     pop = per_bar(heard["pop"])
     if heard.get("club") is None:
-        club, clubness = _club_view(pop, bars, _kicks_on_every_beat(stems[0], beats, beat_len) if steady else 0.0)
+        club, clubness = _club_view(pop, bars, _kicks_on_every_beat(stems[0], beats, beat_len))
     else:
         club, clubness = per_bar(heard["club"]), heard["is_club"]
     is_club = clubness >= 0.5

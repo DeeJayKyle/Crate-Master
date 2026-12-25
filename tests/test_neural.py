@@ -101,6 +101,39 @@ def test_club_sections_with_risers_the_models_do_not_name(club):
     assert [(s["label"], s["start_bar"]) for s in track["sections"] if s["label"] != "Trim"] == named(marks)
 
 
+def test_drops_are_found_when_the_model_only_knows_pop_labels():
+    """harmonix-fold0 has no name for a drop: the kick on every beat says it's club music."""
+    heard, mix, marks, _ = make(CLUB)
+    heard.update(club=None, is_club=None)
+    track = cm.build_sections(structure.analyse(heard, mix))
+    assert [s["start_bar"] for s in track["sections"] if s["label"] in ("Drop", "Main Drop")] == \
+        [b for name, b in marks if name == "Drop"]
+    assert [s["start_bar"] for s in track["sections"] if s["label"] == "Breakdown"] == \
+        [b for name, b in marks if name == "Breakdown"]
+
+
+def test_a_kick_on_every_beat():
+    beats = 0.3 + np.arange(160) * BEAT
+    x = np.zeros(int(80 * SR), np.float32)
+    k = np.arange(int(.1 * SR)) / SR
+    kick = (np.sin(2 * np.pi * 55 * k) * np.exp(-k * 30)).astype(np.float32)
+
+    def played(at):
+        y = x.copy()
+        for t in at:
+            y[int(t * SR):int(t * SR) + len(kick)] += kick
+        return y
+    club = played(beats)
+    heard = beats.copy()
+    heard[:32] += BEAT / 2                                       # the intro was heard on the hi-hats
+    assert structure._kicks_on_every_beat(club, beats, BEAT) > 0.95
+    assert structure._kicks_on_every_beat(club, heard, BEAT) > 0.85
+    rock = np.concatenate([beats[::4], beats[2::4], beats[2::4] + BEAT / 2])
+    assert structure._kicks_on_every_beat(played(rock), beats, BEAT) < 0.5
+    loose = beats + np.random.default_rng(1).normal(0, .03, len(beats))
+    assert structure._kicks_on_every_beat(played(loose), loose, BEAT) == 0      # people playing
+
+
 def test_a_drop_after_a_riser_is_a_drop_whatever_the_models_say():
     heard, mix, marks, _ = make(CLUB)
     drop, groove = (neural.CLUB_LABELS.index(x) for x in ("drop", "buildup"))
