@@ -415,7 +415,7 @@ export function Inspector({ track, from, onClose, onTags, onPlay }: { track: Tra
         )}
         {analysed && <Corrected track={analysed} edit={edit ?? undefined} onEdit={change} />}
         <span className="small muted ellipsis" style={{ flex: 1 }}>
-          {busy && progress ? progress.message : !data ? got.error : !analysed ? failed ? `No sections found: ${failed}` : `Listens to the whole track once${listening?.using === "hybrid" ? " with Gemini" : listening?.using === "models" ? ` (${listening.hardware})` : ""}. Nothing is written.` : showing === "file" ? "These cues are stored in the file. Pick “Suggested” to change them." : edit ? "Changed. Save to write the cues to the file and keep your sections." : "Click a section to correct it, or an empty pad to set a cue."}
+          {busy && progress ? progress.message : !data ? got.error : !analysed ? failed ? `No sections found: ${failed}` : `Listens to the whole track once${listening?.using === "models" ? ` (${listening.hardware})` : ""}. Nothing is written.` : showing === "file" ? "These cues are stored in the file. Pick “Suggested” to change them." : edit ? "Changed. Save to write the cues to the file and keep your sections." : "Click a section to correct it, or an empty pad to set a cue."}
         </span>
         {edit && (
           <button className="btn ghost" onClick={() => change(null).then(() => setEdited(null))}>

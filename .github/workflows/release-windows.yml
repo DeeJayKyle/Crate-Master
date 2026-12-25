@@ -65,8 +65,8 @@ jobs:
       - id: cache
         uses: actions/cache@v4
         with:
-          path: models
-          key: models-${{ hashFiles('packaging/export_models.py', 'packaging/requirements-models.txt') }}
+          path: packaging/models
+          key: models-${{ hashFiles('packaging/export_onnx.py', 'packaging/requirements-models.txt') }}
       - uses: actions/setup-python@v5
         if: steps.cache.outputs.cache-hit != 'true'
         with:
@@ -75,11 +75,11 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu -r packaging/requirements-models.txt
-          python packaging/export_models.py models
+          python packaging/export_onnx.py
       - uses: actions/upload-artifact@v4
         with:
           name: listening-models
-          path: models
+          path: packaging/models
           compression-level: 0
           retention-days: 3
 
@@ -130,7 +130,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: listening-models
-          path: models
+          path: packaging/models
       - name: Build
         run: python packaging/build_windows.py build
 
@@ -178,8 +178,8 @@ jobs:
         shell: pwsh
         run: |
           $ff = "${{ steps.ffmpeg.outputs.dir }}"
-          if ($ff) { python packaging/build_windows.py package --ffmpeg-dir $ff --models-dir models }
-          else     { python packaging/build_windows.py package --models-dir models }
+          if ($ff) { python packaging/build_windows.py package --ffmpeg-dir $ff --models-dir packaging/models }
+          else     { python packaging/build_windows.py package --models-dir packaging/models }
           if ($LASTEXITCODE -ne 0) { throw "packaging failed" }
 
       - name: Smoke test the .exe
@@ -319,9 +319,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: listening-models
-          path: models
+          path: packaging/models
       - name: Build the engine
-        run: python packaging/build_windows.py engine --models-dir models
+        run: python packaging/build_windows.py engine --models-dir packaging/models
       - name: Fetch LGPL FFmpeg for the bundled download
         id: ffmpeg
         shell: pwsh
@@ -353,7 +353,7 @@ jobs:
           $ff = "${{ steps.ffmpeg.outputs.dir }}"
           Copy-Item "$ff\bin\ffmpeg.exe"  "$bin\ffmpeg-$t.exe"
           Copy-Item "$ff\bin\ffprobe.exe" "$bin\ffprobe-$t.exe"
-          Copy-Item models\* desktop\src-tauri\models\
+          Copy-Item packaging\models\*.onnx, packaging\models\*.npz desktop\src-tauri\models\
           Get-ChildItem $bin, desktop\src-tauri\models
       - uses: actions/setup-node@v4
         with:
@@ -432,7 +432,7 @@ jobs:
           $dir = Join-Path $env:LOCALAPPDATA "CrateMate"
           Get-ChildItem $dir
           foreach ($f in "CrateMate.exe","cratemate-engine.exe","ffmpeg.exe","ffprobe.exe",
-                         "models\htdemucs.onnx","models\beat_this.onnx","models\beat_this.int8.onnx","models\sections-0.onnx","models\filters.npz") {
+                         "models\htdemucs.onnx","models\beat_this.onnx","models\beat_this.int8.onnx","models\allin1.onnx","models\filters.npz") {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "installed app is missing $f" }
           }
           # The installed engine must answer the app's protocol and find FFmpeg.

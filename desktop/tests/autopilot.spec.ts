@@ -26,7 +26,7 @@ write_audio(Path(sys.argv[2]), song(CLUB, bpm=124, lead_silence=1.5, tail_silenc
   fs.writeFileSync(path.join(inbox, "broken.mp3"), "not music");
 });
 
-test("a drop on any page runs all seven stages, and one click takes it back", async ({ page }) => {
+test("a drop on any page runs all five stages, and one click takes it back", async ({ page }) => {
   test.setTimeout(+(process.env.T ?? 150_000));
   const before = files();
   await open(page, "settings");
@@ -42,7 +42,7 @@ test("a drop on any page runs all seven stages, and one click takes it back", as
   await page.getByTestId("dock-autopilot").click();
 
   await expect(page.getByTestId("autopilot-title")).toHaveText("Done. Ready to play.", { timeout: 120_000 });
-  for (const n of [1, 5, 6, 7]) await expect(page.getByTestId(`stage-${n}`)).toHaveAttribute("data-status", "done");
+  for (const n of [1, 4, 5]) await expect(page.getByTestId(`stage-${n}`)).toHaveAttribute("data-status", "done");
   await expect(page.getByTestId("confirm")).toBeHidden(); // nothing was asked
   expect(files()).toContain("Nova Reyes - Night Signal (Extended Mix).mp3");
   expect(fs.readdirSync(inbox)).toContain("01_nova_reyes-night_signal_(extended_mix)_320.mp3"); // the originals stay

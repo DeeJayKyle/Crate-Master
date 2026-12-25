@@ -1,7 +1,6 @@
 """Serato following file changes, the track database, crates, song lists,
 the watch folder and the AI helpers."""
 
-import base64
 import json
 import os
 import sys
@@ -507,7 +506,6 @@ def watch(lib, tmp_path, monkeypatch):
     d = tmp_path / "Downloads"
     mp3(d / "Old - Song.mp3")
     monkeypatch.setattr(cm, "lookup_tags", lambda *a, **k: None)
-    monkeypatch.setattr(cm, "prefetch_google", lambda *a, **k: None)
     cm.set_watch_settings(folders=[str(d)], on=True)
     return d
 
@@ -588,23 +586,17 @@ def test_moods(lib, monkeypatch):
     with pytest.raises(ValueError, match="key"):
         cm.detect_moods()
     monkeypatch.setattr(cm, "GEMINI_API_KEY", "k")
-    monkeypatch.setattr(cm, "_mood_clip", lambda p: b"clip")
-    sent = []
+    asked = []
 
-    def ask(parts, schema=None, timeout=60):
-        sent.append(json.dumps(parts))
+    def ask(artist, title, **about):
+        asked.append((artist, title))
         return {"mood": "Dark & Club"}
-    monkeypatch.setattr(cm, "_gemini_json", ask)
-    assert cm.detect_moods() == 4 and cm.detect_moods() == 0
-    assert not any("Ann" in s or "Library" in s for s in sent)  # no names leave the computer
-    assert base64.b64encode(b"clip").decode() in sent[0]
+    monkeypatch.setattr(cm, "lookup_tags", ask)
+    assert cm.detect_moods() == 4 and len(asked) == 4 and cm.detect_moods() == 0
     assert cm.library_query({"mood": "Dark & Club"})["total"] == 4
-
-    def refuse(*a, **k):
-        raise ValueError("limit")
-    monkeypatch.setattr(cm, "_gemini_json", refuse)
-    with pytest.raises(ValueError, match="limit"):
-        cm.detect_moods(again=True)
+    monkeypatch.setattr(cm, "lookup_tags", lambda *a, **k: None)
+    assert cm.detect_moods(again=True) == 0
+    assert cm.library_query({"mood": "Dark & Club"})["total"] == 4      # no answer changes nothing
 
 
 def test_similar(lib, monkeypatch):

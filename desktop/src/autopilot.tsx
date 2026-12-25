@@ -1,5 +1,5 @@
 // Autopilot: drop music, get it named, tagged, checked, cued and in crates.
-// The window shows the seven stages as they happen and can take it all back.
+// The window shows the five stages as they happen and can take it all back.
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Check, Eye, FileMusic, FolderOpen, Loader2, Minus, Pause, Play, RefreshCw, RotateCcw, Square, Undo2, WandSparkles, X } from "lucide-react";
 import { isTauri, pickFiles, pickFolder } from "./engine";
@@ -22,17 +22,17 @@ interface Failed {
   path: string;
   file: string;
   missing: string[];
+  /** It has them, but Google couldn't be asked about them yet. */
+  guess: boolean;
   reason: string;
   tries: number;
 }
 
 export const STAGES: [string, string][] = [
   ["Clean names", "Tidy “Artist - Title (Mix)” names; new music is copied into your library"],
-  ["Find tags", "Google and YouTube at once, then deeper searches"],
   ["Check sound quality", "Finds fake bitrates and measures loudness"],
   ["Remove duplicates", "By name and by sound; the best real quality stays"],
-  ["Set cue points", "Listens to vocals, drums, bass and the rest, then sets hot cues"],
-  ["Write comments", "Energy, vocals, intro and loudness; your own notes stay"],
+  ["Tags and cue points", "Looks up genre, mood and year while this PC listens to the song; each file is written once"],
   ["Fill Serato crates", "By energy, intro, vocals and genre, in mixing order"],
 ];
 
@@ -210,7 +210,7 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
           {summary && !(undone && !partly) && (
             <div className="ap-sums" data-testid="autopilot-summary">
               <Sum v={summary.tracks} t="tracks" />
-              <Sum v={summary.healed} t="rescued by retries" />
+              <Sum v={summary.healed} t="found by searching" />
               <Sum v={summary.removed} t="duplicates" />
               <Sum v={summary.failed} t="still missing tags" tone={summary.failed ? "amber" : ""} />
               <Sum v={summary.changes} t={preview ? "changes made" : "changes, all undoable"} />
@@ -350,7 +350,7 @@ export function AutopilotPage({ nav }: { nav: Nav }) {
   const mine = last?.operation.startsWith("Autopilot: ");
   return (
     <div className="page">
-      <PageHead icon={<WandSparkles size={22} />} title="Autopilot" sub="Drop music and it comes out ready to play: seven stages, no questions, one undo." />
+      <PageHead icon={<WandSparkles size={22} />} title="Autopilot" sub="Drop music and it comes out ready to play: five stages, no questions, one undo." />
       <div className="cols">
         <div className="card">
           <div className="card-title">What it does</div>
@@ -382,9 +382,9 @@ export function AutopilotPage({ nav }: { nav: Nav }) {
           <div className="row" style={{ marginBottom: 10 }}>
             <div>
               <div className="card-title" style={{ margin: 0 }}>
-                Still missing tags
+                Tags to look up again
               </div>
-              <div className="small muted">No source knew these for sure. New releases often appear a few days later.</div>
+              <div className="small muted">No source knew these, or Google's limit was reached. They are tried again by themselves when nothing else runs.</div>
             </div>
             <span className="spacer" />
             <button className="btn primary" disabled={!!task} onClick={() => runTask("retry_failed")} data-testid="retry-failed">
@@ -414,7 +414,9 @@ export function AutopilotPage({ nav }: { nav: Nav }) {
                         {f.file}
                       </button>
                     </td>
-                    <td className="muted">{f.missing.join(", ")}</td>
+                    <td className="muted">{f.missing.join(", ")}
+                      {f.guess && " (not sure yet)"}
+                    </td>
                     <td className="muted">{f.tries}</td>
                   </tr>
                 ))}

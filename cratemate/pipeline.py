@@ -10,7 +10,7 @@ from . import core
 from .core import (
     AUDIO_EXTENSIONS, CONFIG_DIR, C_DIM, C_GREEN, C_RESET, C_YELLOW, GEMINI_API_KEY,
     _clean_path_input, _end_progress, _is_within, _library_filename, _report, _safe_rename,
-    _same_name, _start_progress, get_library_dir, load_config, save_config,
+    _same_name, _start_progress, check_ffmpeg, ffmpeg_install_hint, get_library_dir, load_config, save_config,
 )
 from .media import open_media
 from .names import clean_search_query, parse_filename
@@ -22,7 +22,7 @@ from .loudness import tag_loudness
 from .importer import library_names, remove_duplicates
 from .healing import heal_tags
 from .drops import resolve_drop, update_playlist_file
-from .tracksense import ListenAhead, _audio_fingerprint, auto_cue
+from .tracksense import CueWriter, _audio_fingerprint, auto_cue
 from .exports import export_dj_software
 from .dj_export import _path_key, _write_atomic, find_serato_dirs, serato_running
 from .crates import get_smart_crates, refresh_smart_crates
@@ -180,8 +180,9 @@ def refresh_own_crates() -> None:
 
 # ── AUTOPILOT: DROP TO DONE ─────────────────────────────────────────────────
 
-STAGES = ("Clean names", "Find tags", "Check sound quality", "Remove duplicates",
-          "Set cue points", "Write comments", "Fill Serato crates")
+# Tags and cue points are one stage: tags are searched online while the songs are listened to
+# on this PC, and each file is written once with all of it.
+STAGES = ("Clean names", "Check sound quality", "Remove duplicates", "Tags and cue points", "Fill Serato crates")
 _CLEAN_NAME = re.compile(r"^(?!\d{1,3}\s*[.\-–)]\s)[^_\[\]]+ - [^_\[\]]+$")
 
 
@@ -321,7 +322,7 @@ def _tidy_copy_numbers(files: list[Path]) -> None:
 
 
 def _stage_quality(files: list[Path], dry_run: bool) -> str:
-    """Stage 3: true bitrate, loudness and silence of each file."""
+    """Stage 2: true bitrate, loudness and silence of each file."""
     made = tag_loudness(files, dry_run, quality=True)
     return f"{made['fake']} fake, {made['written']} loudness tags"
 
@@ -339,10 +340,19 @@ def _new_moves(since: int, batch: dict) -> dict[str, Path]:
     return {_path_key(k): Path(v) for k, v in at.items()}
 
 
+def _this_version(begun: dict | None) -> dict | None:
+    """Progress saved by a version with other stages: only the first one counts, as the rest
+    find their own work done where it is."""
+    if begun and begun.get("stages") != list(STAGES):
+        done = min(begun["stage"], 1)
+        return {**begun, "stage": done, "results": begun["results"][:done]}
+    return begun
+
+
 def run_autopilot(targets, dry_run: bool = False, rekordbox: bool | None = None,
                   traktor: bool | None = None, library: str | Path | None = None) -> dict:
-    """Everything, on whatever was dropped: clean names, tags, sound quality,
-    duplicates, cue points, comments and Serato crates, in this order and
+    """Everything, on whatever was dropped: clean names, sound quality, duplicates,
+    tags with cue points and comments, and Serato crates, in this order and
     without questions. One undo step with a checkpoint per stage.
 
     A stage that can't run (FFmpeg missing, Serato open) is reported and the
@@ -350,7 +360,7 @@ def run_autopilot(targets, dry_run: bool = False, rekordbox: bool | None = None,
     library = Path(library) if library else get_library_dir()
     started = time.time()
     options = get_autopilot_settings()
-    begun = None if dry_run else task_progress()  # it was interrupted: go on after the last finished stage
+    begun = _this_version(None if dry_run else task_progress())  # it was interrupted: go on after the last finished stage
     print("\n  Autopilot" + (f"  {C_DIM}(preview: nothing is changed){C_RESET}" if dry_run else ""))
     if begun:
         drop = {k: [Path(p) for p in v] if k != "missing" else v for k, v in begun["drop"].items()}
@@ -383,14 +393,22 @@ def run_autopilot(targets, dry_run: bool = False, rekordbox: bool | None = None,
         files = state["files"]
         copied = {str(f) for f in files if _is_within(f, library)} if drop["copy"] else set()
         copied -= {str(f) for f in drop["stay"]}
-        ahead, now = ListenAhead(), True  # the cues take longest: begin while tags are searched
+        hear, why = None, ""
+        if not any(f.suffix.lower() in AUDIO_EXTENSIONS for f in files):
+            why = "no cue points in music videos"
+        elif not check_ffmpeg():
+            why = f"no cue points: FFmpeg not found. {ffmpeg_install_hint()}"
+            print(f"  {C_YELLOW}{why}{C_RESET}")
+        else:
+            hear = CueWriter(dry_run, None)
         try:
-            got = heal_tags(library, files, names, copied, dry_run, ready=ahead.add)
-            now = False
+            got = heal_tags(library, files, names, copied, dry_run, cues=hear)
         finally:
-            ahead.close(now)
+            if hear:
+                hear.close()
         state.update(healed=got["healed"], failed=got["failed"])
-        return f"{got['tagged']} tagged, {got['healed']} healed, {got['failed']} not found"
+        return f"{got['tagged']} tagged, {got['healed']} healed, {got['failed']} not finished" + (
+            f"; {hear.cued} cued, {hear.kept} keep their own" if hear else f"; {why}")
 
     def duplicates() -> str:
         gone = remove_duplicates(library, dry_run, only=state["files"]) or {}
@@ -402,14 +420,6 @@ def run_autopilot(targets, dry_run: bool = False, rekordbox: bool | None = None,
         if not files:  # never an empty list: that would mean the whole library
             raise ValueError("Only music videos here: this step is for audio files")
         return files
-
-    def cues() -> str:
-        got = auto_cue(library, dry_run, audio(), None, write_comments=False)
-        return f"{got['cued']} cued, {got['kept']} keep their own"
-
-    def comments() -> str:
-        got = auto_cue(library, dry_run, audio(), None, write_cues=False, quiet=True)
-        return f"{got['commented']} written"
 
     def crates() -> str:
         if not find_serato_dirs(library):
@@ -427,7 +437,7 @@ def run_autopilot(targets, dry_run: bool = False, rekordbox: bool | None = None,
         state["files"] = _stage_names(drop, names, library, dry_run, made)
         return f"{len(state['files'])} ready"
 
-    work = (first, tags, lambda: _stage_quality(audio(), dry_run), duplicates, cues, comments, crates)
+    work = (first, lambda: _stage_quality(audio(), dry_run), duplicates, tags, crates)
     keep_yes = core._ASSUME_YES
     core._share("_ASSUME_YES", True)  # dropping was the go-ahead; undo takes it all back
     try:
@@ -435,7 +445,7 @@ def run_autopilot(targets, dry_run: bool = False, rekordbox: bool | None = None,
             def remember(stage: int) -> None:
                 if not dry_run:
                     save_task_progress({
-                        "targets": [str(t) for t in targets], "stage": stage, "batch": batch["id"],
+                        "targets": [str(t) for t in targets], "stages": list(STAGES), "stage": stage, "batch": batch["id"],
                         "changes": len(batch["actions"]), "names": names, "results": results,
                         "drop": {k: [str(p) for p in v] for k, v in drop.items()},
                         "state": {**state, "files": [str(f) for f in state["files"]]},

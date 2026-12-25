@@ -281,41 +281,50 @@ export function RunResults({ run }: { run: Run }) {
   return (
     <>
       {body}
-      {stats?.sources?.length > 0 && <SourceStats rows={stats.sources} />}
+      {stats?.sources?.length > 0 && <SourceStats rows={stats.sources} songs={stats.songs} open={stats.open} openPercent={stats.open_percent} />}
     </>
   );
 }
 
-function SourceStats({ rows }: { rows: any[] }) {
-  const sorted = [...rows].sort((a, b) => b.won - a.won);
-  const max = Math.max(1, ...rows.map((r) => r.won));
+/** Which tier settled which share of the songs. */
+function SourceStats({ rows, songs, open, openPercent }: { rows: any[]; songs: number; open: number; openPercent: number }) {
+  const share = (p: number) => `${p.toFixed(p === 100 || p === 0 ? 0 : 1)}%`;
   return (
     <div className="card" style={{ marginTop: 16 }} data-testid="source-stats">
       <div className="card-title">Tag sources</div>
-      <div className="card-sub">Which source tagged each file first, and how fast each one answered.</div>
-      <Table head={["Source", "Tagged first", "", "Found the track", "Average answer"]}>
-        {sorted.map((r) => (
-          <tr key={r.source}>
+      <div className="card-sub">Each song goes only as far as it has to. This is where {songs === 1 ? "the song was" : `the ${songs.toLocaleString()} songs were`} settled.</div>
+      <Table head={["Tier", "Settled", "", "Asked about", "Requests", "Average answer"]}>
+        {rows.map((r) => (
+          <tr key={r.source} data-testid="tier">
             <td style={{ fontWeight: 600 }}>
+              {r.tier ? `${r.tier}. ` : ""}
               {r.source}
               {r.rescued ? (
-                <div className="muted" style={{ fontWeight: 400, fontSize: 12 }} title="Tracks still missing genre or year after the race, filled by a second, deeper Google search">
-                  + filled missing tags for {r.rescued}
+                <div className="muted" style={{ fontWeight: 400, fontSize: 12 }}>
+                  found tags for {r.rescued} that nobody else knew
                 </div>
               ) : null}
             </td>
-            <td>{r.won}</td>
+            <td className="num" title={`${r.won} song(s)`}>
+              {share(r.percent)}
+            </td>
             <td style={{ width: "30%" }}>
               <div className="meter">
-                <div style={{ width: `${(r.won / max) * 100}%` }} />
+                <div style={{ width: `${r.percent}%` }} />
               </div>
             </td>
-            <td className="muted">
-              {r.matched} of {r.answered}
-            </td>
+            <td className="muted">{r.asked || "—"}</td>
+            <td className="muted">{r.requests || "—"}</td>
             <td className="muted">{r.avg_seconds == null ? "—" : `${r.avg_seconds.toFixed(1)} s`}</td>
           </tr>
         ))}
+        {open > 0 && (
+          <tr>
+            <td className="muted">Not found</td>
+            <td className="muted num">{share(openPercent)}</td>
+            <td colSpan={4} />
+          </tr>
+        )}
       </Table>
     </div>
   );

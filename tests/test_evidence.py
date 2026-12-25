@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cratemate as cm  # noqa: E402
 from test_cratemate import make_mp3  # noqa: E402
 
-NAMES = {"google_search": "Google Search", "youtube_search": "YouTube", "ytmusic_search": "YouTube Music"}
+NAMES = {"ytmusic_search": "YouTube Music", "youtube_search": "YouTube"}
 
 
 def said(source, **k):
@@ -24,10 +24,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(cm, "CONFIG_FILE", tmp_path / "cfg" / "config.json")
     monkeypatch.setattr(cm, "UNDO_FILE", tmp_path / "cfg" / "undo_log.json")
     monkeypatch.setattr(cm, "LIBRARY_DB", tmp_path / "cfg" / "library.db")
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    monkeypatch.setattr(cm, "tag_source_ready", lambda name: True)
-    monkeypatch.setattr(cm, "google_search_deep", lambda a, t: None)
-    monkeypatch.setattr(cm, "prefetch_google", lambda pairs: None)        # nothing goes online
+    monkeypatch.setattr(cm, "GEMINI_API_KEY", "")                         # nothing goes online
     (tmp_path / "lib").mkdir()
     cm.save_config({"library_dir": str(tmp_path / "lib")})
     yield
@@ -36,14 +33,14 @@ def home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def sources(monkeypatch):
-    """sources(google_search={...}, ..., decides={...}): what each says; returns what was asked."""
-    def teach(decides=None, **answers):
+    """sources(youtube_search={...}, ...): what each says; returns what was asked."""
+    def teach(**answers):
         asked = []
+        cm.catalog().save()
+        cm.catalog().run("DELETE FROM cache WHERE key LIKE 'tags:%'")
         for fn, name in NAMES.items():
             a = answers.get(fn)
             monkeypatch.setattr(cm, fn, lambda x, t, r=a and said(name, **a), n=name: asked.append((n, x, t)) or r)
-        monkeypatch.setattr(cm, "google_settle", lambda a, t, disputes, length=0: asked.append(("settle", t, disputes))
-                            or (decides and said("Google Search", **decides)))
         return asked
     return teach
 
@@ -70,28 +67,11 @@ def test_which_genres_are_the_same(a, b, same):
     assert cm.same_genre(a, b) == cm.same_genre(b, a) == same
 
 
-def test_a_dispute_is_settled_by_searching_again(sources):
-    asked = sources(google_search={"genre": "Techno", "year": "1997"}, youtube_search={"genre": "House", "year": "2015"},
-                    ytmusic_search={"year": "2015"}, decides={"genre": "House", "year": "1997"})
-    m = cm.lookup_tags("Someone", "Classic")
-    # Two uploads of the new edition say 2015; the song is from 1997.
-    assert (m["genre"], m["year"]) == ("House", "1997") and not m.get("doubts")
-    disputes = asked[-1][2]
-    assert {o["value"] for o in disputes["year"]} == {"1997", "2015"} and {o["from"] for o in disputes["genre"]} == {
-        "Google Search", "YouTube"}
-
-
-def test_agreement_costs_no_extra_search(sources):
-    asked = sources(google_search={"genre": "House", "year": "2015"}, youtube_search={"genre": "Deep House", "year": "2016"})
-    m = cm.lookup_tags("Someone", "Song")
-    assert (m["genre"], m["year"]) == ("Deep House", "2015") and "settle" not in [a[0] for a in asked]
-
-
 def test_a_remix_is_searched_as_the_remix(sources):
-    asked = sources(google_search={"genre": "House", "year": "2021"})
+    asked = sources(ytmusic_search={"genre": "House", "year": "2021"})
     cm.lookup_tags("Someone", "Song", mix="Other Guy Remix")
     assert {a[2] for a in asked} == {"Song (Other Guy Remix)"}
-    asked = sources(google_search={"genre": "House", "year": "2021"})
+    asked = sources(ytmusic_search={"genre": "House", "year": "2021"})
     cm.lookup_tags("Someone", "Song", mix="Extended Mix")
     assert {a[2] for a in asked} == {"Song"}
 
@@ -126,7 +106,7 @@ def test_the_first_release_gives_the_year(monkeypatch):
 
 
 def test_doubtful_tags_fill_gaps_but_replace_nothing(tmp_path, sources):
-    sources(google_search={"genre": "Techno", "year": "1997"}, youtube_search={"genre": "House", "year": "2015"})
+    sources(ytmusic_search={"genre": "Techno", "year": "1997"}, youtube_search={"genre": "House", "year": "2015"})
     empty, full, right = song(tmp_path, "A - One.mp3"), song(tmp_path, "A - Two.mp3", genre="Disco", year=1980), \
         song(tmp_path, "A - Three.mp3", genre="House", year=2015)
     before = full.read_bytes()
@@ -141,23 +121,23 @@ def test_doubtful_tags_fill_gaps_but_replace_nothing(tmp_path, sources):
 
 
 def test_a_choice_stays_and_can_be_undone(tmp_path, sources):
-    sources(google_search={"genre": "Techno", "year": "1997"}, youtube_search={"genre": "House", "year": "1997"})
+    sources(ytmusic_search={"genre": "Techno", "year": "1997"}, youtube_search={"genre": "House", "year": "1997"})
     path = song(tmp_path, genre="Disco")
     cm.fix_tags(tmp_path / "lib")
     pick = [{"path": str(path), "field": "genre", "value": "House"}]
     assert cm.settle_doubts(pick, dry_run=True) == 1 and tags(path)[0] == "Disco"
     assert cm.settle_doubts(pick) == 1 and tags(path)[0] == "House" and cm.doubts() == []
-    sources(google_search={"genre": "Techno", "year": "1997"}, youtube_search={"genre": "Techno", "year": "1997"})
+    sources(ytmusic_search={"genre": "Techno", "year": "1997"}, youtube_search={"genre": "Techno", "year": "1997"})
     cm.fix_tags(tmp_path / "lib")
     assert tags(path)[0] == "House"                                     # the sources don't change it back
     cm.undo_last_operation(yes=True)
     assert tags(path)[0] == "Disco"
-    sources(google_search={"genre": "Techno", "year": "1997"}, youtube_search={"genre": "House", "year": "1997"})
+    sources(ytmusic_search={"genre": "Techno", "year": "1997"}, youtube_search={"genre": "House", "year": "1997"})
     cm.fix_tags(tmp_path / "lib")
     assert [d["field"] for d in cm.doubts()] == ["genre"]               # a choice taken back is open again
     # Keeping what it says is a choice too.
     other = song(tmp_path, "B - Song.mp3", artist="B", genre="Disco")
-    sources(google_search={"genre": "Techno", "year": "1997"}, youtube_search={"genre": "House", "year": "1997"})
+    sources(ytmusic_search={"genre": "Techno", "year": "1997"}, youtube_search={"genre": "House", "year": "1997"})
     cm.fix_tags(tmp_path / "lib", files=[other])
     cm.settle_doubts([{"path": str(other), "field": "genre", "value": "Disco"}])
     cm.fix_tags(tmp_path / "lib", files=[other])
@@ -165,36 +145,18 @@ def test_a_choice_stays_and_can_be_undone(tmp_path, sources):
 
 
 def test_a_correction_is_used_for_the_artist(tmp_path, sources):
-    sources(google_search={"genre": "Techno", "year": "2020"}, youtube_search={"genre": "Techno", "year": "2020"})
+    sources(ytmusic_search={"genre": "Techno", "year": "2020"}, youtube_search={"genre": "Techno", "year": "2020"})
     one, two = song(tmp_path, "A - One.mp3", genre="Techno"), song(tmp_path, "A - Two.mp3", genre="Techno")
     cm.scan_library()
     cm.edit_tags({str(one): {"genre": "Amapiano"}}, learn=True)
     assert [(d["path"], d["options"][0]["value"]) for d in cm.doubts()] == [(str(two), "Amapiano")]
     m = cm.lookup_tags("A", "New Song")
     assert (m["genre"], m["from"]["genre"]) == ("Amapiano", "your corrections")
-    sources(google_search={"genre": "Gospel", "year": "2020"}, youtube_search={"genre": "Gospel", "year": "2020"})
+    sources(ytmusic_search={"genre": "Gospel", "year": "2020"}, youtube_search={"genre": "Gospel", "year": "2020"})
     assert cm.lookup_tags("A", "Hymn")["genre"] == "Gospel"             # sure, and not the old mistake
     cm.undo_last_operation(yes=True)
-    sources(google_search={"genre": "Techno", "year": "2020"}, youtube_search={"genre": "Techno", "year": "2020"})
+    sources(ytmusic_search={"genre": "Techno", "year": "2020"}, youtube_search={"genre": "Techno", "year": "2020"})
     assert cm.lookup_tags("A", "New Song")["genre"] == "Techno" and tags(one)[0] == "Techno"
-
-
-@pytest.mark.parametrize("genre, bpm, wrong", [
-    ("House", 174, True), ("House", 124, False), ("Drum & Bass", 87, False), ("Drum & Bass", 174, False),
-    ("Drum & Bass", 124, True), ("South African Amapiano", 112, False), ("Hip Hop", 174, False), ("House", None, False)])
-def test_genres_have_a_tempo(genre, bpm, wrong):
-    assert cm.off_tempo(genre, bpm) is wrong
-
-
-def test_the_sound_raises_and_settles_doubts(tmp_path):
-    path = song(tmp_path, genre="House")
-    cm.check_by_sound(path, {"bpm": 174, "steady": False})              # an unsure tempo proves nothing
-    assert cm.doubts() == []
-    cm.check_by_sound(path, {"bpm": 174, "steady": True, "heard_genre": "Drum & Bass"})
-    row, = cm.doubts()
-    assert row["options"][0]["value"] == "Drum & Bass" and "174" in row["why"]
-    cm.check_by_sound(path, {"bpm": 124, "steady": True, "heard_genre": "Deep House"})
-    assert cm.doubts() == []
 
 
 def test_doubts_drop_out_when_the_file_changes(tmp_path):

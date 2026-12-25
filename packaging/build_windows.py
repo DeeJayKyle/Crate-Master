@@ -21,7 +21,7 @@ both executables and used whenever the user hasn't saved keys of their own.
 DIR must contain bin/ffmpeg.exe and bin/ffprobe.exe from an LGPL FFmpeg build
 (plus its LICENSE.txt), e.g. an unzipped BtbN "win64-lgpl" release.
 
-The listening models (packaging/export_models.py makes them) go next to the
+The listening models (packaging/export_onnx.py makes them, in packaging/models) go next to the
 programs, not inside: they are large, and a single-file program unpacks
 everything it holds each time it starts.
 
@@ -75,6 +75,7 @@ def write_version_file(version: str) -> Path:
     return path
 
 
+MODELS = PACKAGING / "models"
 DEFAULTS_ENV = PACKAGING / "cratemate_defaults.env"
 
 
@@ -91,7 +92,18 @@ def exe_path() -> Path:
     return DIST / ("CrateMate.exe" if sys.platform == "win32" else "CrateMate")
 
 
+def need_directml() -> None:
+    """The Windows programs must hold the ONNX Runtime that knows graphics cards of every
+    make. The plain package has the same module name, and would take its place."""
+    if sys.platform != "win32":
+        return
+    import onnxruntime
+    if "DmlExecutionProvider" not in onnxruntime.get_available_providers():
+        sys.exit("This ONNX Runtime has no DirectML: pip uninstall onnxruntime, then pip install onnxruntime-directml")
+
+
 def build() -> None:
+    need_directml()
     version = app_version()
     is_windows = sys.platform == "win32"
     print(f"Building CrateMate {version} for {sys.platform}")
@@ -142,6 +154,7 @@ def build() -> None:
 def build_engine(models_dir: Path | None = None) -> Path:
     """The desktop app's background engine (no window of its own: the app
     starts it hidden and talks to it over stdin/stdout)."""
+    need_directml()
     version = app_version()
     name = "cratemate-engine"
     cmd = [
@@ -203,8 +216,7 @@ def check_models(exe: Path, models_dir: Path | None) -> None:
 def model_files(models_dir: Path) -> list[Path]:
     files = sorted(p for p in Path(models_dir).iterdir() if p.suffix in (".onnx", ".npz"))
     names = {p.name for p in files}
-    if not {"htdemucs.onnx", "beat_this.onnx", "beat_this.int8.onnx", "filters.npz"} <= names or \
-            not any(n.startswith("sections-") for n in names):
+    if not {"htdemucs.onnx", "beat_this.onnx", "beat_this.int8.onnx", "allin1.onnx", "filters.npz"} <= names:
         sys.exit(f"{models_dir} doesn't hold all listening models")
     return files
 
@@ -259,8 +271,12 @@ def main() -> None:
     parser.add_argument("--ffmpeg-dir", type=Path,
                         help="unzipped LGPL FFmpeg build to bundle into a second zip")
     parser.add_argument("--models-dir", type=Path,
-                        help="folder with the listening models (packaging/export_models.py)")
+                        help="folder with the listening models (default: packaging/models, where packaging/export_onnx.py puts them)")
     args = parser.parse_args()
+    if args.models_dir is None and any(MODELS.glob("*.onnx")):
+        args.models_dir = MODELS
+    if args.models_dir:
+        model_files(args.models_dir)  # all of them, or stop now
     if args.step in ("all", "build"):
         build()
     if args.step in ("all", "package"):

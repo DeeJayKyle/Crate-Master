@@ -102,9 +102,26 @@ def test_genre_world_and_crate_trees(engine):
     assert engine.call("genre_world", set={"reset": True})["default"] is True
     a = engine.call("set_crate_axes", mood=False, live=False)
     assert a["on"]["mood"] is False and a["on"]["decades"] and a["live"] is False
-    assert engine.call("set_bpm_range", low=90, high=180) == engine.call("get_state")["bpm_range"] == [90, 180]
     assert engine.call("read_rules", text="90s Ugandan Reggae")[0]["field"] == "decade"
     assert set(engine.call("crates_discover_roots")) == {"drives", "scan_roots"}
+
+
+def test_genre_rules_and_when_to_search(engine):
+    r = engine.call("genre_rules")
+    rule = next(x for x in r["rules"] if x["genre"] == "Kidandali")
+    assert r["default"] and rule["country"] == "Uganda" and "david lutalo" in rule["seed_artists"] and rule["builtin"]
+    r = engine.call("genre_rules", set={"Zed Beats": {"country": "zambia", "keywords": "zed beats, kalindula", "seed_artists": ["Yo Maps"]}})
+    rule = next(x for x in r["rules"] if x["genre"] == "Zed Beats")
+    assert (rule["country"], rule["keywords"], rule["changed"], rule["builtin"]) == ("Zambia", ["zed beats", "kalindula"], True, False)
+    r = engine.call("genre_rules", remove="Kidandali")
+    assert "Kidandali" not in [x["genre"] for x in r["rules"]] and not r["default"]
+    assert engine.call("genre_rules", reset=True)["default"]
+    s = engine.call("get_state")["search"]
+    assert (s["mode"], s["threshold"], s["locked"]) == ("balanced", 0.8, False)
+    assert engine.call("set_search", mode="strict")["threshold"] == engine.call("get_state")["search"]["threshold"] == 0.92
+    assert engine.call("set_search", threshold=0.7)["mode"] == "custom"
+    with pytest.raises(RuntimeError):
+        engine.call("set_search", threshold=7)
 
 
 def test_api_key_is_saved_masked(engine, tmp_path):

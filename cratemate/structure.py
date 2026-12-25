@@ -1,5 +1,6 @@
-"""From what the models hear (neural.py) to a track's grid, bars, sections,
-energy and vocal strip. Everything here is plain arithmetic on their output."""
+"""From what the models hear (neural.py) to a track's bars, sections, energy and vocal
+strip. Everything here is plain arithmetic on their output. The bars are there to put
+sections and cues in the right place: tempo and key are Serato's to measure, so none is given out."""
 
 import math
 
@@ -74,6 +75,13 @@ def _straight_line(beats):
     return best
 
 
+def _even_out(period: float, slack: float) -> float:
+    """The length of a beat, exactly even where it is that already within ``slack`` BPM:
+    music made on a computer runs that way, and bars counted with it don't drift."""
+    pace = round(120 / period) / 2
+    return 60 / pace if abs(60 / period - pace) < slack else period
+
+
 def _off_line(t, first: float, period: float):
     import numpy as np
     return np.abs(t - first - np.round((t - first) / period) * period)
@@ -117,7 +125,7 @@ def _pieces(beats, least: int = 24) -> list[list[float]]:
 
 
 def _spliced_grid(beats, mix, duration: float, rate: int):
-    """(beats, bpm) of a track with one tempo whose beats were moved here and there, by an
+    """(beats, length of a beat) of a track with one tempo whose beats were moved here and there, by an
     edit or an effect: every stretch gets its own exact grid. None when the tempo itself
     moves, as when people play."""
     import numpy as np
@@ -126,10 +134,7 @@ def _spliced_grid(beats, mix, duration: float, rate: int):
     if not long or sum(q[3] - q[2] for q in parts) < 0.6 * (beats[-1] - beats[0]):
         return None
     period = float(np.average([q[1] for q in long], weights=[q[3] - q[2] for q in long]))
-    bpm = 60 / period
-    if abs(bpm - round(bpm * 2) / 2) < 0.12:
-        bpm = round(bpm * 2) / 2
-        period = 60 / bpm
+    period = _even_out(period, 0.12)
     if any(abs(q[1] / period - 1) * (q[3] - q[2]) / 2 > 0.04 for q in long):
         return None  # the shared tempo would run away from the music
     out: list[float] = []
@@ -150,7 +155,7 @@ def _spliced_grid(beats, mix, duration: float, rate: int):
             out += [out[-1] + gap * i / n for i in range(1, n)]
         out += list(t)
     out += list(np.arange(out[-1] + period, duration, period))
-    return np.maximum(np.asarray(out), 0.0), round(bpm, 3)
+    return np.maximum(np.asarray(out), 0.0), period
 
 
 def _on_the_hits(mix, rate: int, first: float, period: float, start: float = 0.0, end: float = 1e9) -> float:
@@ -177,7 +182,7 @@ def _on_the_hits(mix, rate: int, first: float, period: float, start: float = 0.0
 
 
 def beat_grid(beat_odds, mix, duration: float, rate: int = SR):
-    """(beat times, bpm, steady). A steady track gets one exact grid, like the
+    """(beat times, length of a beat, steady). A steady track gets one exact grid, like the
     grids DJ software uses; a drifting one keeps its beats as heard."""
     import numpy as np
     beats = _peaks(beat_odds, 50)
@@ -197,23 +202,21 @@ def beat_grid(beat_odds, mix, duration: float, rate: int = SR):
             if step < gap * 0.6:
                 continue
             full += [full[-1] + step * j / k for j in range(1, k + 1)]
-        return np.asarray(full), round(60 / gap, 2), False
-    bpm = 60 / period
-    span = float(beats[-1] - beats[0])
-    if abs(bpm - round(bpm * 2) / 2) < 1.2 / span:  # producers use round tempos
+        return np.asarray(full), gap, False
+    even = _even_out(period, 1.2 / float(beats[-1] - beats[0]))
+    if even != period:
         middle = first + period * round((beats.mean() - first) / period)
-        bpm = round(bpm * 2) / 2
-        period = 60 / bpm
+        period = even
         first = middle - period * round((middle - first) / period)
     first = _on_the_hits(mix, rate, first, period)
     first = first % period
     if period - first < 0.03:
         first -= period
-    return np.maximum(np.arange(first, duration, period), 0.0), round(bpm, 3), True
+    return np.maximum(np.arange(first, duration, period), 0.0), period, True
 
 
 def quick_grid(beat_odds, down_odds, spans, mix, duration: float, rate: int = SR):
-    """(beat times, bpm, indexes of bar starts) from a few stretches of a song, or None
+    """(beat times, length of a beat, indexes of bar starts) from a few stretches of a song, or None
     unless they leave no doubt: nearly all beats of each stretch lie on one line, and
     each stretch by itself says the same beat is the first of the bar."""
     import numpy as np
@@ -236,10 +239,10 @@ def quick_grid(beat_odds, down_odds, spans, mix, duration: float, rate: int = SR
         ones.add(int(score.argmax()))
         if len(ones) > 1 or np.sort(score)[-1] - np.sort(score)[-2] < 1.5:
             return None
-    beats, bpm, steady = beat_grid(beat_odds, mix, duration, rate)
+    beats, exact, steady = beat_grid(beat_odds, mix, duration, rate)
     if not steady:
         return None
-    return beats, bpm, np.flatnonzero(np.round((beats - first) / period).astype(int) % 4 == ones.pop())
+    return beats, exact, np.flatnonzero(np.round((beats - first) / period).astype(int) % 4 == ones.pop())
 
 
 def bar_starts(beats, down_odds):
@@ -784,45 +787,6 @@ def vocal_segments(sung, start: float, end: float) -> list[list[float]]:
     return out
 
 
-# How much each note weighs in a minor and a major key (from the tonic up).
-_MINOR = (1.00, 0.10, 0.45, 0.80, 0.10, 0.60, 0.15, 0.85, 0.45, 0.20, 0.55, 0.25)
-_MAJOR = (1.00, 0.10, 0.50, 0.10, 0.75, 0.60, 0.10, 0.85, 0.10, 0.55, 0.15, 0.35)
-
-
-def camelot_of(x, rate: int = SR) -> str:
-    """The key as a Camelot code, from the sound that plays notes (16 bit or -1 to 1).
-    An estimate, used for ordering while a file has no key of its own."""
-    import numpy as np
-    from scipy import fft
-    notes = np.zeros(120)
-    size = 16384 * rate // SR
-    step = size * 4
-    freqs = np.arange(size // 2 + 1) * rate / size
-    full = 32768 if x.dtype.kind == "i" else 1
-    use = (freqs > 55) & (freqs < 2100)
-    pitch = 12 * np.log2(freqs[use] / 440) + 69
-    window = np.hanning(size)
-    for a in range(0, len(x) - size, step):
-        mag = np.abs(fft.rfft(x[a:a + size] / full * window))[use]
-        top = mag.max()
-        if top > rate / SR:
-            notes += np.bincount(np.round((pitch % 12) * 10).astype(int) % 120,
-                                 np.sqrt(mag / top), 120)
-    if not notes.any():
-        return ""
-    # Records aren't always tuned to 440 Hz: line the notes up first.
-    around = np.stack([np.roll(notes, 5 - s).reshape(12, 10).sum(axis=1) for s in range(-4, 5)])
-    chroma = around[int(np.argmax(around.std(axis=1)))]
-    chroma = chroma - chroma.min()
-    best, code = -9.0, ""
-    for shapes, letter, first in ((_MINOR, "A", 5), (_MAJOR, "B", 8)):
-        for tonic in range(12):
-            r = float(np.corrcoef(np.roll(shapes, tonic), chroma)[0, 1])
-            if r > best:  # a fifth up is one step round the Camelot wheel
-                best, code = r, f"{(first + tonic * 7 - 1) % 12 + 1}{letter}"
-    return code
-
-
 def sound_of(mix, stems=None, sr: int = SR) -> dict:
     """How bright, bass-heavy and percussive a track is, each 0-1."""
     import numpy as np
@@ -854,6 +818,44 @@ def _worth_two(marks: list[dict], n: int) -> list[dict]:
     return out
 
 
+def _club_view(pop, bars: dict, four: float) -> tuple:
+    """(odds per bar of each club label, how club-like) where the models only know the pop
+    labels. A club track has a kick on every beat (``four``: the share of its full bars that
+    do) and little singing. There the loud parts are drops, and the quiet ones breakdowns."""
+    import numpy as np
+    from .neural import CLUB_LABELS, POP_LABELS
+    odd = dict(zip(POP_LABELS, pop))
+    full = _scaled(bars["low"], np.percentile(bars["low"], 95), 12)
+    big = odd["chorus"] + odd["inst"] + odd["solo"]
+    club = np.zeros((len(CLUB_LABELS), pop.shape[1]))
+    for label, row in (("start", odd["start"]), ("end", odd["end"]), ("intro", odd["intro"]), ("outro", odd["outro"]),
+                       ("drop", (big + 0.5 * odd["verse"]) * full), ("buildup", 0.5 * odd["verse"] * full + odd["break"] * full),
+                       ("breakdown", (odd["break"] + big + odd["verse"]) * (1 - full) + odd["bridge"])):
+        club[CLUB_LABELS.index(label)] = row
+    sung = float(np.mean(bars["sung"]))
+    return club, float(np.clip(four, 0, 1) * (1 if sung < 0.35 else np.clip(1 - (sung - 0.35) / 0.4, 0, 1)))
+
+
+def _kicks_on_every_beat(drums, beats, period: float) -> float:
+    """The share of the beats, where the drums play in full, that have a kick on them and
+    none halfway to the next one: four to the floor."""
+    import numpy as np
+    from scipy.signal import butter, sosfilt
+    x = drums.astype(np.float32) / (32768.0 if drums.dtype.kind == "i" else 1.0)
+    low = _rms(sosfilt(butter(2, 120, "lowpass", fs=SR, output="sos").astype(np.float32), x))
+    total = np.concatenate([[0], np.cumsum(low)])
+
+    def at(t):
+        a = np.clip(np.round(t * FPS).astype(int), 0, len(low) - 1)
+        b = np.clip(a + 9, 0, len(low))
+        return (total[b] - total[a]) / 9
+    on, off = at(beats), at(beats + period / 2)
+    loud = on > np.percentile(on, 90) * 0.1
+    # Only stretches with a beat count; there every fourth beat may not be missing.
+    near = np.convolve(loud, np.ones(8) / 8, "same") >= 0.25
+    return float((loud & (on > 3 * off))[near].mean()) if near.any() else 0.0
+
+
 def analyse(heard: dict, mix) -> dict:
     """The analysis tracksense.py stores. ``heard``: see neural.listen;
     ``mix``: the track, mono, at 44.1 kHz."""
@@ -869,8 +871,7 @@ def analyse(heard: dict, mix) -> dict:
         raise ValueError("silent file")
     t0, t1 = alive[0] / FPS, min(dur, (alive[-1] + 1) / FPS)
 
-    beats, bpm, steady = beat_grid(heard["beat"], mix, dur)
-    beat_len = 60 / bpm
+    beats, beat_len, steady = beat_grid(heard["beat"], mix, dur)
     beats = beats[(beats >= t0 - 0.06) & (beats < t1 - beat_len * 0.5)]
     if len(beats) < 32:
         raise ValueError("no steady beat found")
@@ -891,15 +892,19 @@ def analyse(heard: dict, mix) -> dict:
         total = np.concatenate([np.zeros((len(odds), 1)), np.cumsum(odds, axis=1)], axis=1)
         return (total[:, edge[1:]] - total[:, edge[:-1]]) / np.maximum(np.diff(edge), 1)
 
-    pop, club = per_bar(heard["pop"]), per_bar(heard["club"])
-    is_club = heard["is_club"] >= 0.5
+    pop = per_bar(heard["pop"])
+    if heard.get("club") is None:
+        club, clubness = _club_view(pop, bars, _kicks_on_every_beat(stems[0], beats, beat_len) if steady else 0.0)
+    else:
+        club, clubness = per_bar(heard["club"]), heard["is_club"]
+    is_club = clubness >= 0.5
     again = repeats(stems, downs, end)
     if not is_club:
         pop = _shared(pop, again, REPEAT_NAMES)
     cuts = boundaries(heard["cut"], club if is_club else pop, bars, downs, 32 if is_club else 24,
                       None if is_club else again)
     marks = name_sections(cuts, dict(zip(POP_LABELS, pop)), dict(zip(CLUB_LABELS, club)),
-                          heard["is_club"], bars)
+                          clubness, bars)
     kicks = bars["drums"] > np.percentile(bars["drums"], 95) - 8
     if t1 >= downs[-1] + bar_len:
         end = float(t1)
@@ -910,9 +915,8 @@ def analyse(heard: dict, mix) -> dict:
     marks = refine_sections(_worth_two(marks, n), n, energy, bars["sung"], bars["all"], stem, solo,
                             is_club)
     return {
-        "bpm": bpm, "steady": steady,
-        "dance": bool(steady and heard["is_club"] >= 0.5 and kicks.mean() > 0.3),
-        "duration": round(dur, 2), "camelot": camelot_of(stems[1].astype(np.int32) + stems[2] + stems[3]), "sound": sound_of(mix, stems),
+        "steady": steady, "dance": bool(steady and is_club and kicks.mean() > 0.3),
+        "duration": round(dur, 2), "sound": sound_of(mix, stems),
         "downbeats": [round(float(d), 3) for d in downs],
         "bar_energy": [round(float(e), 3) for e in energy],
         "bar_stems": {k: [round(float(v), 2) for v in stem[k]] for k in STEMS},

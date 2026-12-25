@@ -1,5 +1,5 @@
-"""Autopilot: what a drop means, the seven stages in order, tags that are tried
-until found, and one undo for all of it."""
+"""Autopilot: what a drop means, the five stages in order, tags that are tried
+again later, and one undo for all of it."""
 
 import base64
 import shutil
@@ -21,7 +21,7 @@ def offline(monkeypatch):
     known = {}
     asked = []
 
-    def lookup(artist, title, want=cm.TAG_FIELDS, log=None, **about):
+    def lookup(artist, title, log=None, **about):
         asked.append((artist, title))
         hit = known.get((artist, title))
         if hit is None:
@@ -86,8 +86,7 @@ def test_drop_a_folder_from_outside(downloads, lib, offline, reports):  # noqa: 
     # One step undoes the whole run.
     assert len(cm._load_history()) == 1
     stages = [p["stage"] for p in cm._load_history()[0]["checkpoints"]]
-    assert stages == ["Clean names", "Find tags", "Check sound quality", "Set cue points",
-                      "Write comments", "Fill Serato crates"]
+    assert stages == ["Clean names", "Check sound quality", "Tags and cue points", "Fill Serato crates"]
     cm.undo_last_operation()
     assert not list(lib.glob("*.mp3")) and not list(crate_dir().glob("*.crate"))
     assert tree(downloads) == before and not cm._load_history()
@@ -105,7 +104,7 @@ def test_preview_changes_nothing(downloads, lib, offline):  # noqa: F811
     offline.known[("DJ Someone", "Big Tune")] = {"genre": "House", "year": "2020"}
     before = tree(downloads, lib, crate_dir())
     made = cm.run_autopilot([str(downloads)], dry_run=True)
-    assert made["changes"] == 0 and len(made["stages"]) == 7
+    assert made["changes"] == 0 and len(made["stages"]) == 5
     assert tree(downloads, lib, crate_dir()) == before and not cm._load_history()
 
 
@@ -229,14 +228,13 @@ def test_a_stage_that_cannot_run_does_not_stop_the_rest(downloads, lib, monkeypa
     monkeypatch.setattr(cm, "find_serato_dirs", lambda near=None: [])
     monkeypatch.setattr(cm, "tag_loudness", lambda *a, **k: (_ for _ in ()).throw(ValueError("no")))
     made = cm.run_autopilot([str(downloads)])
-    assert [r["status"] for r in made["stages"]] == ["done", "done", "skipped", "done", "done",
-                                                     "done", "skipped"]
+    assert [r["status"] for r in made["stages"]] == ["done", "skipped", "done", "done", "skipped"]
 
 
 def test_open_serato_gets_its_crates_later(downloads, lib, monkeypatch):  # noqa: F811
     monkeypatch.setattr(cm, "serato_running", lambda: True)
     made = cm.run_autopilot([str(downloads)])
-    assert made["stages"][6]["status"] == "skipped" and not list(crate_dir().glob("*.crate"))
+    assert made["stages"][4]["status"] == "skipped" and not list(crate_dir().glob("*.crate"))
     assert len(cm.load_config()["autopilot_crates"]) == 1
     monkeypatch.setattr(cm, "serato_running", lambda: False)
     cm.catch_up_crates()
@@ -266,16 +264,61 @@ def test_undo_back_to_a_stage(downloads, lib):  # noqa: F811
 
 # ── tags until found ──
 
-def test_other_spellings_heal_a_track(downloads, lib, offline, reports):  # noqa: F811
-    for f in downloads.glob("*"):
-        f.rename(downloads / "Tiësto feat. Someone - Red Lights.mp3")
-    offline.known[("Tiësto", "Red Lights")] = {"genre": "House", "year": "2013"}
-    made = cm.run_autopilot([str(downloads)])
-    assert (made["healed"], made["failed"]) == (1, 0) and not cm.failed_tags()
-    mf = mediafile.MediaFile(str(next(lib.glob("*.mp3"))))
-    assert (mf.genre, mf.year, mf.artist) == ("House", 2013, "Tiësto feat. Someone")
-    last = [d for k, d in reports if k == "autopilot_retry"][-1]
-    assert last["tries"] >= 1 and last["left"] == 0
+def saves(monkeypatch):
+    """Counts how often each file's tags are written."""
+    n = []
+    real = cm.safety.edited_copy
+    for m in (cm.safety, cm.media):
+        monkeypatch.setattr(m, "edited_copy", lambda p: n.append(Path(p).name) or real(p))
+    return n
+
+
+def test_tags_cues_and_comment_are_one_save(lib, offline, monkeypatch):  # noqa: F811
+    f = lib / "DJ - Song.mp3"
+    offline.known[("DJ", "Song")] = {"genre": "House", "year": "2020", "mood": "Dark & Club"}
+    bpm = mediafile.MediaFile(str(f)).bpm
+    n = saves(monkeypatch)
+    out = cm.CueWriter(False, None)
+    try:
+        assert cm.heal_tags(lib, [f], cues=out) == {"tagged": 1, "healed": 0, "failed": 0}
+    finally:
+        out.close()
+    assert n == [f.name]                                   # everything in one go
+    mf = cm.open_media(f)
+    assert (mf.genre, mf.year, mf.mood, mf.bpm) == ("House", 2020, "Dark & Club", bpm)
+    assert mf.comments.startswith("[E") and cm.read_serato_cues(f)
+    step = cm._load_history()[-1]
+    assert len(step["actions"]) == 1
+    cm.undo_last_operation()
+    mf = cm.open_media(f)
+    assert not mf.genre and not mf.year and not mf.mood and not mf.comments and not cm.read_serato_cues(f)
+    assert mf.bpm == bpm
+
+
+def test_tags_are_written_when_a_song_cannot_be_heard(lib, offline, monkeypatch):  # noqa: F811
+    f = lib / "DJ - Song.mp3"
+    offline.known[("DJ", "Song")] = {"genre": "House", "year": "2020"}
+    monkeypatch.setattr(cm.tracksense, "_analyze", lambda *a: (_ for _ in ()).throw(ValueError("too short")))
+    cm.catalog().run("DELETE FROM cache")
+    out = cm.CueWriter(False, None)
+    try:
+        cm.heal_tags(lib, [f], cues=out)
+    finally:
+        out.close()
+    assert out.failed == 1 and cm.open_media(f).genre == "House" and not cm.read_serato_cues(f)
+
+
+def test_what_google_refused_is_tried_again(lib, offline):  # noqa: F811
+    f = lib / "DJ - Song.mp3"
+    offline.known[("DJ", "Song")] = {"genre": "House", "year": "2020", "unsure": ["genre", "year"], "later": cm.waterfall.QUOTA}
+    assert cm.heal_tags(lib, [f])["failed"] == 1
+    assert cm.open_media(f).genre == "House"               # better than nothing, for now
+    row = cm.failed_tags()[0]
+    assert row["guess"] and row["reason"] == cm.waterfall.QUOTA
+    offline.known[("DJ", "Song")] = {"genre": "Techno", "year": "2019"}
+    cm.retry_failed()
+    mf = cm.open_media(f)
+    assert (mf.genre, mf.year) == ("Techno", 2019) and not cm.failed_tags()
 
 
 def test_what_stays_unknown_is_listed_and_can_be_retried(downloads, lib, offline):  # noqa: F811
@@ -290,40 +333,9 @@ def test_what_stays_unknown_is_listed_and_can_be_retried(downloads, lib, offline
     assert cm._load_history()[-1]["operation"] == "Retry missing tags"
 
 
-def test_a_loose_spelling_needs_a_sure_answer(tmp_path, songs, offline):  # noqa: F811
-    offline.known[("Someone", "Tune")] = {"genre": "House", "year": "1999", "confidence": 0.7}
-    f = tmp_path / "x.mp3"
-    shutil.copy(songs[".mp3"], f)
-    assert cm.recover(f, ("Someone feat. X", "Tune", ""), ["genre", "year"]) is None
-
-
-def test_remixer_gives_the_genre(lib, tmp_path, songs):  # noqa: F811
-    with cm._db() as con:
-        for i in range(3):
-            con.execute("INSERT INTO tracks(path,artist,title,mix,genre) VALUES(?,?,?,?,?)",
-                        (f"/x{i}", "Skrillex", f"t{i}", "", "Dubstep"))
-    f = tmp_path / "x.mp3"
-    shutil.copy(songs[".mp3"], f)
-    got = cm.recover(f, ("Pop Star", "Hit", "Skrillex Remix"), ["genre"])
-    assert got["genre"] == "Dubstep" and "Skrillex" in got["from"]["genre"]
+def test_remixer_names():
     assert cm.remixer_of("Bob Sinclar's Club Edit") == "Bob Sinclar"
     assert cm.remixer_of("Extended Mix") == cm.remixer_of("Radio Edit") == ""
-
-
-def test_google_limit_is_waited_out(tmp_path, lib, songs, offline, monkeypatch):  # noqa: F811
-    f = lib / "DJ - Song.mp3"
-    turns = []
-
-    def recover(path, names, need, count=None):
-        turns.append(1)
-        if len(turns) == 1:
-            cm._catalog_state["google_disabled"] = cm._catalog_state["google_quota"] = True
-            return None
-        return {"genre": "House", "year": "2001", "confidence": .9, "from": {"names": "G"}}
-    monkeypatch.setattr(cm, "recover", recover)
-    monkeypatch.setattr(cm, "QUOTA_WAITS", (0.1, 0.1))
-    assert cm.heal_tags(lib, [f]) == {"tagged": 0, "healed": 1, "failed": 0}
-    assert len(turns) == 2
 
 
 def test_regional_genres_land_in_the_users_list(monkeypatch):
@@ -347,7 +359,7 @@ def test_known_names(tmp_path, name, want):
 
 def test_command_line(downloads, lib, capsys):  # noqa: F811
     cm.main([str(downloads), "--dry-run"])
-    assert "7/7" in capsys.readouterr().out and not list(lib.glob("*.mp3"))
+    assert "5/5" in capsys.readouterr().out and not list(lib.glob("*.mp3"))
     cm.main([str(downloads), "--import-only"])
     assert list(lib.rglob("*.mp3"))
     with pytest.raises(SystemExit):
@@ -365,6 +377,6 @@ def test_songs_are_listened_to_while_tags_are_searched(downloads, lib, offline, 
     ahead.add(f)
     ahead._pool.shutdown(wait=True)
     assert set(heard) == {f.name}                          # under its final name only
-    ahead.close(now=True)
+    ahead.close()
     ahead.add(f)                                           # stopped: takes nothing on
     assert ahead._stop.is_set()

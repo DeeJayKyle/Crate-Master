@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Make the listening models CrateMate ships: python packaging/export_models.py OUT_DIR
+"""Make the listening models CrateMate ships: python packaging/export_onnx.py [OUT_DIR]
 
-Downloads the original weights, checks them, converts them to ONNX and compares
-every converted model with the original. Needs packaging/requirements-models.txt;
-the app itself needs only onnxruntime.
+Downloads the original weights, checks them, converts them to ONNX (packaging/models
+without OUT_DIR) and compares every converted model with the original. Then it makes the
+*.int8.onnx copies that are quicker on a processor; one that is too far off is not kept.
+Needs packaging/requirements-models.txt; the app itself needs only onnxruntime.
 
-  htdemucs     MIT      github.com/adefossez/demucs
-  Beat This!   MIT      github.com/CPJKU/beat_this
-  All-In-One   MIT      github.com/mir-aidj/all-in-one
+  htdemucs                      MIT      github.com/adefossez/demucs
+  Beat This! (final0)           MIT      github.com/CPJKU/beat_this
+  All-In-One (harmonix-fold0)   MIT      github.com/mir-aidj/all-in-one
 """
 
 import argparse
@@ -17,28 +18,13 @@ import sys
 import urllib.request
 from pathlib import Path
 
-HF = "https://huggingface.co/taejunkim/allinone/resolve/main/"
+ROOT = Path(__file__).resolve().parent
 SOURCES = {
     "htdemucs": ("https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th",
                  "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4"),
     "beat_this": ("https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/final0.ckpt",
                   "8c328b45f59d8dd3dff219253ff6a8d6482be57d0133a29140e2febbf8eb8331"),
-    "sections-0": (HF + "all-fold0-40pa2vpn.pth",
-                   "c5efdcf2cf48dbfd68611b840b5f644fa67d819e24bc7d459113a89ebd3e5587"),
-    "sections-1": (HF + "all-fold1-ixhnrlbv.pth",
-                   "570108dc6ffb851328d4105abd52b1204a97797173e4210191c41ad71adb22c5"),
-    "sections-2": (HF + "all-fold2-b9yx1jtt.pth",
-                   "77865ffdb3d549f55e050c17fbea654fc40180bb9385b78fc1bc345f9700cff5"),
-    "sections-3": (HF + "all-fold3-ri1y9ns9.pth",
-                   "5cfb741e884f20518c2d4644bcfdca320af6d2e3d3692d9616e58a889de5b549"),
-    "sections-4": (HF + "all-fold4-u6l5vhox.pth",
-                   "03a2c30fd28a646d995dac594cd53fb9a372c907a9c9d0f15f52480bf9d7539f"),
-    "sections-5": (HF + "all-fold5-m7dx7spr.pth",
-                   "d95bafbbbf55f6094fa1a00a51b8bffc07fdd25c4b14bf2270407bc925562896"),
-    "sections-6": (HF + "all-fold6-4j7nqihf.pth",
-                   "dc40cd1dae1ce1a9ebe9c9a6a172cdc1bf5969b5bd0418e800af6d14b2536b51"),
-    "sections-7": (HF + "all-fold7-f0qjbkoz.pth",
-                   "52d540b19f0be6a6b06840d831f63bdcb901e1e372ca20356144d9f32f3b48b2"),
+    "allin1": ("https://huggingface.co/taejunkim/allinone/resolve/main/harmonix-fold0-0vra4ys2.pth", None),
 }
 
 
@@ -53,7 +39,10 @@ def fetch(name: str, folder: Path) -> Path:
             while chunk := r.read(1 << 20):
                 f.write(chunk)
         tmp.replace(path)
-    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+    got = hashlib.sha256(path.read_bytes()).hexdigest()
+    if digest is None:
+        print(f"{name}: sha256 {got} (not pinned yet)")
+    elif got != digest:
         path.unlink()
         sys.exit(f"{name}: the download is not the expected file")
     return path
@@ -106,9 +95,11 @@ def stems(weights: Path, out: Path) -> None:
             return self.spec, wave
 
     export(Core(), (mix, mag), out / "htdemucs.onnx", ["mix", "mag"], ["spec", "wave"])
+    small(out / "htdemucs.onnx", {"mix": mix.numpy(), "mag": mag.numpy()}, 0.05)
 
 
 def beats(weights: Path, out: Path) -> None:
+    import numpy as np
     import torch
     from beat_this.inference import load_model
 
@@ -123,18 +114,25 @@ def beats(weights: Path, out: Path) -> None:
 
     export(Beats(), (torch.randn(1, 1500, 128),), out / "beat_this.onnx", ["spec"],
            ["beat", "downbeat"])
-    # For processors: weights as 8-bit numbers. 1.6 times as fast, and right on as many
-    # of 45 songs whose bars were marked by people.
-    from onnxruntime.quantization import QuantType, quantize_dynamic
-    small = out / "beat_this.int8.onnx"
-    quantize_dynamic(str(out / "beat_this.onnx"), str(small), weight_type=QuantType.QInt8,
-                     op_types_to_quantize=["MatMul", "Gemm"], per_channel=True)
+    small(out / "beat_this.onnx", {"spec": np.random.default_rng(1).random((1, 1500, 128), np.float32) * 3}, 0.05)
+
+
+def small(path: Path, feeds: dict, limit: float) -> bool:
+    """For processors: a copy with its weights as 8-bit numbers. Kept only when what it gives
+    is close to the original's (mean difference below ``limit`` of the mean value)."""
     import numpy as np
     import onnxruntime as ort
-    x = np.random.default_rng(1).random((1, 1500, 128), np.float32) * 3
-    a, b = (ort.InferenceSession(str(f)).run(None, {"spec": x})[0] for f in (out / "beat_this.onnx", small))
-    if float(abs(a - b).mean()) > 0.05 * float(abs(a).mean()):
-        sys.exit("the 8-bit beat model differs too much from the original")
+    from onnxruntime.quantization import QuantType, quantize_dynamic
+    copy = path.with_suffix(".int8.onnx")
+    quantize_dynamic(str(path), str(copy), weight_type=QuantType.QInt8,
+                     op_types_to_quantize=["MatMul", "Gemm"], per_channel=True)
+    want, got = (ort.InferenceSession(str(f), providers=["CPUExecutionProvider"]).run(None, feeds) for f in (path, copy))
+    off = max(float(np.abs(a - b).mean() / max(1e-9, np.abs(a).mean())) for a, b in zip(want, got))
+    good = off <= limit
+    print(f"{copy.name}: {copy.stat().st_size / 1e6:.1f} MB, {off:.1%} off" + ("" if good else ": too much, not kept"), flush=True)
+    if not good:
+        copy.unlink()
+    return good
 
 
 # All-In-One looks at five neighbours of each moment, near and far. These do the
@@ -189,46 +187,34 @@ def _av2(a, v, _kernel, dilation=1, **_):
         .permute(0, 1, 3, 2, 4)
 
 
-def sections(weights: Path, path: Path) -> None:
+def sections(weights: Path, out: Path) -> None:
+    import numpy as np
     import torch
     from allin1_infer.models import dinat
-    from allin1_infer.models.allinone import AllInOne, Head
+    from allin1_infer.models.allinone import AllInOne
     from omegaconf import OmegaConf
-    saved = torch.load(weights, map_location="cpu", weights_only=False)
+    path = out / "allin1.onnx"
+    saved = torch.load(weights, map_location="cpu", weights_only=True)
     cfg = OmegaConf.create(saved["config"])
-    cfg.data.num_labels = 10
-    state = saved["state_dict"]
-
-    class TwoHeads(torch.nn.Module):
-        def __init__(self):
-            super().__init__()
-            club = OmegaConf.create(OmegaConf.to_container(cfg))
-            club.data.num_labels = 11
-            self.harmonix = Head(num_classes=10, cfg=cfg)
-            self.raveform = Head(num_classes=11, cfg=club)
-
-        def forward(self, x):
-            return torch.cat([self.harmonix(x), self.raveform(x)], 1)
 
     class Sections(torch.nn.Module):
+        """Takes the spectra of the four stems, so nothing is separated here."""
+
         def __init__(self):
             super().__init__()
-            self.kind = torch.nn.Linear(96, 2)
-            self.kind.load_state_dict({k.split(".")[1]: state.pop(k) for k in list(state)
-                                       if k.startswith("dataset_classifier")})
             self.m = AllInOne(cfg)
-            self.m.function_classifier = TwoHeads()
-            self.m.load_state_dict(state)
+            self.m.load_state_dict(saved["state_dict"])
 
         def forward(self, x):
             o = self.m(x)
-            e = o.embeddings.permute(0, 2, 1, 3).flatten(2)
-            return o.logits_section, o.logits_function, o.logits_downbeat, self.kind(e.mean(1))
+            return o.logits_section, o.logits_function, o.logits_downbeat
 
     model, x = Sections().eval(), torch.rand(1, 4, 12001, 81)
     other = torch.rand(1, 4, 15013, 81)
     with torch.no_grad():
         want, want2 = model(x), [w.numpy() for w in model(other)]
+    if want[1].shape[1] != 10:
+        sys.exit(f"allin1: {want[1].shape[1]} labels instead of the ten the app knows")
     for m in model.modules():
         if isinstance(m, dinat.NeighborhoodAttention1d):
             m.na_qk, m.nattendav = _qk1, _av1
@@ -237,12 +223,13 @@ def sections(weights: Path, path: Path) -> None:
     with torch.no_grad():
         if max(float((a - b).abs().max()) for a, b in zip(want, model(x))) > 1e-3:
             sys.exit(f"{path.name}: the rewritten layers don't match All-In-One")
-    export(model, (x,), path, ["spec"], ["section", "function", "downbeat", "kind"],
+    export(model, (x,), path, ["spec"], ["section", "function", "downbeat"],
            ({2: torch.export.Dim("T", min=10240, max=130000)},))
     import onnxruntime as ort
     got = ort.InferenceSession(str(path)).run(None, {"spec": other.numpy()})
     if max(float(abs(a - b).max()) for a, b in zip(got, want2)) > 1e-3:
         sys.exit(f"{path.name} is wrong for tracks of another length")
+    small(path, {"spec": np.random.default_rng(1).random((1, 4, 12001, 81), np.float32)}, 0.05)
 
 
 def filters(path: Path) -> None:
@@ -258,7 +245,7 @@ def filters(path: Path) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("out", type=Path)
+    ap.add_argument("out", type=Path, nargs="?", default=ROOT / "models")
     ap.add_argument("--weights", type=Path, default=Path("build/weights"))
     ap.add_argument("--one", help=argparse.SUPPRESS)
     a = ap.parse_args()
@@ -272,10 +259,10 @@ def main() -> None:
             beats(w, a.out)
             filters(a.out / "filters.npz")
         else:
-            sections(w, a.out / f"{a.one}.onnx")
+            sections(w, a.out)
         return
     for name in SOURCES:  # one process each: memory is given back in between
-        done = {"htdemucs": "htdemucs.onnx", "beat_this": "filters.npz"}.get(name, f"{name}.onnx")
+        done = {"htdemucs": "htdemucs.onnx", "beat_this": "filters.npz", "allin1": "allin1.onnx"}[name]
         if not (a.out / done).is_file():
             subprocess.check_call([sys.executable, __file__, str(a.out), "--weights",
                                    str(a.weights), "--one", name])

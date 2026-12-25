@@ -15,8 +15,8 @@ from .safety import _swap_in
 from .media import _probe, _run, open_media
 from .undo import UndoLog, _load_history, _new_trash_session, _save_undo, undo_batch
 from .db import _db, _library_follow, catalog
-from .taggers import google_rests
-from .healing import _forget_empty_answers, _remember_failed, failed_tags, heal_tags, retry_due
+from .waterfall import google_rests
+from .healing import _remember_failed, failed_tags, heal_tags, retry_due
 from .crate_manager import missing_tracks, repair_missing_crate_tracks
 from .dj_export import serato_running
 from .serato_db import discover_serato_roots, get_scan_roots
@@ -233,10 +233,9 @@ def look_after(dry_run: bool = False) -> dict:
         if tags:
             batch["stage"] = "Fill in tags"
             before = len(batch["actions"])
-            if todo["again"] and not dry_run:
-                _forget_empty_answers()
             nameless = [f for f in tags if f in set(_files("coalesce(artist,'')=''", "tags"))]
-            heal_tags(get_library_dir(), tags, known_names(nameless) if nameless else None, dry_run=dry_run, fill=True)
+            heal_tags(get_library_dir(), tags, known_names(nameless) if nameless else None, dry_run=dry_run, fill=True,
+                      again=[f for f in todo["again"] if f in tags])
             made["tagged"] = len({a["path"] for a in batch["actions"][before:] if a.get("type") == "tags"})
             if not dry_run:
                 for f in tags:

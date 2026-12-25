@@ -145,6 +145,7 @@ def _fmt_size(n: int) -> str:
 #   move   / rename : {"src", "dest"}  → move dest back to src
 #   copy            : {"src", "dest"}  → delete the copy at dest
 #   tags            : {"path", "tags", ["art"]} → restore earlier tag values
+#   auto_cues       : {"path", ["tags"], ["serato"], ["comments"]} → all that one save changed
 
 UNDO_FILE = CONFIG_DIR / "undo_log.json"
 UNDO_HISTORY_MAX = 20
@@ -158,6 +159,15 @@ def tag_snapshot(mf, fields=_TAG_FIELDS, with_art: bool = False) -> dict:
         art = mf.art
         snap["art"] = base64.b64encode(art).decode() if art else None
     return snap
+
+
+def restore_tags(mf, tags: dict) -> None:
+    """Put earlier tag values back into an open file (not saved yet)."""
+    for field, value in tags.items():
+        if value is None:  # it wasn't there: remove it, don't leave it empty
+            delattr(mf, field)
+        else:
+            setattr(mf, field, value)
 
 
 def _load_history() -> list[dict]:
@@ -376,7 +386,7 @@ def _describe_action(a: dict) -> str:
     if t == "tags":
         return f"restore tags on {Path(a['path']).name}"
     if t == "auto_cues":
-        what = " and ".join(w for w, on in (("cues", "serato" in a), ("comment", "comments" in a)) if on)
+        what = " and ".join(w for w, on in (("tags", "tags" in a), ("cues", "serato" in a), ("comment", "comments" in a)) if on)
         return f"restore {what} on {Path(a['path']).name}"
     if t == "sections":
         return f"restore the sections of {Path(a['path']).name}"
@@ -401,11 +411,7 @@ def _undo_one(a: dict) -> str | None:
         if not path.exists():
             return f"Not found: {path.name}"
         mf = open_media(path)
-        for field, value in a.get("tags", {}).items():
-            if value is None:  # it wasn't there: remove it, don't leave it empty
-                delattr(mf, field)
-            else:
-                setattr(mf, field, value)
+        restore_tags(mf, a.get("tags", {}))
         if "art" in a:
             mf.art = base64.b64decode(a["art"]) if a["art"] else None
         mf.save()

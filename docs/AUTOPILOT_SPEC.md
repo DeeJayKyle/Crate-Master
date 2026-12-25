@@ -1,5 +1,7 @@
 # Master Execution Prompt: Full Autopilot Drop-to-Done Pipeline & Self-Healing Fix Engine in Crate-Master
 
+> **Changed in v3.4:** five stages instead of seven. Tags, cues and comments (stages 2, 5 and 6 below) are now one stage that writes each file once; it runs after the quality check and the duplicate check. Listening is offline only, BPM and key come from Serato, and tags come through the tiers described in the [README](../README.md#import-pipeline).
+
 Implement the complete, ultra-fast, zero-friction **Autopilot Drop-to-Done Pipeline** across `Crate-Master` (`cratemate/`, `cratemate.py`, `cratemate_engine.py`, `desktop/`, `packaging/build_windows.py`, `.github/workflows/`, and `tests/`).
 
 When the user drops **any** folder, playlist (`.m3u`, `.m3u8`, `.pls`, `.xspf`, `.csv`), Serato `.crate` file, or individual audio file(s) onto the app (or runs `cratemate <target>`), CrateMate must **immediately and automatically execute every stage in strict sequence without pausing for confirmation**, automatically retrying and self-healing unresolved tracks until every fixable track is tagged, analyzed, cued, and sorted—while keeping the entire run reversible via one-click **Undo** (`undo_log.json` + `.cratemate-trash`).

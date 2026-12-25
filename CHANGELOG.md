@@ -1,5 +1,28 @@
 # Changelog
 
+## v3.4.0 — Everything heard on your PC, tags in three quick steps
+
+### Cues without the internet
+- **No sound leaves your PC any more.** Sections, energy, vocals and cues come from the listening models alone. Gemini no longer hears your songs.
+- **One pass per song.** Vocals, drums, bass and the rest are separated once, and the bars and sections are found from those.
+- **Graphics cards of every make** on Windows (DirectML), then CUDA, then the processor. The next song is decoded while the present one is listened to.
+- Songs analysed before keep their sections and corrections.
+
+### BPM and key are Serato's
+- CrateMate no longer measures tempo or key. It uses the tags your files have and never changes them, and it no longer adds a beatgrid.
+- The tempo range in Settings and the tempo check of genres are gone.
+- Songs without a BPM tag still get cues. Only the quick analysis, for installs without the models, needs one.
+
+### Genre, mood and year in three steps
+- **YouTube first, then Gemini for 30 songs at a time, and a Google search only where it's needed.** You choose how readily it searches: Ultra-Fast, Balanced or Strict, under Settings → Online services.
+- **Mood is looked up too** and written into the file. A mood another program wrote stays.
+- **Google's limits hold up nothing.** Songs that couldn't be asked about are finished later by themselves.
+- **Genre rules** under Settings → Genres & countries: keywords, typical artists and the country of each genre. Electronic, Caribbean and African styles come with rules, and you can add your own.
+- **Tag sources** shows which share of your songs each step settled.
+
+### One write per song
+- Autopilot has five stages instead of seven. Tags are looked up while a song is listened to, and tags, cues and comment go into the file together. Undo takes them all back.
+
 ## v3.3.0 — Faster, more precise, and fixes problems by itself
 
 ### Tags you can trust

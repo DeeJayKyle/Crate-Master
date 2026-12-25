@@ -1,12 +1,17 @@
 """The listening models: htdemucs (four stems), Beat This! (beats, downbeats)
-and All-In-One (sections). They run through ONNX Runtime: on any graphics card
-(CUDA or DirectML) when there is one, otherwise on all processor cores.
+and All-In-One (sections). They run on this computer only, through ONNX Runtime: on
+any graphics card (DirectML or CUDA) when there is one, otherwise on the processor.
 
-packaging/export_models.py makes the model files from the original weights."""
+Tracks are decoded by the threads that ask for them; one thread runs the models, one
+track after the other. The stems are separated once and used for everything after.
 
+packaging/export_onnx.py makes the model files from the original weights."""
+
+import concurrent.futures
 import contextlib
 import math
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -18,12 +23,13 @@ from .core import _SCRIPT_DIR, _SUBPROCESS_FLAGS, _tool_path, ffmpeg_install_hin
 SR = 44100
 STEMS = ("drums", "bass", "other", "vocals")       # the order htdemucs gives them in
 _SPLIT_FILE, _BEAT_FILE, _FILTER_FILE = "htdemucs.onnx", "beat_this.onnx", "filters.npz"
-_BEAT_SMALL = "beat_this.int8.onnx"   # the same model with smaller numbers: faster on a processor
-_SECTION_FILES = "sections-*.onnx"
+_SECTION_FILE = "allin1.onnx"         # harmonix-fold0
+_SECTION_FILES = "sections-*.onnx"    # the set of eight that version 3.3 came with; used when it is there alone
 SECTION_FPS, BEAT_FPS = 100, 50
+OVERLAP = 0.1                         # of each piece htdemucs hears with the next one; no shifts
 
-# All-In-One's labels: one set learned from pop songs (Harmonix), one from
-# electronic tracks (Raveform). It answers in both, and says which fits.
+# All-In-One's labels. The Harmonix models know the pop ones; the older set answers in
+# the club ones (learned from Raveform) too, and says which fits.
 POP_LABELS = ("start", "end", "intro", "outro", "break", "bridge", "inst", "solo",
               "verse", "chorus")
 CLUB_LABELS = ("start", "end", "altintro", "altoutro", "intro", "outro", "breakdown",
@@ -31,13 +37,60 @@ CLUB_LABELS = ("start", "end", "altintro", "altoutro", "intro", "outro", "breakd
 
 _sessions: dict = {}
 _bank: dict = {}
-_lock = threading.RLock()      # one track at a time; each uses the whole machine
+_lock = threading.RLock()
 _mode = {"name": ""}
+
+
+def physical_cores() -> int:
+    """Real processor cores: two threads on one core only get in each other's way here."""
+    found = 0
+    with contextlib.suppress(Exception):  # any oddity: the guess below
+        if sys.platform == "win32":
+            found = _windows_cores()
+        elif sys.platform == "darwin":
+            found = int(subprocess.run(["sysctl", "-n", "hw.physicalcpu"], capture_output=True, timeout=5).stdout)
+        else:
+            chip, pairs = "0", set()
+            for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
+                name, _, value = line.partition(":")
+                if name.strip() == "physical id":
+                    chip = value.strip()
+                elif name.strip() == "core id":
+                    pairs.add((chip, value.strip()))
+            found = len(pairs)
+    most = os.cpu_count() or 2
+    with contextlib.suppress(AttributeError, OSError):  # a container may be allowed fewer
+        most = len(os.sched_getaffinity(0))
+    return max(1, min(found or (most + 1) // 2, most))
+
+
+def _windows_cores() -> int:
+    """How many "processor core" records Windows lists."""
+    import ctypes
+    from ctypes import wintypes
+    ask, size = ctypes.windll.kernel32.GetLogicalProcessorInformationEx, wintypes.DWORD(0)
+    ask(0, None, ctypes.byref(size))  # 0: RelationProcessorCore
+    data = ctypes.create_string_buffer(size.value)
+    if not ask(0, data, ctypes.byref(size)):
+        return 0
+    n = at = 0
+    while at < size.value:
+        n, at = n + 1, at + int.from_bytes(data.raw[at + 4:at + 8], "little")
+    return n
+
+
+def _threads() -> int:
+    """Threads for a model on the processor. OMP_NUM_THREADS decides when it is set."""
+    os.environ.setdefault("OMP_NUM_THREADS", str(physical_cores()))
+    try:
+        return max(1, int(os.environ["OMP_NUM_THREADS"].split(",")[0]))
+    except ValueError:
+        return physical_cores()
 
 
 def _folder(*needed: str) -> Path | None:
     for d in (os.environ.get("CRATEMATE_MODELS"), Path(getattr(sys, "_MEIPASS", _SCRIPT_DIR)) / "models",
-              _SCRIPT_DIR / "models", core.CONFIG_DIR / "models"):
+              _SCRIPT_DIR / "models", _SCRIPT_DIR / "packaging" / "models", core.CONFIG_DIR / "models"):
         if d and all(any(Path(d).glob(f)) for f in needed):
             return Path(d)
     return None
@@ -46,7 +99,8 @@ def _folder(*needed: str) -> Path | None:
 def models_dir() -> Path | None:
     """Where the models are: inside the app, next to it, or in the settings
     folder. None when they aren't installed."""
-    return _folder(_SPLIT_FILE, _BEAT_FILE, _FILTER_FILE, _SECTION_FILES)
+    rest = (_SPLIT_FILE, _BEAT_FILE, _FILTER_FILE)
+    return _folder(*rest, _SECTION_FILE) or _folder(*rest, _SECTION_FILES)
 
 
 def _installed(folder: Path | None) -> bool:
@@ -69,10 +123,10 @@ def _providers() -> list[tuple[str, list]]:
     import onnxruntime as ort
     have, out = ort.get_available_providers(), []
     if os.environ.get("CRATEMATE_CPU") != "1":
-        if "CUDAExecutionProvider" in have:
-            out.append(("GPU (CUDA)", ["CUDAExecutionProvider", "CPUExecutionProvider"]))
         if "DmlExecutionProvider" in have:
             out.append(("GPU (DirectML)", ["DmlExecutionProvider", "CPUExecutionProvider"]))
+        if "CUDAExecutionProvider" in have:
+            out.append(("GPU (CUDA)", ["CUDAExecutionProvider", "CPUExecutionProvider"]))
     return out + [("CPU", ["CPUExecutionProvider"])]
 
 
@@ -86,29 +140,38 @@ def hardware_mode() -> str:
     return _mode["name"]
 
 
+def _small(folder: Path, name: str) -> Path:
+    """The same model with smaller numbers (int8), which is quicker on a processor, where there is one."""
+    small = folder / name.replace(".onnx", ".int8.onnx")
+    return small if small.is_file() else folder / name
+
+
 def _load(name: str, providers: list):
+    threads = _threads()  # before ONNX Runtime starts
     import onnxruntime as ort
-    files = {"split": _SPLIT_FILE, "beat": _BEAT_FILE, "sections": _SECTION_FILES}[name]
-    folder = _folder(files)
+    files = {"split": _SPLIT_FILE, "beat": _BEAT_FILE, "sections": _SECTION_FILE}[name]
+    folder = _folder(files) or (_folder(_SECTION_FILES) if name == "sections" else None)
     if folder is None:
         raise ValueError("The listening models are not installed")
     o = ort.SessionOptions()
     o.log_severity_level = 3
     # Kept memory would grow to over 10 GB on a long track, for no speed.
     o.enable_cpu_mem_arena = o.enable_mem_pattern = False
+    o.intra_op_num_threads = threads
     if "DmlExecutionProvider" in providers:   # DirectML's own requirements
         o.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    # The small section models have thousands of tiny steps: quicker on the CPU.
-    if name == "beat" and "Dml" not in providers[0] and "CUDA" not in providers[0]:
+    open_ = lambda f, p: ort.InferenceSession(str(f), o, providers=p)  # noqa: E731
+    # The small section models have thousands of tiny steps: quicker on the processor, always.
+    if name == "sections":
+        one = _small(folder, _SECTION_FILE)
+        return [open_(f, ["CPUExecutionProvider"]) for f in ([one] if one.is_file() else sorted(folder.glob(_SECTION_FILES)))]
+    if providers[0] != "CPUExecutionProvider":
+        return open_(folder / files, providers)
+    if name == "beat":
         # One core for each piece of music, and as many pieces at once as there are cores:
         # that gets more done than all cores on one piece.
         o.intra_op_num_threads = 1
-        small = folder / _BEAT_SMALL
-        files = _BEAT_SMALL if small.is_file() else files
-    open_ = lambda f, p: ort.InferenceSession(str(f), o, providers=p)  # noqa: E731
-    if name == "sections":
-        return [open_(f, ["CPUExecutionProvider"]) for f in sorted(folder.glob(_SECTION_FILES))]
-    return open_(folder / files, providers)
+    return open_(_small(folder, files), providers)
 
 
 def _run(name: str, feeds: dict) -> list:
@@ -219,7 +282,7 @@ def split_stems(y, tick=None):
     n = y.shape[1]
     ref = y.mean(0)
     mean, std = float(ref.mean()), float(ref.std()) + 1e-8
-    step = int(_SEGMENT * 0.95)
+    step = int(_SEGMENT * (1 - OVERLAP))
     lap = _SEGMENT - step
     fade = np.linspace(0, 1, lap + 2, dtype=np.float32)[1:-1]
     out = np.zeros((4, n), np.int16)
@@ -259,14 +322,13 @@ _beat_pool: list = []
 
 def _side_by_side(fn, items) -> None:
     """On the processor several at once, on a graphics card one after the other."""
-    import concurrent.futures
     if hardware_mode() != "CPU":
         for x in items:
             fn(x)
         return
     with _lock:
         if not _beat_pool:
-            _beat_pool.append(concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2, thread_name_prefix="cm-beat"))
+            _beat_pool.append(concurrent.futures.ThreadPoolExecutor(_threads(), thread_name_prefix="cm-beat"))
     list(_beat_pool[0].map(fn, items))
 
 
@@ -320,8 +382,9 @@ def _softmax(x):
 
 
 def section_odds(stems) -> dict:
-    """Per hundredth of a second: how likely a new section starts here, and
-    how likely each pop and each club label is; and whether it's club music."""
+    """Per hundredth of a second: how likely a new section starts here, and how likely each
+    pop label is. The older set of models also tells each club label and whether it's club
+    music; "club" and "is_club" are None without it."""
     import numpy as np
     from scipy import fft
     w = _hann_symmetric(2048)
@@ -336,20 +399,25 @@ def section_odds(stems) -> dict:
             mag = np.abs(fft.rfft(f * w, axis=-1, workers=-1)[:, :1024])
             spec[row, a:b] = np.log10(mag @ bank + 1)
     total: dict = {}
-    for i, _ in enumerate(_section_models()):
-        with _lock:
-            s, f, _down, kind = _section_models()[i].run(None, {"spec": spec[None]})
-        for k, v in (("cut", 1 / (1 + np.exp(-s[0]))), ("pop", _softmax(f[0, :10])),
-                     ("club", _softmax(f[0, 10:])), ("is_club", _softmax(kind[0])[1])):
-            total[k] = total.get(k, 0) + v
-    out = {k: v / len(_section_models()) for k, v in total.items()}
-    return {**{k: out[k][..., :n] for k in ("cut", "pop", "club")}, "is_club": float(out["is_club"])}
+    models = _section_models()
+    for model in models:
+        out = dict(zip((o.name for o in model.get_outputs()), model.run(None, {"spec": spec[None]})))
+        label = out["function"][0]
+        parts = {"cut": 1 / (1 + np.exp(-out["section"][0])), "pop": _softmax(label[:10])}
+        if "kind" in out and len(label) > 10:
+            parts.update(club=_softmax(label[10:]), is_club=_softmax(out["kind"][0])[1])
+        for k, v in parts.items():
+            total[k] = total.get(k, 0) + v / len(models)
+    return {"cut": total["cut"][:n], "pop": total["pop"][:, :n],
+            "club": total["club"][:, :n] if "club" in total else None,
+            "is_club": float(total["is_club"]) if "is_club" in total else None}
 
 
 def _section_models() -> list:
-    if "sections" not in _sessions:
-        _sessions["sections"] = _load("sections", [])
-    return _sessions["sections"]
+    with _lock:
+        if "sections" not in _sessions:
+            _sessions["sections"] = _load("sections", [])
+        return _sessions["sections"]
 
 
 def _hann_symmetric(n: int):
@@ -358,7 +426,8 @@ def _hann_symmetric(n: int):
 
 
 def listen(y, tick=None) -> dict:
-    """Everything the models hear in a track. ``tick(share, text)``."""
+    """Everything the models hear in a track. ``tick(share, text)``. The stems are separated
+    once: the beats and the sections both come from them."""
     import numpy as np
     say = tick or (lambda share, text: None)
     stems = split_stems(y, lambda s: say(0.8 * s, "Separating stems"))
@@ -369,3 +438,44 @@ def listen(y, tick=None) -> dict:
     say(0.9, "Mapping sections")
     return {"stems": stems, "beat": (beat + beat2) / 2, "down": (down + down2) / 2,
             **section_odds(stems)}
+
+
+# ── one thread for the models ──
+
+READY = 2                      # decoded tracks that may wait; each takes up to 100 MB or so
+
+
+class _Worker:
+    """The threads that decode put their tracks in a short queue; one thread takes them out
+    and runs the models. So the next track is always ready, and no two tracks fight over
+    the graphics card or the processor."""
+
+    def __init__(self):
+        self._jobs: queue.Queue = queue.Queue(READY)
+        self._thread = None
+        self._start = threading.Lock()
+
+    def do(self, fn, *args):
+        """Run ``fn(*args)`` on the models' thread and wait for what it gives (or raises)."""
+        if threading.current_thread() is self._thread:
+            return fn(*args)
+        with self._start:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._work, name="cm-models", daemon=True)
+                self._thread.start()
+        done: concurrent.futures.Future = concurrent.futures.Future()
+        self._jobs.put((done, fn, args))
+        del args  # the sound is the worker's now
+        return done.result()
+
+    def _work(self) -> None:
+        while True:
+            done, fn, args = self._jobs.get()
+            try:
+                done.set_result(fn(*args))
+            except BaseException as e:  # noqa: BLE001 — the thread that asked gets it
+                done.set_exception(e)
+            del done, fn, args
+
+
+worker = _Worker()

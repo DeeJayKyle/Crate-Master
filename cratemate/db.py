@@ -61,7 +61,14 @@ class CatalogStore:
                 CREATE TABLE IF NOT EXISTS doubts(
                     path TEXT, field TEXT, now TEXT, options TEXT, why TEXT, done INTEGER, t INTEGER,
                     PRIMARY KEY(path, field));
+                CREATE TABLE IF NOT EXISTS artist_profiles(
+                    artist TEXT PRIMARY KEY, artist_country TEXT, primary_genre TEXT, t INTEGER);
             """))
+            if "wrote" not in {r[1] for r in con.execute("PRAGMA table_info(failed_tags)")}:
+                try:
+                    con.execute("ALTER TABLE failed_tags ADD COLUMN wrote TEXT DEFAULT ''")
+                except sqlite3.OperationalError:
+                    pass  # another copy of the app was first
             self._con = con
             self._import_json()
         return self._con
@@ -202,7 +209,7 @@ CREATE TABLE IF NOT EXISTS tracks(
   artist TEXT, title TEXT, mix TEXT, album TEXT, genre TEXT, year INT, bpm REAL, key TEXT,
   camelot TEXT, comment TEXT, duration REAL, bitrate INT, has_art INT, cues TEXT, color TEXT,
   energy INT, intro INT, vocal TEXT, added INT, missing INT DEFAULT 0, error TEXT, search TEXT,
-  country TEXT, decade TEXT, heard_mood TEXT, shape TEXT, outro INT, drop_sec REAL);
+  country TEXT, decade TEXT, heard_mood TEXT, shape TEXT, outro INT, drop_sec REAL, mood_tag TEXT);
 CREATE INDEX IF NOT EXISTS tracks_pkey ON tracks(pkey);
 CREATE TABLE IF NOT EXISTS user(path TEXT PRIMARY KEY, rating INT DEFAULT 0,
   labels TEXT DEFAULT '[]', mood TEXT DEFAULT '');
@@ -231,11 +238,13 @@ def _prepare_db(con) -> None:
     """Make library.db, or bring one from an older version up to date."""
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(_DB_SCHEMA)
-    if {"country", "shape"} <= {r[1] for r in con.execute("PRAGMA table_info(tracks)")}:
+    if {"country", "shape", "mood_tag"} <= {r[1] for r in con.execute("PRAGMA table_info(tracks)")}:
         return
     with con:
         con.execute("BEGIN IMMEDIATE")  # another copy of the app may be doing the same
         have = {r[1] for r in con.execute("PRAGMA table_info(tracks)")}
+        if "mood_tag" not in have:  # a list from before 3.4
+            con.execute("ALTER TABLE tracks ADD COLUMN mood_tag TEXT")
         if "shape" not in have:  # a list from before 3.3
             for col, kind in (("shape", "TEXT"), ("outro", "INT"), ("drop_sec", "REAL")):
                 if col not in have:
@@ -350,14 +359,14 @@ def _read_track(path: Path, folder: Path, serato: dict | None = None) -> dict:
            "artist": f_artist, "title": f_title + (f" ({mix})" if mix else ""), "mix": mix, "album": "", "genre": "",
            "year": None, "bpm": None, "key": "", "comment": "", "duration": None,
            "bitrate": None, "has_art": 0, "cues": "[]", "color": "", "error": "",
-           "missing": 0}
+           "missing": 0, "mood_tag": ""}
     try:
         mf = open_media(path)
         row.update(artist=(mf.artist or f_artist).strip(), title=(mf.title or row["title"]).strip(),
                    album=mf.album or "", genre=mf.genre or "", year=mf.year or None,
                    bpm=float(mf.bpm) if mf.bpm else None, key=mf.initial_key or "",
                    comment=mf.comments or "", duration=mf.length or None,
-                   bitrate=mf.bitrate or None, has_art=int(bool(mf.art)))
+                   bitrate=mf.bitrate or None, has_art=int(bool(mf.art)), mood_tag=mf.mood or "")
     except Exception as e:  # noqa: BLE001 — listed as unreadable instead
         row["error"] = str(e)[:200] or e.__class__.__name__
     if path.suffix.lower() in SERATO_CUE_EXTENSIONS and not row["error"]:
@@ -385,8 +394,8 @@ def _structure_fields(ts: dict) -> list[dict]:
 
 
 def _live_fields(path: Path, row, serato: dict | None) -> dict:
-    """What can change without the file changing: Serato's BPM and key, and
-    CrateMate's own energy analysis."""
+    """What can change without the file changing: Serato's BPM and key (the only ones there
+    are: CrateMate measures neither), and CrateMate's own energy analysis."""
     out: dict = {}
     own = (serato or {}).get(_path_key(str(path)), {})
     if own:
@@ -412,11 +421,7 @@ def _live_fields(path: Path, row, serato: dict | None) -> dict:
         out.update(energy=None, vocal="", intro=None)
     if m:  # as written, with the user's corrections
         out.update(energy=int(m[1]), vocal=m[2], intro=int(m[3]))
-    if out.get("bpm", row["bpm"]) is None and ts:
-        out["bpm"] = fold_bpm(ts["bpm"], genre)
-    if ts and not out["camelot"]:
-        out["camelot"] = ts.get("camelot") or ""
-    out["heard_mood"] = track_mood(ts, out.get("energy"), out.get("bpm", row["bpm"]), out["camelot"],
+    out["heard_mood"] = mood_named(row["mood_tag"] or "") or track_mood(ts, out.get("energy"), out.get("bpm", row["bpm"]), out["camelot"],
                                    out.get("vocal"), genre)
     return out
 
@@ -425,38 +430,6 @@ def decade_of(year) -> str:
     """1994 → "90s", 2023 → "2020s", 1965 → "1960s"."""
     y = int(year or 0) // 10 * 10
     return "" if not 1900 <= y <= 2100 else f"{y % 100}s" if 1970 <= y <= 1990 else f"{y}s"
-
-
-def get_bpm_range() -> list[int]:
-    r = load_config().get("bpm_range")
-    ok = isinstance(r, list) and len(r) == 2 and all(isinstance(x, (int, float)) for x in r) and r[1] >= 2 * r[0]
-    return [int(r[0]), int(r[1])] if ok else [75, 155]
-
-
-def set_bpm_range(low: int, high: int) -> list[int]:
-    if not 40 <= int(low) or not int(high) <= 260 or int(high) < 2 * int(low):
-        raise ValueError("The highest BPM must be at least twice the lowest, between 40 and 260.")
-    c = load_config()
-    c["bpm_range"] = [int(low), int(high)]
-    save_config(c)
-    return get_bpm_range()
-
-
-def fold_bpm(bpm: float, genre: str = "") -> float:
-    """Half or double a tempo CrateMate measured into the range from Settings. Music
-    that really is fast (Drum & Bass, Hardcore, Singeli) keeps its tempo."""
-    low, high = get_bpm_range()
-    fast = re.search(r"drum & bass|dnb|jungle|jump up|neurofunk|hard|gabber|singeli|psytrance", genre, re.I)
-    if fast and 75 <= bpm <= 100 and re.search(r"drum & bass|dnb|jungle|jump up|neurofunk", genre, re.I):
-        return round(bpm * 2, 2)  # these are never as slow as half of it
-    if re.search(r"r&b|\bsoul|reggae\b|\broots|lovers rock|\bdub\b|zouk|kizomba|ballad|blues|gospel", genre, re.I) \
-            and "bpm_range" not in load_config() and 125 <= bpm <= 170:
-        return round(bpm / 2, 2)  # nobody dances to these at that speed
-    while bpm and bpm < low:
-        bpm *= 2
-    while bpm and bpm > high and not fast:
-        bpm /= 2
-    return round(bpm, 2)
 
 
 def _put_tracks(con, rows: list[dict]) -> None:
@@ -500,7 +473,7 @@ def scan_library(quiet: bool = False) -> dict:
     with _db() as con:
         have = {r["path"]: r for r in con.execute(
             "SELECT path,size,mtime,folder,bpm,key,comment,missing,camelot,energy,vocal,intro,"
-            "artist,title,genre,year,country,decade,heard_mood,shape,outro,drop_sec FROM tracks")}
+            "artist,title,genre,year,country,decade,heard_mood,mood_tag,shape,outro,drop_sec FROM tracks")}
     paths = {str(f) for f, _ in found}
     gone = {p: r for p, r in have.items() if p not in paths and r["folder"] not in offline}
     by_stamp = {(r["size"], r["mtime"]): p for p, r in gone.items()}
@@ -609,7 +582,7 @@ ISSUES = {
     "low_bitrate": ("Low quality", "Lossy files under 256 kbps.",
                     "bitrate>0 AND bitrate<250000 AND kind='audio' AND "
                     "lower(substr(name,-4)) IN ('.mp3','.m4a','.ogg','opus')"),
-    "no_bpm": ("No BPM", "Fix all now measures them.", "bpm IS NULL"),
+    "no_bpm": ("No BPM", "Analyse them in Serato.", "bpm IS NULL"),
     "no_key": ("No key", "Analyse them in Serato.", "coalesce(camelot,'')=''"),
     "no_cues": ("No hot cues", "Fix all now sets them.",
                 "cues='[]' AND lower(substr(name,-4)) IN ('.mp3','flac')"),
@@ -658,7 +631,7 @@ _TRACK_SELECT = ("SELECT t.*, coalesce(u.rating,0) rating, coalesce(u.labels,'[]
 
 
 def _track_dict(r) -> dict:
-    d = {k: r[k] for k in r.keys() if k not in ("search", "pkey", "mtime", "heard_mood")}
+    d = {k: r[k] for k in r.keys() if k not in ("search", "pkey", "mtime", "heard_mood", "mood_tag")}
     d["cues"], d["labels"] = json.loads(d["cues"] or "[]"), json.loads(d["labels"] or "[]")
     d["shape"] = json.loads(d["shape"]) if d["shape"] else None
     return d

@@ -29,7 +29,7 @@ CrateMate takes a messy downloads folder and turns it into a clean, tagged libra
 1. From the [latest release](https://github.com/deejaykyle/crate-master/releases/latest), download **`CrateMate-<version>-Setup.exe`** (or the `.msi` for managed/IT installs).
 2. Run it. It installs for your user only — no admin rights needed — and adds CrateMate to the Start menu.
 
-Everything is included: FFmpeg, the listening models that find song sections, and the tool that finds duplicates by sound. Nothing else needs installing, and without a Gemini key all listening happens on your PC. Every tool has a **Preview** button that shows exactly what would change, destructive steps show the exact files in a confirmation dialog, progress is live with a Cancel button, and **History & trash** undoes any operation. Drop music anywhere on the window to start Autopilot. Light and dark themes follow Windows.
+Everything is included: FFmpeg, the listening models that find song sections, and the tool that finds duplicates by sound. Nothing else needs installing, and all listening happens on your PC. Every tool has a **Preview** button that shows exactly what would change, destructive steps show the exact files in a confirmation dialog, progress is live with a Cancel button, and **History & trash** undoes any operation. Drop music anywhere on the window to start Autopilot. Light and dark themes follow Windows.
 
 **Automatic updates:** CrateMate checks for a new version shortly after it starts and every few hours. When one is ready, a banner shows what's new; click **Install & restart** and it updates in place, keeping your library and settings. Each update is verified with a signature built into the app before it's installed. You can turn off automatic checks, or check now, in **Settings → Updates**.
 
@@ -68,15 +68,13 @@ On first run, a setup wizard walks you through configuring your library path and
 
 ## What it does
 
-Drop files, folders, playlists (`.m3u`, `.m3u8`, `.pls`) or Serato crates on the window, or run `cratemate <folder>`. **Autopilot** starts at once and works through seven stages:
+Drop files, folders, playlists (`.m3u`, `.m3u8`, `.pls`) or Serato crates on the window, or run `cratemate <folder>`. **Autopilot** starts at once and works through five stages:
 
 1. **Clean names:** artist, title and mix from the file name, its tags or Gemini. New songs are copied into the library; songs already there are renamed in place.
-2. **Find tags:** genre and year from all tag sources, searching harder until the gaps are filled.
-3. **Check sound quality:** finds upscaled files and measures loudness (LUFS and ReplayGain tags).
-4. **Remove duplicates:** compares by name and by sound, and keeps the copy with the best real quality.
-5. **Set cue points:** sections, energy and vocals, with up to 8 Serato hot cues.
-6. **Write comments:** for example `[E8] [Vocal] [16B Intro] Intro→Drop→Outro`.
-7. **Fill Serato crates** by country and genre, decade, energy, BPM and mood.
+2. **Check sound quality:** finds upscaled files and measures loudness (LUFS and ReplayGain tags).
+3. **Remove duplicates:** compares by name and by sound, and keeps the copy with the best real quality.
+4. **Tags and cue points:** looks up genre, mood and year online while your PC listens to the song and finds its sections, energy and vocals. Tags, up to 8 Serato hot cues and a comment such as `[E8] [Vocal] [16B Intro] Intro→Drop→Outro` are then written to the file in one go.
+5. **Fill Serato crates** by country and genre, decade, energy, BPM and mood.
 
 <p align="center">
   <img src="docs/screenshot-autopilot.png" alt="Autopilot at work" width="860">
@@ -97,24 +95,35 @@ In the desktop app, Autopilot does all of this by itself, on what you drop, on y
 ### Import pipeline
 Import on its own copies songs into the library with clean names and full tags (`--import-only`). These tag sources work together, here and in Autopilot:
 
-| Source | Key | What it gives |
-|--------|-----|---------------|
-| **Google Search (AI)** | Gemini (built in) | Gemini runs a live Google search for the track (the engine behind Google's AI Mode) and reads genre and release year from the results. Answers that didn't come from a search are ignored. |
-| **YouTube Music** | none | The album's release year |
-| **YouTube** | none | Genre from the words in video tags ("tech house", "afrobeats"…); the year from official videos only |
+| Tier | Key | What it does |
+|------|-----|--------------|
+| **Cache** | none | What was found in the last 60 days, and what is known about the artist: country and usual genre. |
+| **1. YouTube** | none | YouTube Music and YouTube, many songs at once: the album's release year, and genre words in the video tags. |
+| **2. Gemini** | Gemini | 30 songs in one request, answered from what the model knows. It gets YouTube's hints, the artist's profile, the BPM and key your file already has, and your genre rules that fit. |
+| **3. Google Search (AI)** | Gemini | Gemini runs a live Google search for one song. Only for songs the first two leave open. |
 
-**Two sources must agree** on genre and year. As soon as they do, the file is tagged and the rest aren't waited for. Where they contradict each other, Google searches again, is told what each one says, and decides from the pages it finds. The year is that of the first release; a remix has its own. Live and other takes of a song don't count, and the length of the file helps to tell. What is still doubtful fills an empty tag but never replaces one, and waits under **Library health → Check these tags** for you to pick. Your pick stays, and a corrected genre is used for the artist's other songs. A genre that doesn't fit the tempo is put on that list too. Google is also searched a few tracks **ahead**, several at once (`CRATEMATE_GOOGLE_PARALLEL`, default 4), so its answer is often ready before the file comes up; files already in the library are never searched. Every answer is cached. After each run a **Tag sources** summary shows how often each source tagged a file first and how fast it answered.
+**When Google is searched:** Gemini is less sure than the threshold, says the song needs a search, doesn't know the year, or names a year more than one off YouTube's. The threshold is under **Settings → Online services → Search AI trigger mode**: Ultra-Fast (0.65), Balanced (0.80) or Strict (0.92). `CRATEMATE_SEARCH_THRESHOLD` in `.env` overrides it, and `CRATEMATE_GOOGLE_PARALLEL` (default 4) sets how many searches run at once.
 
-A track still missing genre or year gets a second, deeper Google search, and Google's "too many requests" and server errors are retried.
+**Google's limits never hold up a run.** Songs that couldn't be asked about get the best answer there is and go on a list; Upkeep asks again later, and then may replace that first guess.
 
-**Genres** (Settings → Genres & countries): tracks are only tagged with a genre from your list. Every source and AI genre tagging pick from it, and other spellings are mapped onto it (dnb → Drum & Bass, Afro-Pop → Afrobeats). Google answers in a strict format (found, artist, title, genre, year), and a future year is never written.
+After each run a **Tag sources** summary shows which share of the songs each tier settled.
 
-**Only genre and year** come from the sources, nothing else. Artist, title and mix come from the file name, and a cover already in the file stays as it is. A match counts only when both artist and title agree with the filename, so a same-titled track by someone else never tags your file.
+**What is doubtful** fills an empty tag but never replaces one. Where the sources contradict each other, the song waits under **Library health → Check these tags** for you to pick. Your pick stays, and a corrected genre is used for the artist's other songs. The year is that of the first release; a remix has its own. Words that record pools add, such as (Intro), (Clean) or (Extended), are left out of the search; named remixes and VIPs stay in.
 
-**Not taken from the internet:** BPM, key, cues and beatgrids — Serato, Rekordbox or Traktor analyse those from the audio.
+**Genres** (Settings → Genres & countries): tracks are only tagged with a genre from your list, and other spellings are mapped onto it (dnb → Drum & Bass, Afro-Pop → Afrobeats).
+
+**Genre rules** (same page, and in the command line's Settings) say what tells a genre: its country, keywords, and artists who stand for it. Electronic, Caribbean and African styles come with rules, for example Kidandali, Ugandan Dancehall, Soukous, Ndombolo, Lingala, Amapiano and Naija Afrobeat. Change them or add your own; they are kept as `genre_rules` in `config.json`:
+
+```json
+{"genre_rules": {"Zed Beats": {"country": "Zambia", "keywords": ["zambian music"], "seed_artists": ["Yo Maps"]}}}
+```
+
+**Only genre, mood and year** come from the internet. Artist, title and mix come from the file name, and a cover already in the file stays as it is. An answer from YouTube or Google counts only when both artist and title agree with the file name.
+
+**BPM and key are Serato's.** CrateMate doesn't measure them and never changes them; it reads the tags Serato, rekordbox or Traktor wrote. So analyse new songs in Serato to have them in crates, playing orders and smart rules that use BPM or key.
 
 ### Fix tags
-Updates **genre and year** for existing library files. Tracks that stay incomplete are searched again with other spellings and deeper Google searches; what still can't be found is kept in a list you can retry (`--retry-tags`). Empty artist and title tags are filled in from the file name. Everything else in the file stays as it is. `--dry-run` shows every change first. Changes are undoable.
+Updates **genre, mood and year** for existing library files. What can't be found is kept in a list you can retry (`--retry-tags`). Empty artist and title tags are filled in from the file name. Everything else in the file stays as it is. `--dry-run` shows every change first. Changes are undoable.
 
 ### Which files can be tagged
 Import, Autopilot, Fix tags, AI genres and the tag editor work on all of these:
@@ -142,10 +151,10 @@ Convert FLAC files to 320kbps CBR MP3 using FFmpeg. Available during import (`--
 Re-parses existing library filenames using Gemini AI and renames files with cleaner names. Updates artist/title tags to match. Undoable.
 
 ### AI genre tagging (Gemini AI)
-Classifies tracks into ~30 curated electronic music genres using Gemini. Optionally reorganizes the library into genre subfolders. Processes in batches of 30; tracks in a batch that fails are left untouched. Undoable. Set `GEMINI_MODEL` in `.env` to use a different Gemini model.
+Sets the genre of every track, through the tiers above. Optionally reorganizes the library into genre subfolders. Undoable. Set `GEMINI_MODEL` in `.env` to use another Gemini model (default `gemini-3.8-flash`; `gemini-3.5-flash-lite` is quicker and cheaper, and steps in when the default isn't available to your key).
 
 ### Auto-Cue & Energy Crates
-Finds each track's tempo, bars and sections, scores its energy 1–10, and writes Serato hot cues (MP3 and FLAC), an energy comment like `[E8] [Vocal] [16B Intro] Intro→Drop→Outro`, and Serato crates sorted by energy, intro length and vocals.
+Finds each track's bars and sections, scores its energy 1–10, and writes Serato hot cues (MP3 and FLAC), an energy comment like `[E8] [Vocal] [16B Intro] Intro→Drop→Outro`, and Serato crates sorted by energy, intro length and vocals.
 
 <p align="center">
   <img src="docs/screenshot-track.png" alt="Track view with waveform, sections and cues" width="860">
@@ -154,12 +163,13 @@ Finds each track's tempo, bars and sections, scores its energy 1–10, and write
 - **Cues you already have are kept** unless you turn on overwriting. Loops, track colour and existing beatgrids are always kept.
 - **Your own style:** after five songs with cues you set yourself, the automatic cues go to the same pads and places.
 - **Presets:** `automatic`, `mix_points` (with warnings 16 and 8 bars before mixing out), `vocal_sections`, or one learned from tracks you cued yourself.
-- **How it listens:** Gemini hears the whole track and names its sections, vocals, energy and mood, while your PC finds the beats, from three short parts when the tempo is steady and from the whole song when it isn't. Every section and cue then starts on beat 1 of a real bar. Songs that were cut or edited get an exact grid for each part. Where Gemini's answer doesn't fit what your PC measures, it hears a few bars around that change again. A small mono copy of each track (about 1 MB for 4 minutes) is sent to Google, once, and a few seconds of it a second time where that is needed. `GEMINI_MODEL` chooses the model. Without a key, the models below do it on your PC; when Gemini can't be reached, a quick and less accurate analysis steps in and those tracks are listened to again next time.
-- **The models on your PC:** [Demucs](https://github.com/facebookresearch/demucs) separates drums, bass, vocals and the rest, [Beat This!](https://github.com/CPJKU/beat_this) finds beats and bars, and [All-In-One](https://github.com/mir-aidj/all-in-one) names the sections.
-- **Sections:** Intro, Verse, Pre-Chorus, Chorus, Post-Chorus, Bridge, Instrumental, Breakdown, Buildup, Drop, Groove, Break and Outro, with the silence around them as Trim. The offline models also tell apart Main Drop, Solo, Vocal Break and Fade Out. Each starts on a downbeat and has its length in bars, the energy of its drums, bass, vocals and other sounds, and a vocal flag.
+- **How it listens:** only on your PC; no sound is sent anywhere. [Demucs](https://github.com/facebookresearch/demucs) separates vocals, drums, bass and the rest, once. From those, [Beat This!](https://github.com/CPJKU/beat_this) finds the bars and [All-In-One](https://github.com/mir-aidj/all-in-one) the sections. Every section and cue then starts on beat 1 of a real bar, and energy and vocals are measured from the separated sounds. BPM tags and Serato's beatgrids are not touched.
+- **Speed:** a graphics card is used when there is one: DirectML on Windows (NVIDIA, AMD, Intel), otherwise CUDA, otherwise the processor. On a processor a song takes a few minutes the first time; after that it is remembered. `OMP_NUM_THREADS` sets the threads (default: the real cores), `CRATEMATE_CPU=1` leaves the graphics card alone.
+- **Without the models** (they come with the installer) a quick and less accurate analysis does the work. It needs a BPM tag in the file.
+- **Sections:** Intro, Verse, Pre-Chorus, Chorus, Post-Chorus, Bridge, Instrumental, Breakdown, Buildup, Drop, Groove, Break and Outro, with the silence around them as Trim. The models also tell apart Main Drop, Solo, Vocal Break and Fade Out. Each starts on a downbeat and has its length in bars, the energy of its drums, bass, vocals and other sounds, and a vocal flag.
 - **Track view:** play a song, see its waveform, sections and vocals, watch the section meter count the bars to the next change, jump to any section or cue, and correct names or cues before saving. Corrected sections are remembered, even when the file is renamed, moved or analysed again.
 - Section names are an estimate made by listening. The desktop app shows them on a timeline where you can correct them before anything is written.
-- Slow songs can be read at double tempo (75 BPM as 150). Files under 30 seconds or over 20 minutes are skipped.
+- Files under 30 seconds or over 20 minutes are skipped.
 - Crates are only written while Serato DJ is closed, after a ZIP backup in the settings folder.
 
 ### Loudness, Rekordbox and Traktor
@@ -206,14 +216,14 @@ Paste a chart or open a CSV to see which songs you have, which are unclear, and 
 - **Spotify:** create an app on [Spotify's developer page](https://developer.spotify.com/dashboard) (Spotify asks for a Premium account) with the redirect address `http://127.0.0.1:8898/callback`, paste its Client ID in **Playlist links** and sign in. CrateMate asks only for permission to read playlists. Without this, export the playlist as CSV and use **Compare a song list**.
 
 ### Watch folders and Autopilot
-While the app is open, folders such as Downloads are checked every 20 seconds, and new songs go through all seven stages of Autopilot by themselves. Your downloads stay where they are. Watching switches itself off if a run fails.
+While the app is open, folders such as Downloads are checked every 20 seconds, and new songs go through all five stages of Autopilot by themselves. Your downloads stay where they are. Watching switches itself off if a run fails.
 
 ### Mood, sound-alikes and the assistant
 <p align="center">
   <img src="docs/screenshot-assistant.png" alt="Assistant" width="860">
 </p>
 
-- **Mood:** each track gets one of five DJ moods from its energy, key, drums and vocals. It comes with the cues; there is nothing to start.
+- **Mood:** each track gets one of five DJ moods. It is looked up with the genre and written to the file; for songs nobody knows, it comes from the energy, key, drums and vocals.
 - **Compatible next tracks**, under the track view, lists what mixes well after the current song, and why: key, tempo, energy, genre, and how this song's outro goes over the other's intro, without two voices at once.
 - **Sound-alikes** compares tracks by sound, key, tempo and energy on your own PC.
 - **The assistant** (Gemini) answers questions about your library and suggests crates, searches and tools. It can't change anything itself.
@@ -234,11 +244,12 @@ Five sections in the sidebar hold related pages as tabs. Click a section to open
 ### What is sent to Google Gemini
 | Feature | Sent |
 |---------|------|
-| Tags, filename fixing, AI genres | Artist, title and file name |
+| Tags (genre, mood, year) | Artist, title, mix, file name and length, the file's BPM and key, what YouTube says, and what is known about the artist |
+| Filename fixing | File name |
 | Unclear song matches | The song names and the closest file names |
-| Auto-Cue, for tracks not listened to yet | The whole track as a small mono copy, without its name or tags |
-| `--moods` on the command line | A 25-second clip, without the track's name or tags |
-| Assistant | Your question, library totals, crate names, and names and tags of the tracks it looks up. No audio or file locations |
+| Assistant | Your question, library totals, crate names, and names and tags of the tracks it looks up |
+
+Sound and file locations are never sent.
 
 ### Fake bitrate detection (experimental)
 Spectral analysis to identify files that claim to be high-quality but were transcoded from lower bitrate sources. Uses FFT-based frequency cutoff detection with confidence scoring. Requires FFmpeg and numpy.
@@ -279,7 +290,7 @@ Long-running operations show a single-line progress indicator with counter, ETA,
 
 ```bash
 # Autopilot and import
-cratemate ~/Downloads/music                    # Autopilot: all seven stages, one undo
+cratemate ~/Downloads/music                    # Autopilot: all five stages, one undo
 cratemate set.m3u8 --dry-run                   # preview without changing anything
 cratemate ~/Downloads/music --import-only      # only copy, clean the names and tag
 cratemate ~/Downloads/music --gemini           # import, with Gemini reading the names
@@ -336,7 +347,7 @@ cratemate --playlist "https://music.youtube.com/playlist?list=..."
 cratemate --import-new                         # Autopilot on what's new in the watch folders
 
 # Mood and sound-alikes
-cratemate --moods                              # Gemini listens to 25 seconds of each track
+cratemate --moods                              # looks up the mood of songs that have none
 cratemate --similar "Artist - Title.mp3"
 
 # Undo & trash
@@ -365,12 +376,12 @@ Pattern: `Artist - Title (Mix Info).ext`
 
 ## Configuration
 
-All config lives in one folder — `~/.config/cratemate/` on macOS/Linux, `%APPDATA%\CrateMate\` on Windows (an existing `~/.config/cratemate` is still used if present). Set `CRATEMATE_CONFIG_DIR` to override; **Settings → 7** opens it.
+All config lives in one folder — `~/.config/cratemate/` on macOS/Linux, `%APPDATA%\CrateMate\` on Windows (an existing `~/.config/cratemate` is still used if present). Set `CRATEMATE_CONFIG_DIR` to override; **Settings → 6** opens it.
 
 | File | Purpose |
 |------|---------|
 | `config.json` | Library path and preferences |
-| `.env` | API keys |
+| `.env` | API key and settings such as `GEMINI_MODEL` |
 | `undo_log.json` | Undo history |
 | `library.db` | Track list, ratings, labels and moods |
 | `catalog.db` | Online lookups and song analyses, so nothing is done twice |
@@ -384,9 +395,9 @@ There is one key, and it's optional: YouTube Music and YouTube need none. Withou
 
 | Key | Purpose | Get it |
 |-----|---------|--------|
-| `GEMINI_API_KEY` | Google Search (AI) tags, AI filename parsing, batch rename, genre tagging, mood, unclear song matches, assistant | [Google AI Studio](https://aistudio.google.com/apikey) |
+| `GEMINI_API_KEY` | Genre, mood and year from Gemini and Google Search, AI filename parsing, batch rename, unclear song matches, assistant | [Google AI Studio](https://aistudio.google.com/apikey) |
 
-> **Google Search (AI) has limits and can cost money.** Grounding with Google Search is a Gemini API feature with a free allowance and then a per-search price ([pricing](https://ai.google.dev/gemini-api/docs/pricing)); every track is one search, cached afterwards. When the key's quota runs out, CrateMate says so once and carries on with YouTube for the rest of the run. Scraping google.com or AI Mode directly isn't supported by Google and would be blocked, so CrateMate doesn't do it.
+> **Google Search (AI) has limits and can cost money.** Grounding with Google Search is a Gemini API feature with a free allowance and then a per-search price ([pricing](https://ai.google.dev/gemini-api/docs/pricing)); only songs that need it are searched, and answers are cached. When the key's quota runs out, CrateMate says so once, carries on, and searches the rest later. Scraping google.com or AI Mode directly isn't supported by Google and would be blocked, so CrateMate doesn't do it.
 
 Copy `.env.example` to `.env` in the config folder and fill in your keys, or use the built-in setup wizard / Settings menu (enter `-` to clear a key). For a portable Windows install, a `.env` next to `CrateMate.exe` also works.
 
@@ -421,6 +432,7 @@ cratemate_engine.py          # JSON-lines bridge the desktop app talks to
 desktop/                     # Windows desktop app: Tauri 2 (Rust) + React + TypeScript
 tests/                       # Offline test suite (pytest), incl. the engine protocol
 packaging/build_windows.py   # Builds CrateMate.exe / cratemate-engine.exe with PyInstaller
+packaging/export_onnx.py     # Makes the listening models (packaging/models/*.onnx)
 packaging/make_icon.py       # Generates the app icon
 .github/workflows/           # CI: tests on Windows + Linux, builds and publishes the .exe on tags
 CHANGELOG.md                 # Release notes
@@ -446,6 +458,15 @@ See [desktop/README.md](desktop/README.md) to run it in development.
 pip install -r requirements.txt pyinstaller
 python packaging/build_windows.py      # → dist\CrateMate.exe and a release zip
 ```
+
+The listening models aren't in the repository. Make them once, in an environment of its own (it needs PyTorch and downloads the original weights):
+
+```powershell
+pip install -r packaging/requirements-models.txt
+python packaging/export_onnx.py        # → packaging\models\*.onnx
+```
+
+They are then added to the zip and the installer by themselves, next to the program: inside a single-file program they would be unpacked at every start. The Windows build needs `onnxruntime-directml`, which `requirements.txt` installs there; with the plain `onnxruntime` it stops.
 
 Add `--ffmpeg-dir <unzipped LGPL FFmpeg build>` to the `package` step to also produce the `-with-ffmpeg` zip.
 

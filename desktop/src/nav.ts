@@ -1,4 +1,4 @@
-import { AudioLines, Bot, DatabaseBackup, Disc3, Eye, Globe, HeartPulse, History, House, Info, Library, Link, ListChecks, LucideIcon, Settings, SwatchBook, WandSparkles } from "lucide-react";
+import { AudioLines, Bot, Cloud, DatabaseBackup, Disc3, Eye, Globe, HeartPulse, History, House, Info, Library, Link, ListChecks, LucideIcon, Settings, SwatchBook, WandSparkles } from "lucide-react";
 import { toolById, TOOLS } from "./tools";
 
 /** Pages that aren't simple tools. */
@@ -29,9 +29,10 @@ export const PAGES: PageDef[] = [
   { id: "backups", title: "Serato backups", short: "Gig Snapshot, and every backup of your crates with one click to restore.", icon: DatabaseBackup, tasks: ["serato_backup", "serato_restore", "gig_backup"] },
   { id: "similar", title: "Sound-alikes", short: "Tracks that sound like one you pick, or fit a crate.", icon: AudioLines, tasks: ["sound"] },
   { id: "history", title: "History & trash", short: "Undo any change, restore or empty the trash.", icon: History, tasks: ["undo", "empty_trash", "look_after"] },
-  { id: "settings/general", title: "General", short: "Where your music lives, the Gemini key and the look.", icon: Settings },
-  { id: "settings/genres", title: "Global genres & countries", short: "Every genre with its country, other names, and how genre crates are grouped.", icon: Globe, tasks: ["link_countries"] },
-  { id: "settings/cues", title: "Cues & tempo", short: "The tempo range and section colours.", icon: SwatchBook },
+  { id: "settings/general", title: "General", short: "Where your music lives, upkeep and the look.", icon: Settings },
+  { id: "settings/online", title: "Online services", short: "The Gemini key, and when Google is searched for tags.", icon: Cloud },
+  { id: "settings/genres", title: "Global genres & countries", short: "Every genre with its country, the rules that tell it, and how genre crates are grouped.", icon: Globe, tasks: ["link_countries"] },
+  { id: "settings/cues", title: "Section colours", short: "The colour of each kind of section, and of its cues.", icon: SwatchBook },
   { id: "settings/about", title: "About & updates", short: "Version, updates and audio tools.", icon: Info },
 ];
 
@@ -54,7 +55,7 @@ export const HUBS: Hub[] = [
 ];
 export const FOOT: Hub[] = [
   { id: "history", title: "History & trash", icon: History, pages: ["history"] },
-  { id: "settings", title: "Settings", icon: Settings, pages: ["settings/general", "settings/genres", "settings/cues", "settings/about"] },
+  { id: "settings", title: "Settings", icon: Settings, pages: ["settings/general", "settings/online", "settings/genres", "settings/cues", "settings/about"] },
 ];
 const idsOf = (h: Hub) => [...h.pages, ...(h.inside ?? [])];
 /** The tabs to show: a page from inside is one while it is open. */
@@ -65,7 +66,7 @@ export const tabsOf = (page: string) => {
 /** Pages that are part of another one now. */
 const MOVED: Record<string, string> = {
   import: "autopilot", "fix-tags": "health", genres: "health", rename: "health", duplicates: "health", fakes: "health", mood: "auto-cue",
-  smart: "crates", settings: "settings/general", "settings/library": "settings/general", "settings/tags": "settings/general", "settings/look": "settings/general",
+  smart: "crates", settings: "settings/general", "settings/library": "settings/general", "settings/tags": "settings/online", "settings/look": "settings/general",
 };
 export const pageAt = (id: string) => MOVED[id] ?? (pageById(id) ? id : "dashboard");
 const ALL_HUBS = [...HUBS, ...FOOT];

@@ -18,7 +18,7 @@ export interface AppState {
   config_dir: string;
   keys: Record<KeyName, { set: boolean; masked: string; builtin?: boolean }>;
   tracksense: TrackSense;
-  bpm_range: [number, number];
+  search: SearchSettings;
   ffmpeg: boolean;
   ffmpeg_hint: string;
   cue_presets: { builtin: Record<string, string>; custom: Record<string, { slots: CueRule[] }> };
@@ -50,17 +50,23 @@ export interface WaitingTask {
   queued: boolean;
 }
 
-export type TrackSenseMode = "hybrid" | "models" | "offline";
+/** Google is searched for a song when Gemini is less sure of it than the threshold. */
+export interface SearchSettings {
+  threshold: number;
+  mode: "ultra_fast" | "balanced" | "strict" | "custom";
+  modes: Record<string, number>;
+  /** Set in .env, so not here. */
+  locked: boolean;
+}
 
-/** How sections are found: with Gemini; without a key by the models on this PC. */
+export type TrackSenseMode = "models" | "offline";
+
+/** How sections are found, always on this PC: by the models, or a quick analysis without them. */
 export interface TrackSense {
   using: TrackSenseMode;
   models: boolean;
   beats: boolean;
   hardware: string;
-  /** Why Gemini can't be used; empty when it can. */
-  hybrid_off: string;
-  model: string;
 }
 
 export interface AutopilotSettings {

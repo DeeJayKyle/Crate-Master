@@ -19,7 +19,7 @@ from .core import (
 )
 from .safety import _write_atomic, save_tags, serato_job_count, serato_running
 from .media import open_media
-from .undo import tag_snapshot
+from .undo import restore_tags, tag_snapshot
 from .db import _library_follow
 
 # ── Serato tags in music files ──
@@ -92,11 +92,6 @@ def serato_cues_from(entries: list[tuple[str, bytes]]) -> list[dict]:
     return [out[k] for k in sorted(out)]
 
 
-def encode_serato_beatgrid(first_downbeat: float, bpm: float) -> bytes:
-    """A one-marker (steady tempo) beatgrid."""
-    return b"\x01\x00" + struct.pack(">Iff", 1, first_downbeat, bpm) + b"\0"
-
-
 def parse_serato_beatgrid(payload: bytes) -> list[tuple[float, float]]:
     """[(position, beats to next marker or, for the last one, BPM)]"""
     if payload[:2] != b"\x01\x00" or len(payload) < 6:
@@ -142,12 +137,19 @@ def _markers1_has_cues(payload: bytes) -> bool:
 
 class _RawTags:
     """MP3 or FLAC tags at byte level: Serato data and comments are read and
-    written without touching anything else (mediafile can't store GEOB)."""
+    written without touching anything else (mediafile can't store GEOB). With ``mf``, an
+    open media file, they go into that one, and are saved together with its other tags."""
 
-    def __init__(self, filepath: Path):
-        self.path = Path(filepath)
+    def __init__(self, filepath: Path, mf=None):
+        self.path, self.mf = Path(filepath), mf
         self.mp3 = self.path.suffix.lower() == ".mp3"
-        if self.mp3:
+        if mf is not None:
+            if mf.mgfile.tags is None:
+                mf.mgfile.add_tags()
+            self.tags = mf.mgfile.tags
+            if hasattr(self.tags, "getall") != self.mp3:
+                raise ValueError("this file is not what its name says, so it can't hold cues")
+        elif self.mp3:
             from mutagen.id3 import ID3, ID3NoHeaderError
             try:
                 self.tags = ID3(str(self.path))
@@ -264,7 +266,9 @@ class _RawTags:
                     self.tags[k] = text
 
     def save(self) -> None:
-        if self.mp3:
+        if self.mf is not None:
+            self.mf.save()
+        elif self.mp3:
             save_tags(self.tags, self.path, v2_version=self.v2)
         else:
             save_tags(self.audio, self.path)
@@ -278,24 +282,59 @@ def read_serato_cues(filepath: str | Path) -> list[dict]:
     return serato_cues_from(parse_serato_markers2(raw)) if raw else []
 
 
-def write_serato_cues(filepath: str | Path, cues: list[dict], bpm: float | None = None,
-                      downbeats: list[float] | None = None,
-                      overwrite: bool = False) -> tuple[str, dict | None]:
-    """Write hot cues (and a beatgrid when the file has none).
+def write_serato_cues(filepath: str | Path, cues: list[dict], overwrite: bool = False) -> tuple[str, dict | None]:
+    """Write hot cues, and nothing else. Returns (status, undo action), see save_track()."""
+    return save_track(filepath, cues=cues, overwrite=overwrite)
 
-    Returns (status, undo action): "written", or "kept" when the file has cues
-    of its own and overwrite is off. Loops, the track colour and an existing
-    beatgrid are always kept. Pass bpm/downbeats only for a steady tempo.
-    """
-    tags = _RawTags(Path(filepath))
+
+def save_track(filepath: str | Path, changes: dict | None = None, cues: list[dict] | None = None,
+               comment: str = "", overwrite: bool = False) -> tuple[str, dict | None]:
+    """Everything there is for one track in a single save: tags ({field: value}), hot cues
+    and the energy comment. The file is written once, or not at all when nothing changes.
+
+    Returns (what became of the cues, one undo action for all of it). The cues are "written",
+    "kept" when the file has some of its own and ``overwrite`` is off, or "none". Loops, the
+    track colour and the beatgrid always stay as they are: the grid is Serato's to make."""
+    path = Path(filepath)
+    raw_ok = path.suffix.lower() in SERATO_CUE_EXTENSIONS
+    changes, action, status, wanted = dict(changes or {}), {}, "none", None
+    mf = open_media(path) if changes or not raw_ok else None
+    tags = _RawTags(path, mf) if raw_ok and (cues is not None or comment) else None
+    if tags and cues is not None:
+        status, wanted, action = _put_cues(tags, cues, overwrite)
+    if comment and raw_ok:
+        new = merge_energy_comment(tags.comment(), comment)
+        if new != tags.comment():
+            action = {**action, **tags.snapshot("comments")}
+            tags.set_comment(new)
+    elif comment:
+        changes["comments"] = merge_energy_comment(mf.comments or "", comment)
+    changes = {f: v for f, v in changes.items() if getattr(mf, f, None) != v}
+    if changes:
+        action = {"type": "tags", "path": str(path), **action, **tag_snapshot(mf, fields=tuple(changes))}
+        for f, v in changes.items():
+            setattr(mf, f, v)
+    if not action:
+        return status, None
+    (mf or tags).save()
+    if wanted is not None:
+        saved = _RawTags(path).get("Serato Markers2")
+        if not saved or [e for e in parse_serato_markers2(saved) if e[0] == "CUE"] != wanted:
+            _undo_auto_cues(action)
+            raise ValueError("the cues didn't read back correctly, so the file is as it was before")
+    return status, action
+
+
+def _put_cues(tags: _RawTags, cues: list[dict], overwrite: bool) -> tuple[str, list | None, dict]:
+    """Set the cues, not saved yet: (status, the entries to find there afterwards, undo action)."""
     raw = tags.get("Serato Markers2")
     old = tags.get(_SERATO_OLD_MARKERS) if tags.mp3 else None
     entries = parse_serato_markers2(raw) if raw else []
     if not overwrite and (serato_cues_from(entries) or (old and _markers1_has_cues(old))):
-        return "kept", None
+        return "kept", None, {}
     if not cues:
-        return "none", None
-    action = tags.snapshot("Serato Markers2", "Serato BeatGrid", _SERATO_OLD_MARKERS)
+        return "none", None, {}
+    action = tags.snapshot("Serato Markers2", _SERATO_OLD_MARKERS)
     if not entries:
         entries = [("COLOR", b"\0\xff\xff\xff"), ("BPMLOCK", b"\0")]
     rest = [e for e in entries if e[0] != "CUE"]
@@ -304,14 +343,7 @@ def write_serato_cues(filepath: str | Path, cues: list[dict], bpm: float | None 
     tags.put("Serato Markers2", encode_serato_markers2(rest[:at] + wanted + rest[at:]))
     if old:
         tags.put(_SERATO_OLD_MARKERS, _markers1_with_cues(old, cues))
-    if bpm and downbeats and tags.get("Serato BeatGrid") is None:
-        tags.put("Serato BeatGrid", encode_serato_beatgrid(downbeats[0], bpm))
-    tags.save()
-    saved = _RawTags(Path(filepath)).get("Serato Markers2")
-    if not saved or [e for e in parse_serato_markers2(saved) if e[0] == "CUE"] != wanted:
-        _undo_auto_cues(action)
-        raise ValueError("the cues didn't read back correctly, so they were removed again")
-    return "written", action
+    return "written", wanted, action
 
 
 # ── energy comment ──
@@ -339,31 +371,17 @@ def merge_energy_comment(existing: str, block: str) -> str:
 
 def write_energy_comment(filepath: str | Path, block: str) -> dict | None:
     """Update the comment tag. Returns an undo action, or None if unchanged."""
-    filepath = Path(filepath)
-    if filepath.suffix.lower() in SERATO_CUE_EXTENSIONS:
-        tags = _RawTags(filepath)
-        new = merge_energy_comment(tags.comment(), block)
-        if new == tags.comment():
-            return None
-        action = tags.snapshot("comments")
-        tags.set_comment(new)
-        tags.save()
-        return action
-    mf = open_media(filepath)
-    new = merge_energy_comment(mf.comments or "", block)
-    if new == mf.comments:
-        return None
-    action = {"type": "tags", "path": str(filepath), **tag_snapshot(mf, fields=("comments",))}
-    mf.comments = new
-    mf.save()
-    return action
+    return save_track(filepath, comment=block)[1]
 
 
 def _undo_auto_cues(a: dict) -> str | None:
     path = Path(a["path"])
     if not path.exists():
         return f"Not found: {path.name}"
-    tags = _RawTags(path)
+    mf = open_media(path) if a.get("tags") else None
+    if mf:
+        restore_tags(mf, a["tags"])
+    tags = _RawTags(path, mf)
     tags.restore(a)
     tags.save()
     return None
@@ -791,8 +809,9 @@ def _change_links(actions: list[dict], undo: bool = False) -> list[tuple]:
         elif t == "tags":
             fields = [f for f in a.get("tags", {}) if f in _SERATO_DB_FIELDS]
             out.append(("tags", a["path"], fields))
-        elif t == "auto_cues" and "comments" in a:
-            out.append(("tags", a["path"], ["comments"]))
+        elif t == "auto_cues":
+            fields = [f for f in a.get("tags", {}) if f in _SERATO_DB_FIELDS]
+            out.append(("tags", a["path"], fields + ["comments"] * ("comments" in a)))
     return out
 
 

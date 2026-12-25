@@ -1,34 +1,20 @@
-"""Tags for every track: after the fast search, whatever is still incomplete is
-looked for again, harder, until it is found or known to be unfindable."""
+"""Tags for every track: what the sources couldn't complete is written down, and looked for
+again later by itself (see caretaker.py)."""
 
-import re
+import json
 import time
-import unicodedata
-from collections import Counter
 from pathlib import Path
 
-from .core import (
-    _hold,
-    C_DIM, C_GREEN, C_RESET, C_YELLOW, GEMINI_API_KEY, UNSORTED_GENRE,
-    _end_progress, _path_key, _report, _start_progress,
-)
+from .core import C_RESET, C_YELLOW, UNSORTED_GENRE, _path_key, _report
 from .media import open_media
-from .undo import UndoLog, _save_undo
-from .db import _catalog_cache_get, _db, _music_files, catalog, edit_tags, library_query, save_catalog_cache
+from .db import _music_files, catalog, edit_tags, library_query, save_catalog_cache
 from .genres import (
     artist_country, country_named, format_country_genre, normalize_country_genre, remember_country,
     split_country_genre,
 )
-from .evidence import remixer_of
-from .importer import _apply_tags, fix_tags, library_names
-from .taggers import (
-    CATALOG_CANONICAL_CONF, GOOGLE_SEARCH_PROMPT, _active_tag_sources, _artist_tokens,
-    _catalog_lookup, _catalog_state, _google_fetch_inner, _title_similarity,
-    gemini_classify_genres, get_genre_list, google_styles, lookup_tags, source_stats, strip_version_info,
-)
-
-MAX_SPELLINGS = 5
-QUOTA_WAITS = (20, 60)         # seconds, when Google says "too many requests"
+from .importer import fix_tags, library_names
+from .taggers import _catalog_state
+from .waterfall import QUOTA, UNREACHED, forget_answers, source_stats
 
 
 def missing_tags(filepath: str | Path) -> list[str]:
@@ -38,180 +24,50 @@ def missing_tags(filepath: str | Path) -> list[str]:
             if not there]
 
 
-def spellings(artist: str, title: str, mix: str = "", filepath: Path | None = None
-              ) -> list[tuple[str, str]]:
-    """Other ways this song may be written, likeliest first; the given one is
-    not among them."""
-    def plain(s: str) -> str:
-        return "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
-
-    base = strip_version_info(title)
-    first = (_artist_tokens(artist) or [artist])[0] if artist else ""
-    solo = re.split(r"\s*(?:,|;|&| x | vs\.? | and | feat\.? | ft\.? | with )\s*", artist,
-                    maxsplit=1, flags=re.I)[0].strip() if artist else ""
-    out = [(solo or first, base), (artist, re.sub(r"\s*[\(\[].*?[\)\]]", "", title).strip())]
-    if remixer_of(mix):
-        out.append((artist, f"{base} ({mix})"))
-    out.append((plain(artist), plain(base)))
-    if filepath:  # what the file says about itself
-        try:
-            mf = open_media(filepath)
-            out.append(((mf.artist or "").strip(), strip_version_info(mf.title or "")))
-        except Exception:  # noqa: BLE001 — then only the name counts
-            pass
-    if artist:  # "Title - Artist"
-        out.append((base, artist))
-    if " - " in title:
-        out.append(tuple(x.strip() for x in title.split(" - ", 1)))
-    seen, keep = {(artist.lower(), title.lower())}, []
-    for a, t in out:
-        k = (a.lower(), t.lower())
-        if t and k not in seen:
-            seen.add(k)
-            keep.append((a, t))
-    return keep[:MAX_SPELLINGS]
-
-
-_RECOVERY = """
-This track could not be identified by a first search. Its file is named "{file}".
-Search several times, with every spelling that could be meant:
-{spellings}
-Try Beatport, Traxsource, Juno, Bandcamp, SoundCloud, Audiomack, Boomplay, Apple Music, record
-pools and the label's own page. It may be a regional or club release (Amapiano, Afrobeats, Gqom,
-Baile Funk, Dembow, Soca, Jersey Club, UK Garage...): name its genre by that scene.
-If only the original of this remix or edit is documented, give the original's year, and the genre
-the remixer is known for.
-"""
-
-
-def _ask_google(artist: str, title: str, mix: str, filepath: Path) -> dict | None:
-    """One grounded search with everything known about the file."""
-    if not GEMINI_API_KEY or _catalog_state["google_disabled"] or \
-            "Google Search" not in [n for n, _ in _active_tag_sources()]:
-        return None
-    ways = "\n".join(f"- {a or '(unknown artist)'} - {t}"
-                     for a, t in [(artist, title), *spellings(artist, title, mix, filepath)])
-    prompt = (GOOGLE_SEARCH_PROMPT.format(artist=artist or "(unknown)", title=title,
-                                          genres=", ".join(get_genre_list()), styles=google_styles())
-              + _RECOVERY.format(file=filepath.stem.replace('"', "'"), spellings=ways))
-    key = f"google-recover:{artist} {title} {mix}".lower()
-
-    def query(a: str, t: str) -> list:
-        known = _catalog_cache_get(key)
-        return known if known is not None else _google_fetch_inner(a, t, key, prompt=prompt)
-    return _catalog_lookup("Google Search", query, artist, title)
-
-
-def _usual_genre(name: str) -> str:
-    """The genre most of an artist's (or remixer's) songs in the library have."""
-    if not name:
-        return ""
-    with _db() as con:
-        rows = con.execute("SELECT genre FROM tracks WHERE missing=0 AND (artist LIKE ? OR mix LIKE ?)"
-                           " AND coalesce(genre,'') NOT IN ('',?,'Other')",
-                           (f"%{name}%", f"{name} %", UNSORTED_GENRE)).fetchall()
-    votes = Counter(r[0] for r in rows)
-    if not votes:
-        return ""
-    genre, n = votes.most_common(1)[0]
-    return genre if n >= 2 and n * 2 > sum(votes.values()) else ""
-
-
-def recover(filepath: Path, names: tuple[str, str, str], need: list[str], count=None) -> dict | None:
-    """Search again for what one file lacks, with other spellings. Returns a match
-    like lookup_tags(), holding only what was found."""
-    artist, title, mix = names
-    out: dict = {"from": {"names": ""}, "confidence": 0.0}
-    left = set(need)
-    ways = spellings(artist, title, mix, filepath)
-
-    def take(found: dict | None, a: str, t: str) -> None:
-        if not found:
-            return
-        sure = found.get("confidence", 0)
-        real_t = found.get("canonical_title") or ""
-        if (a, t) != (artist, title):
-            # A loose spelling proves nothing by itself: the source must name this song.
-            if sure < CATALOG_CANONICAL_CONF or _title_similarity(strip_version_info(real_t) or t,
-                                                                  strip_version_info(t)) < 0.8:
-                return
-        src = found.get("from") or {}
-        who = found.get("source") or src.get("names", "")
-        for f in ("genre", "year"):
-            if f in left and found.get(f):
-                out[f], out["from"][f] = found[f], src.get(f, who)
-                if f in (found.get("doubts") or {}):
-                    out.setdefault("doubts", {})[f] = found["doubts"][f]
-                left.discard(f)
-        out["confidence"] = max(out["confidence"], sure)
-        out["from"]["names"] = out["from"]["names"] or who
-
-    for a, t in ways:
-        if not left:
-            break
-        if count:
-            count()
-        take(lookup_tags(a, t), a, t)
-    if left:
-        if count:
-            count()
-        take(_ask_google(artist, title, mix, filepath), artist, title)
-    if "genre" in left:
-        remixer = remixer_of(mix)
-        genre = _usual_genre(remixer) or ("" if remixer else _usual_genre(artist))
-        if genre:
-            out["genre"], out["from"]["genre"] = genre, f"other songs by {remixer or artist}"
-            left.discard("genre")
-    if not any(out.get(f) for f in ("genre", "year")):
-        return None
-    out["confidence"] = out["confidence"] or 0.6
-    out["from"]["names"] = out["from"]["names"] or out["from"].get("genre", "")
-    return out
-
-
-def _pause(progress, i: int, seconds: float) -> None:
-    end = time.monotonic() + seconds
-    while (left := end - time.monotonic()) > 0:
-        progress.update(i, f"Google is busy: trying again in {left:.0f}s")  # Cancel works here
-        time.sleep(min(0.5, left))
-
-
 def heal_tags(library_dir: str | Path, files: list[Path] | None = None, names: dict | None = None, sync=(),
-              dry_run: bool = False, fill: bool = False, ready=None) -> dict:
-    """Fix tags, then keep trying what is still incomplete. What can't be found is
-    listed (failed_tags) for a later retry. ``files``: the whole library without it;
-    ``fill``: only what is empty; ``ready(path)`` hears of files nothing more is written to. Returns {"tagged", "healed", "failed"}."""
+              dry_run: bool = False, fill: bool = False, cues=None, again=()) -> dict:
+    """Fix tags, and list what couldn't be completed (failed_tags) for a later try. Nothing
+    is waited for: what Google's limits left open is tried again in the background.
+    ``files``: the whole library without it; ``fill``: only what is empty; ``cues``: see
+    fix_tags(); ``again``: files that are searched anew, whatever was answered before. Returns {"tagged", "healed", "failed"};
+    healed: only the last search, or other songs of the artist, had an answer."""
     names = dict(names or {})
     files = _music_files(Path(library_dir)) if files is None else list(files)
-
-    def complete(f: Path) -> None:
-        try:
-            if dry_run or not missing_tags(f):
-                ready(f)
-        except Exception:  # noqa: BLE001 — unreadable: handled below
-            pass
-    found = fix_tags(library_dir, dry_run, files, names, sync, fill, complete if ready else None)
+    if again and not dry_run:
+        _forget_empty_answers()
+        forget_answers([names.get(str(f)) or library_names(f) for f in again])
+    ours = {p: json.loads(w) for p, w in catalog().run("SELECT path, wrote FROM failed_tags") if w}
+    found = fix_tags(library_dir, dry_run, files, names, sync, fill, cues, ours)
+    tagged = sum(bool(m and any(m.get(f) for f in ("genre", "year"))) for m in found.values())
+    healed = sum(bool(m and m.get("rescued")) for m in found.values())
     if dry_run:
-        return {"tagged": sum(map(bool, found.values())), "healed": 0, "failed": 0}
-    now = _where(files)
-    todo: list[tuple[Path, tuple, list[str]]] = []
-    healed = 0
-    for f in files:
-        path = now.get(str(f), f)
-        try:
-            need = missing_tags(path)
-        except Exception as e:  # noqa: BLE001
-            _remember_failed(path, ["everything"], f"can't be read: {e}")
-            continue
-        if need:
-            todo.append((path, names.get(str(f)) or library_names(f), need))
-        else:
-            _forget_failed([f, path])
-    if todo:
-        healed = _recover_all(todo, fill)
+        return {"tagged": tagged, "healed": healed, "failed": 0}
+    left = sum(note_unfinished(f, found.get(str(f))) for f in files)
     save_catalog_cache()
-    failed = len({t["path"] for t in failed_tags()} & {str(p) for p in _where(files).values()})
-    return {"tagged": sum(map(bool, found.values())), "healed": healed, "failed": failed}
+    searched = next((s["asked"] for s in source_stats() if s["source"] == "Google Search"), 0)
+    _report("autopilot_retry", round=1, tries=searched, healed=healed, left=left)
+    return {"tagged": tagged, "healed": healed, "failed": left}
+
+
+def note_unfinished(path: Path, match: dict | None) -> bool:
+    """After writing: is this file to be tried again? Then it goes on the list, with the
+    guesses that were written until something better is known."""
+    match = match or {}
+    try:
+        mf = open_media(path)
+        need = missing_tags(path)
+    except Exception as e:  # noqa: BLE001
+        _remember_failed(path, ["everything"], f"can't be read: {e}")
+        return True
+    wrote = {f: str(match[f]) for f in match.get("unsure") or () if match.get("later") and match.get(f)
+             and str(getattr(mf, f) or "") == str(match[f])}
+    if not need and not wrote:
+        _forget_failed([path])
+        return False
+    offline = _catalog_state["net_errors"] and not any(s["matched"] for s in source_stats())
+    _remember_failed(path, need, match.get("later") or (QUOTA if _catalog_state["quota"] else
+                                                        UNREACHED if offline else NOT_KNOWN), wrote=wrote)
+    return True
 
 
 def fix_all_tags(library_dir: str | Path, dry_run: bool = False) -> dict:
@@ -221,107 +77,17 @@ def fix_all_tags(library_dir: str | Path, dry_run: bool = False) -> dict:
         return heal_tags(library_dir, dry_run=dry_run)
 
 
-def _where(files) -> dict[str, Path]:
-    """Where files went during the running batch: {old path: path now}."""
-    from .undo import _batch
-    at = {str(f): str(f) for f in files}
-    back = {v: k for k, v in at.items()}
-    for a in _batch.get("actions", ()):
-        if a.get("type") in ("rename", "move") and a["src"] in back:
-            first = back.pop(a["src"])
-            at[first] = a.get("keeper") or a["dest"]
-            back.setdefault(at[first], first)
-    return {k: Path(v) for k, v in at.items()}
-
-
-def _recover_all(todo: list, fill: bool = False) -> int:
-    """Pass C. Returns how many files got something they lacked."""
-    from concurrent.futures import ThreadPoolExecutor
-    print(f"\n  {len(todo)} track(s) are still incomplete: searching harder")
-    tries = [0]
-    healed: set[str] = set()
-    undo: list[dict] = UndoLog("Search harder")
-    progress = _start_progress(len(todo), "Searching harder")
-    pool = ThreadPoolExecutor(6, thread_name_prefix="cm-recover")
-
-    def count() -> None:
-        _hold()
-        tries[0] += 1
-
-    def status(round_: int, left: int) -> None:
-        _report("autopilot_retry", round=round_, tries=tries[0], healed=len(healed), left=left)
-
-    try:
-        for round_, wait in enumerate((0, *QUOTA_WAITS), 1):
-            if wait:
-                if _catalog_state.get("google_quota") == "day":
-                    break  # waiting a minute doesn't help
-                _pause(progress, 0, wait)
-                _catalog_state["google_disabled"] = _catalog_state["google_quota"] = False
-            left = []
-            jobs = [pool.submit(recover, p, n, need, count) for p, n, need in todo]
-            for i, ((path, name, need), job) in enumerate(zip(todo, jobs), 1):
-                progress.set_message(f"Searching harder: {path.name[:40]}")
-                while True:
-                    try:
-                        match = job.result(timeout=0.5)
-                        break
-                    except TimeoutError:
-                        if job.done():
-                            raise
-                        progress.set_message(f"Searching harder: {path.name[:40]}")  # Cancel works here
-                if match:
-                    print(f"\n  {path.name}")
-                    if _apply_tags(path, name, match, False, undo, fill=fill) == "updated":
-                        healed.add(str(path))
-                need = missing_tags(path)
-                if need:
-                    left.append((path, name, need))
-                else:
-                    _forget_failed([path])
-                status(round_, len(left) + len(todo) - i)
-                progress.update(i)
-            todo = left
-            if not (_catalog_state.get("google_quota") and todo):
-                break
-        # Nothing names their genre: Gemini judges by artist and title.
-        ask = [t for t in todo if "genre" in t[2]]
-        if ask and GEMINI_API_KEY and not _catalog_state["google_disabled"]:
-            for (path, name, need), genre in zip(ask, gemini_classify_genres([n for _, n, _ in ask])):
-                if genre and genre != "Other":
-                    print(f"\n  {path.name}")
-                    match = {"genre": genre, "confidence": 0.6,
-                             "from": {"names": "Gemini", "genre": "Gemini"}}
-                    if _apply_tags(path, name, match, False, undo, fill=fill) == "updated":
-                        healed.add(str(path))
-                        need.remove("genre")
-        offline = _catalog_state["net_errors"] and not any(s["matched"] for s in source_stats())
-        for path, _, need in todo:
-            if need:
-                _remember_failed(path, need, "Google's limit was reached" if
-                                 _catalog_state.get("google_quota") else NOT_KNOWN
-                                 if not offline else "the sources could not be reached")
-            else:
-                _forget_failed([path])
-        status(round_, sum(bool(n) for _, _, n in todo))
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
-        _end_progress(progress)
-        _save_undo("Search harder", undo)
-    print(f"\n  {C_GREEN}Completed {len(healed)} more track(s){C_RESET}  "
-          f"{C_DIM}({tries[0]} extra searches){C_RESET}")
-    return len(healed)
-
-
 # ── WHAT COULDN'T BE FOUND ──────────────────────────────────────────────────
 
-def _remember_failed(path: Path, missing: list[str], reason: str, quiet: bool = False) -> None:
+def _remember_failed(path: Path, missing: list[str], reason: str, quiet: bool = False, wrote: dict | None = None) -> None:
     if not quiet:
-        print(f"  {C_YELLOW}{path.name}: no {', '.join(missing)} found ({reason}){C_RESET}")
-    catalog().run("INSERT INTO failed_tags VALUES(?,?,?,1,?) ON CONFLICT(path) DO UPDATE SET "
+        what = f"no {', '.join(missing)} found" if missing else f"{' and '.join(wrote or ())} not sure yet"
+        print(f"  {C_YELLOW}{path.name}: {what} ({reason}){C_RESET}")
+    catalog().run("INSERT INTO failed_tags(path,missing,reason,tries,t,wrote) VALUES(?,?,?,1,?,?) "
+                  "ON CONFLICT(path) DO UPDATE SET "
                   "missing=excluded.missing, tries=CASE WHEN reason=excluded.reason THEN tries+1 ELSE 1 END, "
-                  "reason=excluded.reason, t=excluded.t",
-                  (str(path), ",".join(missing), reason, int(time.time())))
+                  "reason=excluded.reason, t=excluded.t, wrote=excluded.wrote",
+                  (str(path), ",".join(missing), reason, int(time.time()), json.dumps(wrote) if wrote else ""))
 
 
 def _forget_failed(paths) -> None:
@@ -330,19 +96,21 @@ def _forget_failed(paths) -> None:
 
 
 def failed_tags() -> list[dict]:
-    """Tracks whose tags couldn't be completed, newest first. Files that are
-    gone, or were completed by hand since, are dropped from the list."""
+    """Tracks whose tags couldn't be completed, newest first. ``guess``: they have some, but
+    Google couldn't be asked about them yet. Files that are gone, or were completed by hand
+    since, are dropped from the list."""
     out = []
-    for path, missing, reason, tries, t in catalog().run(
-            "SELECT path,missing,reason,tries,t FROM failed_tags ORDER BY t DESC, path"):
+    for path, missing, reason, tries, t, wrote in catalog().run(
+            "SELECT path,missing,reason,tries,t,wrote FROM failed_tags ORDER BY t DESC, path"):
         try:
-            lacks = missing_tags(path)
+            lacks, mf = missing_tags(path), open_media(path)
+            guess = [f for f, v in json.loads(wrote or "{}").items() if str(getattr(mf, f) or "") == v]
         except Exception:  # noqa: BLE001
-            lacks = missing.split(",") if Path(path).is_file() else []
-        if not lacks:
+            lacks, guess = missing.split(",") if Path(path).is_file() else [], []
+        if not lacks and not guess:
             _forget_failed([path])
             continue
-        out.append({"path": path, "file": Path(path).name, "missing": lacks, "reason": reason,
+        out.append({"path": path, "file": Path(path).name, "missing": lacks or guess, "guess": not lacks, "reason": reason,
                     "tries": tries, "t": t})
     return out
 
@@ -381,10 +149,8 @@ def retry_failed(dry_run: bool = False) -> dict:
     if not files:
         print("  Every track has its tags")
         return {"tagged": 0, "healed": 0, "failed": 0}
-    if not dry_run:
-        _forget_empty_answers()
     with undo_batch("Retry missing tags"):
-        return heal_tags(get_library_dir(), files, dry_run=dry_run)
+        return heal_tags(get_library_dir(), files, dry_run=dry_run, again=files)
 
 
 # ── genres that say their country ───────────────────────────────────────────

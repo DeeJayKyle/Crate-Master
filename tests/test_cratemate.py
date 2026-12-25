@@ -4,7 +4,6 @@ are generated in pure Python, so these run anywhere (incl. Windows CI)."""
 import importlib
 import json
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -35,9 +34,8 @@ def cm(tmp_path, monkeypatch):
     import cratemate
     mod = importlib.reload(cratemate)
     monkeypatch.setattr(mod, "GEMINI_API_KEY", "")
-    for name in ("google_search", "google_search_deep", "ytmusic_search", "youtube_search"):
+    for name in ("ytmusic_search", "youtube_search"):
         monkeypatch.setattr(mod, name, lambda *a, **k: None)
-    monkeypatch.setattr(mod, "GOOGLE_RETRY_WAITS", (0, 0, 0))
     mod._disable_colors()
     return mod
 
@@ -224,7 +222,7 @@ def test_ai_genres_failed_batches_change_nothing(cm, tmp_path, monkeypatch):
     mf.genre = "Techno"
     mf.save()
     monkeypatch.setattr(cm, "GEMINI_API_KEY", "x")
-    monkeypatch.setattr(cm, "gemini_classify_genres", lambda t, hints=None: [None] * len(t))
+    monkeypatch.setattr(cm.waterfall, "ask_gemini", lambda songs: (_ for _ in ()).throw(cm.Unanswered("down")))
     cm.ai_genre_tag(lib, organize=True)
     assert f.exists()
     assert mediafile.MediaFile(str(f)).genre == "Techno"
@@ -355,11 +353,9 @@ def test_fix_tags_writes_genre_and_year_and_nothing_else(cm, tmp_path, monkeypat
     mf = mediafile.MediaFile(str(f))
     mf.update({**mine, "genre": "Old"})
     mf.save()
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    monkeypatch.setattr(cm, "prefetch_google", lambda pairs: None)
     monkeypatch.setattr(cm.requests, "get", lambda *a, **k: pytest.fail("something was downloaded"))
-    monkeypatch.setattr(cm, "google_search", lambda a, t: _src(
-        "Google Search", genre="House", year="2019", canonical_artist="Mall Grab", canonical_title="You Thought",
+    monkeypatch.setattr(cm, "youtube_search", lambda a, t: _src(
+        "YouTube", genre="House", year="2019", canonical_artist="Mall Grab", canonical_title="You Thought",
         art_url="https://x/cover.jpg", album_name="Theirs", mood="Chill"))
     cm.fix_tags(f.parent)
     assert cm.find_audio_files(f.parent) == [f]             # not renamed
@@ -465,7 +461,6 @@ def test_builtin_keys_are_defaults_never_saved(tmp_path, monkeypatch):
         mod = importlib.reload(cratemate)
         assert mod.GEMINI_API_KEY == "builtin-gemini-0123456789"
         assert mod._mask_key(mod.GEMINI_API_KEY) == "built in"
-        assert "Google Search" in [n for n, _ in mod._active_tag_sources()]
 
         # The user's own key wins; removing it falls back to the built-in one
         mod._save_api_keys({"GEMINI_API_KEY": "my-own-key"})
@@ -480,207 +475,13 @@ def test_builtin_keys_are_defaults_never_saved(tmp_path, monkeypatch):
         importlib.reload(cratemate)
 
 
-# ── Tag sources: Google Search (AI) → YouTube Music → YouTube ───────────────
-
-class _Resp:
-    def __init__(self, body, status=200):
-        self._body, self.status_code = body, status
-
-    def json(self):
-        return self._body
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            err = cm_requests().exceptions.HTTPError(str(self.status_code))
-            err.response = self
-            raise err
-
-
-def cm_requests():
-    import requests
-    return requests
-
+# ── Tag sources: YouTube Music and YouTube (all of them together: test_waterfall.py) ──
 
 def _src(source, **kw):
     base = {"source": source, "genre": "", "year": "", "canonical_artist": "", "canonical_title": "",
             "confidence": 1.0}
     base.update(kw)
     return base
-
-
-def _gemini_answer(text, grounded=True):
-    cand = {"content": {"parts": [{"text": text}]}}
-    if grounded:
-        cand["groundingMetadata"] = {"webSearchQueries": ["joshua baraka yoyo"],
-                                     "groundingChunks": [{"web": {"uri": "https://x"}}]}
-    return {"candidates": [cand]}
-
-
-def test_google_search_reads_genre_year_artist_and_title(cm, monkeypatch):
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    sent = {}
-
-    def post(url, headers=None, json=None, timeout=None):
-        sent.update(url=url, body=json, headers=headers)
-        return _Resp(_gemini_answer(
-            'Here you go:\n```json\n{"found": true, "artist": "Joshua Baraka", "title": "YoYo",'
-            ' "genre": "Afrobeats", "year": "2026"}\n```'))
-
-    monkeypatch.setattr(cm.requests, "post", post)
-    m = cm._catalog_lookup("Google Search", cm._google_query, "joshua baraka", "yoyo")
-    assert (m["canonical_artist"], m["canonical_title"], m["genre"], m["year"]) == (
-        "Joshua Baraka", "YoYo", "Afrobeats", "2026")
-    assert sent["body"]["tools"] == [{"google_search": {}}]       # a real Google search
-    assert sent["headers"]["x-goog-api-key"] == "key" and "key=" not in sent["url"]
-
-
-def test_google_genres_map_onto_the_library_genres(cm, monkeypatch):
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    monkeypatch.setattr(cm.requests, "post", lambda *a, **k: _Resp(_gemini_answer(
-        '{"found": true, "artist": "Fisher", "title": "Losing It", "genre": "tech house",'
-        ' "year": "2018"}')))
-    assert cm._google_query("Fisher", "Losing It")[0]["primaryGenreName"] == "Tech House"
-    monkeypatch.setattr(cm.requests, "post", lambda *a, **k: _Resp(_gemini_answer(
-        '{"found": true, "artist": "Joshua Baraka", "title": "YoYo",'
-        ' "genre": "Afrobeats / Afro-Pop", "year": "2026"}')))
-    assert cm._google_query("Joshua Baraka", "YoYo")[0]["primaryGenreName"] == "Afrobeats"
-
-
-def test_google_answers_without_a_search_or_not_found_are_ignored(cm, monkeypatch):
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    answer = '{"found": true, "artist": "A", "title": "B", "genre": "House", "year": "2020"}'
-    monkeypatch.setattr(cm.requests, "post",
-                        lambda *a, **k: _Resp(_gemini_answer(answer, grounded=False)))
-    assert cm._google_query("A", "B") == []                     # not from Google: unused
-    monkeypatch.setattr(cm.requests, "post",
-                        lambda *a, **k: _Resp(_gemini_answer('{"found": false}')))
-    assert cm._google_query("C", "D") == []
-
-
-def test_google_quota_stops_google_for_the_run(cm, monkeypatch):
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    calls = []
-    monkeypatch.setattr(cm.requests, "post",
-                        lambda *a, **k: calls.append(1) or _Resp({}, status=429))
-    assert cm._google_query("A", "B") == [] and cm._google_query("C", "D") == []
-    assert len(calls) == 4                          # waited three times, then stopped
-
-
-def test_a_brief_google_rate_limit_is_retried(cm, monkeypatch):
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    replies = [_Resp({}, status=429), _Resp({}, status=503), _Resp(_gemini_answer(
-        '{"found": true, "artist": "A", "title": "B", "genre": "House", "year": "2020"}'))]
-    monkeypatch.setattr(cm.requests, "post", lambda *a, **k: replies.pop(0))
-    assert cm._google_query("A", "B")[0]["primaryGenreName"] == "House"
-    assert not cm._catalog_state["google_disabled"]
-
-
-def test_google_server_errors_skip_the_track_but_keep_google_on(cm, monkeypatch):
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    monkeypatch.setattr(cm.requests, "post", lambda *a, **k: _Resp({}, status=503))
-    assert cm._google_query("A", "B") == []
-    assert not cm._catalog_state["google_disabled"]
-    assert cm._catalog_cache_get(cm._google_key("A", "B")) is None   # asked again next time
-
-
-def test_google_needs_the_gemini_key(cm, monkeypatch):
-    monkeypatch.setattr(cm.requests, "post", lambda *a, **k: pytest.fail("called Google"))
-    assert cm._google_query("A", "B") == []
-    assert "Google Search" not in [n for n, _ in cm._active_tag_sources()]
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    assert [n for n, _ in cm._active_tag_sources()] == [
-        "Google Search", "YouTube Music", "YouTube"]
-
-
-def _google_list(rows, **k):
-    """An answer to a request about several songs."""
-    return _Resp(_gemini_answer(json.dumps(rows), **k))
-
-
-def test_google_is_searched_ahead_five_songs_in_a_request(cm, monkeypatch):
-    import threading
-    import time
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    running, peak, lock, sent = [0], [0], threading.Lock(), []
-
-    def post(url, headers=None, json=None, timeout=None):
-        with lock:
-            running[0] += 1
-            peak[0] = max(peak[0], running[0])
-        time.sleep(0.2)
-        prompt = json["contents"][0]["parts"][0]["text"]
-        songs = re.findall(r"^(\d+)\. Artist: (.*) \| Title: (.*)$", prompt, re.M)
-        with lock:
-            running[0] -= 1
-            sent.append([t for _, _, t in songs])
-        assert json["generationConfig"]["responseSchema"]["type"] == "ARRAY"
-        return _google_list([{"n": int(n), "found": True, "artist": a, "title": t, "genre": "House",
-                              "year": "2020"} for n, a, t in songs])
-
-    monkeypatch.setattr(cm.requests, "post", post)
-    pairs = [("A", f"Song {i:02}") for i in range(40)]
-    t0 = time.monotonic()
-    cm.prefetch_google(pairs)
-    for a, t in pairs:                      # the lookups wait for the answers ahead
-        assert cm._google_query(a, t)[0]["trackName"] == t
-    assert len(sent) == 8 and sorted(sum(sent, [])) == [t for _, t in pairs]   # each once
-    assert peak[0] == cm.GOOGLE_PARALLEL and time.monotonic() - t0 < 1.5
-    cm.stop_google_prefetch()
-
-
-def test_a_song_left_out_of_a_group_answer_is_asked_on_its_own(cm, monkeypatch):
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    single = []
-
-    def post(url, json=None, **k):
-        prompt = json["contents"][0]["parts"][0]["text"]
-        if "| Title:" in prompt:            # 1 is right, 2 answers another song, 3 is left out
-            return _google_list([
-                {"n": 1, "found": True, "artist": "A", "title": "First", "genre": "House", "year": "2020"},
-                {"n": 2, "found": True, "artist": "A", "title": "Quite Another", "genre": "Pop", "year": "1999"},
-                {"n": 4, "found": False}, {"n": 77, "found": True, "title": "x"}, "nonsense"])
-        t = re.search(r"^Title: (.*)$", prompt, re.M).group(1)
-        single.append(t)
-        return _Resp(_gemini_answer(json_text({"found": True, "artist": "A", "title": t, "genre": "Techno",
-                                               "year": "2021"})))
-    json_text = json.dumps
-    monkeypatch.setattr(cm.requests, "post", post)
-    cm.prefetch_google([("A", "First"), ("A", "Second"), ("A", "Third"), ("A", "Fourth")])
-    got = {t: cm._google_query("A", t) for t in ("First", "Second", "Third", "Fourth")}
-    assert [got[t][0]["primaryGenreName"] if got[t] else "" for t in got] == ["House", "Techno", "Techno", ""]
-    assert sorted(single) == ["Second", "Third"]
-    cm.stop_google_prefetch()
-
-
-def test_at_googles_limit_everyone_slows_down_and_no_song_is_lost(cm, monkeypatch):
-    import time
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    monkeypatch.setattr(cm, "GOOGLE_RETRY_WAITS", (0.05, 0.1, 0.2, 0.4))
-    room = [time.monotonic() + 0.4]
-
-    def post(url, json=None, **k):
-        if time.monotonic() < room[0]:
-            return _Resp({"error": {"details": [{"retryDelay": "0.1s"}]}}, status=429)
-        songs = re.findall(r"^(\d+)\. .* \| Title: (.*)$", json["contents"][0]["parts"][0]["text"], re.M)
-        return _google_list([{"n": int(n), "found": True, "artist": "A", "title": t, "genre": "House",
-                              "year": "2020"} for n, t in songs])
-    monkeypatch.setattr(cm.requests, "post", post)
-    monkeypatch.setattr(cm.taggers._google_gate, "refused",
-                        lambda w, real=cm.taggers._google_gate.refused: (real(w), setattr(cm.taggers._google_gate, "gap", 0.02)))
-    pairs = [("A", f"Song {i:02}") for i in range(20)]
-    cm.prefetch_google(pairs)
-    assert all(cm._google_query(a, t) for a, t in pairs)
-    assert not cm._catalog_state["google_disabled"] and cm.taggers._google_gate.gap < 0.1
-    cm.stop_google_prefetch()
-
-
-def test_todays_limit_is_known_at_once(cm, monkeypatch):
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    calls = []
-    monkeypatch.setattr(cm.requests, "post", lambda *a, **k: calls.append(1) or _Resp({"error": {"details": [
-        {"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}, status=429))
-    assert cm._google_query("A", "B") == [] and cm._google_query("C", "D") == []
-    assert len(calls) == 1 and cm._catalog_state["google_quota"] == "day"
 
 
 def test_youtube_music_lookup(cm, monkeypatch):
@@ -793,145 +594,11 @@ def test_a_different_artist_with_the_same_title_is_rejected(cm):
     assert cm._catalog_lookup("YouTube", lambda a, t: recs, "Leod", "Vortex")["confidence"] == 1
 
 
-# ── The race: all asked at once, first answer wins ────────────────────────────
-
-def _racers(cm, monkeypatch, answers, order, late=()):
-    """Stub every source. `order` is the order they finish in; `late` ones are far behind."""
-    import threading
-    gates = {n: threading.Event() for n in answers}
-    finished = []
-
-    def make(name):
-        def search(a, t):
-            gates[name].wait(5)
-            finished.append(name)
-            return answers[name]
-        return search
-
-    for fn, name in (("google_search", "Google Search"), ("ytmusic_search", "YouTube Music"),
-                     ("youtube_search", "YouTube")):
-        answers.setdefault(name, None)
-        gates.setdefault(name, threading.Event())
-        monkeypatch.setattr(cm, fn, make(name))
-
-    monkeypatch.setattr(cm, "tag_source_ready", lambda name: True)
-
-    def release():
-        import time
-        for n in order:
-            gates[n].set()
-            time.sleep(0.05)
-        for n, g in gates.items():
-            if n not in late:
-                g.set()
-        time.sleep(1.5 if late else 0)
-        for n in late:
-            gates[n].set()
-    threading.Thread(target=release, daemon=True).start()
-    return finished
-
-
-def test_two_sources_must_agree(cm, monkeypatch):
-    _racers(cm, monkeypatch, {
-        "YouTube Music": _src("YouTube Music", year="2018"),   # first, no genre
-        "YouTube": _src("YouTube", genre="Tech House", year="2018"),
-        "Google Search": _src("Google Search", genre="House", year="2018"),
-    }, order=["YouTube Music", "YouTube"], late=["Google Search"])
-    m = cm.lookup_tags("Fisher", "Losing It")
-    assert (m["genre"], m["year"], m["from"]["genre"]) == ("Australian Tech House", "2018", "YouTube")  # the exact one
-    assert not m.get("doubts")
-
-
-def test_agreed_tags_do_not_wait_for_the_last_source(cm, monkeypatch):
-    finished = _racers(cm, monkeypatch, {
-        "Google Search": _src("Google Search", genre="Afrobeats", year="2026"),
-        "YouTube": _src("YouTube", genre="Afrobeat", year="2025"),
-    }, order=["Google Search", "YouTube"], late=["YouTube Music"])
-    m = cm.lookup_tags("Joshua Baraka", "YoYo")
-    assert (m["genre"], m["year"], m["from"]["names"]) == ("Ugandan Afrobeat", "2025", "Google Search")
-    assert "YouTube Music" not in finished               # moved on
-
-
-def test_the_first_answer_wins_even_when_all_are_in(cm, monkeypatch):
-    import concurrent.futures as cf
-    real = cf.wait
-
-    def busy(futures, **kw):                             # a busy PC: looks only once everybody answered
-        real(futures)
-        return real(futures, **kw)
-    monkeypatch.setattr(cf, "wait", busy)
-    _racers(cm, monkeypatch, {
-        "YouTube": _src("YouTube", genre="Tech House", year="2018"),
-        "Google Search": _src("Google Search", genre="House", year="2018"),
-    }, order=["YouTube", "Google Search"])
-    assert cm.lookup_tags("Fisher", "Losing It")["from"]["names"] == "YouTube"
-
-
-def test_a_source_that_hangs_holds_nothing_up(cm, monkeypatch):
-    monkeypatch.setattr(cm, "AGREE_WAIT", 0.3)
-    monkeypatch.setattr(cm, "COUNTRY_WAIT", 0.3)
-    finished = _racers(cm, monkeypatch, {
-        "Google Search": _src("Google Search", genre="Afrobeats", year="2026"),
-        "YouTube": _src("YouTube", genre="House", year="2020"),
-    }, order=["Google Search"], late=["YouTube", "YouTube Music"])
-    m = cm.lookup_tags("Joshua Baraka", "YoYo")
-    assert (m["genre"], m["year"], m["from"]["names"]) == ("Ugandan Afrobeat", "2026", "Google Search")
-    assert finished == ["Google Search"]
-
-
-def test_youtube_tags_the_file_when_google_has_nothing(cm, monkeypatch):
-    _racers(cm, monkeypatch, {
-        "Google Search": None,
-        "YouTube Music": _src("YouTube Music", year="2017"),
-        "YouTube": _src("YouTube", genre="Techno", year="2017"),
-    }, order=["Google Search", "YouTube Music", "YouTube"])
-    m = cm.lookup_tags("Ben Klock", "Subzero")
-    assert (m["from"]["names"], m["genre"], m["year"]) == ("YouTube", "German Techno", "2017")
-
-
-def test_when_nobody_has_both_the_answers_are_combined(cm, monkeypatch):
-    _racers(cm, monkeypatch, {
-        "Google Search": _src("Google Search", year="2017"),
-        "YouTube": _src("YouTube", genre="Tribal"),
-    }, order=["Google Search", "YouTube"])
-    m = cm.lookup_tags("Leod", "Vortex")
-    assert m["from"] == {"names": "Google Search", "year": "Google Search", "genre": "YouTube"}
-    assert (m["genre"], m["year"]) == ("Tribal", "2017")
-
-
-def test_source_stats_count_wins_and_answer_times(cm, monkeypatch):
-    cm.reset_source_stats()
-    _racers(cm, monkeypatch, {"Google Search": _src("Google Search", genre="House", year="2020")},
-            order=["Google Search", "YouTube Music", "YouTube"])
-    cm.lookup_tags("A", "B")
-    import time
-    time.sleep(0.6)                                     # let the others finish
-    rows = {r["source"]: r for r in cm.source_stats()}
-    assert rows["Google Search"]["won"] == 1 and rows["Google Search"]["matched"] == 1
-    assert rows["Google Search"]["avg_seconds"] is not None
-    assert all(rows[n]["won"] == 0 for n in rows if n != "Google Search")
-    reports = []
-    monkeypatch.setattr(cm.HOOKS, "report", lambda kind, data: reports.append((kind, data)))
-    cm.report_source_stats()
-    assert reports[0][0] == "source_stats" and len(reports[0][1]["sources"]) == len(rows)
-
-
-def test_sources_that_find_nothing_do_not_win(cm, monkeypatch):
-    _racers(cm, monkeypatch, {"YouTube": _src("YouTube", genre="Techno")},
-            order=["Google Search", "YouTube Music", "YouTube"])
-    m = cm.lookup_tags("A", "B")
-    assert (m["genre"], m["from"]["names"]) == ("Techno", "YouTube")
-    _racers(cm, monkeypatch, {}, order=[])
-    assert cm.lookup_tags("A", "B") is None
-
-
 def test_import_writes_genre_and_year_and_nothing_else(cm, tmp_path, monkeypatch):
     reports = []
     monkeypatch.setattr(cm.HOOKS, "report", lambda kind, data: reports.append((kind, data)))
-    _racers(cm, monkeypatch, {"Google Search": _src(
-        "Google Search", canonical_artist="FISHER", canonical_title="Losing It",
-        genre="Tech House", year="2018")},
-        order=["Google Search"])
+    monkeypatch.setattr(cm, "youtube_search", lambda a, t: _src(
+        "YouTube", canonical_artist="FISHER", canonical_title="Losing It", genre="Tech House", year="2018"))
     lib, src = tmp_path / "lib", tmp_path / "in"
     make_mp3(src / "fisher - losing it (Extended Mix).mp3")
     cm.process_folder(src, lib)
@@ -941,93 +608,18 @@ def test_import_writes_genre_and_year_and_nothing_else(cm, tmp_path, monkeypatch
     assert (mf.artist, mf.title, mf.genre, mf.year, mf.album, mf.art) == (
         "Fisher", "Losing It (Extended Mix)", "Australian Tech House", 2018, None, None)
     imp = [d for k, d in reports if k == "import_file"][-1]
-    assert imp["sources"]["genre"] == "Google Search"
+    assert imp["sources"]["genre"] == "YouTube"
 
 
-def test_import_searches_google_ahead_but_not_for_files_already_in_the_library(
-        cm, tmp_path, monkeypatch):
+def test_files_already_in_the_library_cost_no_lookup(cm, tmp_path, monkeypatch):
     lib, src = tmp_path / "lib", tmp_path / "in"
     make_mp3(lib / "A - Old.mp3")
     for name in ("A - Old.mp3", "A - New 1.mp3", "A - New 2.mp3"):
         make_mp3(src / name)
     asked = []
-    monkeypatch.setattr(cm, "prefetch_google", lambda pairs: asked.extend(pairs))
+    monkeypatch.setattr(cm, "youtube_search", lambda a, t: asked.append(t))
     cm.process_folder(src, lib)
-    assert ("A", "Old") not in asked and ("A", "New 1") in asked and ("A", "New 2") in asked
-
-
-def test_missing_tags_are_fetched_again_from_google(cm, monkeypatch):
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    _racers(cm, monkeypatch, {"YouTube": _src("YouTube", genre="Techno")},   # no year anywhere
-            order=["Google Search", "YouTube Music", "YouTube"])
-    asked = []
-    monkeypatch.setattr(cm, "google_search_deep", lambda a, t: asked.append((a, t)) or _src(
-        "Google Search", genre="Minimal Techno", year="2017"))
-    cm.reset_source_stats()
-    m = cm.lookup_tags("Ben Klock", "Subzero")
-    assert asked == [("Ben Klock", "Subzero")]
-    assert (m["genre"], m["from"]["genre"]) == ("German Techno", "YouTube")     # kept
-    assert (m["year"], m["from"]["year"]) == ("2017", "Google Search")    # gap filled
-    assert {r["source"]: r for r in cm.source_stats()}["Google Search"]["rescued"] == 1
-
-
-def test_google_follow_up_tags_a_track_nobody_found(cm, monkeypatch):
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    _racers(cm, monkeypatch, {}, order=[])
-    monkeypatch.setattr(cm, "google_search_deep", lambda a, t: _src(
-        "Google Search", genre="Afrobeats", year="2026", canonical_artist="Joshua Baraka",
-        canonical_title="YoYo"))
-    m = cm.lookup_tags("joshua baraka", "yoyo")
-    assert (m["genre"], m["year"], m["from"]["names"]) == (
-        "Ugandan Afrobeat", "2026", "Google Search")
-
-
-def test_no_follow_up_when_tags_are_complete_or_google_is_off(cm, monkeypatch):
-    monkeypatch.setattr(cm, "google_search_deep", lambda a, t: pytest.fail("asked again"))
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    _racers(cm, monkeypatch, {"YouTube": _src("YouTube", genre="Techno", year="2017")},
-            order=["YouTube"])
-    assert cm.lookup_tags("A", "B")["year"] == "2017"
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "")
-    _racers(cm, monkeypatch, {}, order=[])
-    assert cm.lookup_tags("A", "B") is None
-
-
-# ── Strict answer format, genre list ────────────────
-
-def test_google_asks_for_the_strict_answer_format(cm, monkeypatch):
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    sent = []
-    monkeypatch.setattr(cm.requests, "post", lambda url, json=None, **k: sent.append(json) or _Resp(
-        _gemini_answer('{"found": true, "artist": "A", "title": "B", "genre": "House", "year": "2020"}')))
-    cm._google_query("A", "B")
-    cfg = sent[0]["generationConfig"]
-    assert cfg["responseMimeType"] == "application/json"
-    assert cfg["responseSchema"]["properties"]["genre"] == {"type": "STRING"}
-    assert sent[0]["tools"] == [{"google_search": {}}]
-
-
-def test_google_falls_back_when_the_strict_format_is_refused(cm, monkeypatch):
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    sent = []
-
-    def post(url, json=None, **k):
-        sent.append(json)
-        if "responseSchema" in json["generationConfig"]:
-            return _Resp({"error": {"message": "tool use with a response mime type is unsupported"}}, 400)
-        return _Resp(_gemini_answer('{"found": true, "artist": "A", "title": "B", "genre": "House", "year": "2020"}'))
-
-    monkeypatch.setattr(cm.requests, "post", post)
-    assert cm._google_query("A", "B")[0]["primaryGenreName"] == "House"
-    assert cm._google_query("C", "D")                        # plain from now on
-    assert len(sent) == 3 and not cm._catalog_state["google_disabled"]
-
-
-def test_google_never_writes_a_future_year(cm, monkeypatch):
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    monkeypatch.setattr(cm.requests, "post", lambda *a, **k: _Resp(_gemini_answer(
-        '{"found": true, "artist": "A", "title": "B", "genre": "House", "year": "2999"}')))
-    assert not cm._google_query("A", "B")[0].get("releaseDate")
+    assert "Old" not in asked and {"New 1", "New 2"} <= set(asked)
 
 
 @pytest.mark.parametrize("raw, genre", [
@@ -1048,13 +640,7 @@ def test_custom_genre_list(cm, monkeypatch):
     assert cm.normalize_genre("Tech House") == ""            # not on my list
     assert cm.normalize_genre("Minimal Techno") == "Techno"
     assert cm.genre_from_words(["amapiano", "log drum"]) == "Amapiano"
-    assert "Amapiano, Gqom, Techno, Other" in cm.gemini_genre_prompt()
-    monkeypatch.setattr(cm, "GEMINI_API_KEY", "key")
-    sent = []
-    monkeypatch.setattr(cm.requests, "post", lambda url, json=None, **k: sent.append(json) or _Resp(
-        _gemini_answer('{"found": false}')))
-    cm._google_query("A", "B")
-    assert "exactly one of: Amapiano, Gqom, Techno." in sent[0]["contents"][0]["parts"][0]["text"]
+    assert cm.genre_names() == "Amapiano, Gqom, Techno"           # what Gemini may choose from
     assert cm.set_genre_list([])["default"] is True             # reset
 
 
@@ -1092,4 +678,4 @@ def test_files_are_looked_up_ahead_several_at_once(cm, tmp_path, monkeypatch):
     for i in range(9):
         make_mp3(tmp_path / "in" / f"Artist {i} - Song {i}.mp3")
     cm.process_folder(tmp_path / "in", tmp_path / "lib")
-    assert len(list((tmp_path / "lib").glob("*.mp3"))) == 9 and peak[0] == 5
+    assert len(list((tmp_path / "lib").glob("*.mp3"))) == 9 and peak[0] >= 5

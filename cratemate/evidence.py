@@ -6,7 +6,7 @@ import re
 import time
 from pathlib import Path
 
-from .core import UNSORTED_GENRE, _report
+from .core import UNSORTED_GENRE
 from .db import LIBRARY_DB, _db, catalog, edit_tags
 from .genres import _artists, split_country_genre
 from .media import open_media
@@ -192,10 +192,11 @@ def chosen(path, field: str, mf) -> bool:
     return bool(row and row["done"] and row["now"] and row["now"] == _now(mf, field))
 
 
-def keep_what_fits(path, mf, match: dict) -> None:
+def keep_what_fits(path, mf, match: dict, ours: dict | None = None) -> None:
     """Before a match is written over a file's own tags: what the user chose stays, and a
     doubtful value never replaces a tag. When the file already says one of the values in
-    question, that settles it."""
+    question, that settles it. A guess ("unsure") only fills gaps, unless it is the guess of
+    the last time that is replaced (``ours``: {field: value} CrateMate wrote itself)."""
     doubts = match.get("doubts") or {}
     for f in ("genre", "year"):
         now = _now(mf, f)
@@ -204,6 +205,8 @@ def keep_what_fits(path, mf, match: dict) -> None:
         if chosen(path, f, mf):
             match[f] = ""
             doubts.pop(f, None)
+        elif f in (match.get("unsure") or ()) and (ours or {}).get(f) != now:
+            match[f] = ""
         elif f in doubts:
             match[f] = ""
             if any(fits(f, o["value"], now) for o in doubts[f]["options"]):
@@ -286,47 +289,3 @@ def same_artist_doubts(artist: str, old: str, new: str, but) -> int:
                  "You changed this genre on another song by the artist")
             n += 1
     return n
-
-
-# ── against the sound ───────────────────────────────────────────────────────
-
-# The tempo a style is played at. Only styles that are defined by it; the first that fits counts.
-_TEMPO = [(re.compile(p, re.I), low, high) for p, low, high in (
-    (r"drum & bass|dnb|jungle\b|jump up|neurofunk", 158, 186), (r"hard techno|schranz", 136, 178),
-    (r"hardstyle", 138, 168), (r"psytrance", 132, 152), (r"trance", 122, 146), (r"amapiano", 104, 122),
-    (r"gqom|3-step", 108, 134), (r"tech house", 116, 136), (r"afro house|afro-tech", 106, 128),
-    (r"\bhouse\b", 106, 138), (r"techno", 112, 162), (r"dubstep|riddim", 128, 152),
-    (r"uk garage|speed garage", 122, 146))]
-
-
-def off_tempo(genre: str, bpm: float | None) -> bool:
-    """A House track at 174 BPM isn't one. Counted at half or double speed it may be."""
-    if not genre or not bpm:
-        return False
-    for rx, low, high in _TEMPO:
-        if rx.search(genre):
-            return not any(low * 0.98 <= bpm * k <= high * 1.02 for k in (0.5, 1, 2))
-    return False
-
-
-def check_by_sound(path, ts: dict) -> None:
-    """Hold the genre of a file against what was heard in it: the tempo measured here, and
-    the genre Gemini heard. It settles an open question, or raises one."""
-    try:
-        mf = open_media(path)
-    except Exception:  # noqa: BLE001
-        return
-    now, heard, row = _now(mf, "genre"), ts.get("heard_genre") or "", _row(path, "genre")
-    if not now or chosen(path, "genre", mf):
-        return
-    if row and not row["done"]:
-        if heard and same_genre(heard, now):
-            catalog().run("DELETE FROM doubts WHERE path=? AND field='genre'", (str(path),))
-        elif heard:
-            fit = [o for o in row["options"] if same_genre(o["value"], heard)] or [_option(heard, "the sound")]
-            _put(path, "genre", now, fit + [o for o in row["options"] if o not in fit],
-                 f"{row['why'].split(';')[0]}; it sounds like {heard}")
-    elif ts.get("steady") and off_tempo(now, ts.get("bpm")) and not (heard and same_genre(heard, now)):
-        options = [_option(heard, "the sound")] if heard and not off_tempo(heard, ts["bpm"]) else []
-        _put(path, "genre", now, options, f"{now} isn't played at {ts['bpm']:g} BPM")
-        _report("tag_doubt", path=str(path), field="genre", now=now, options=options)

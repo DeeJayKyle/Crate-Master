@@ -91,7 +91,7 @@ def club():
 
 def test_downbeats_are_exact(club):
     track, _, downs = club
-    assert track["bpm"] == BPM and track["steady"]
+    assert track["steady"]
     assert len(track["downbeats"]) == len(downs)
     assert np.abs(np.array(track["downbeats"]) - downs).max() < 0.006
 
@@ -188,8 +188,8 @@ def test_the_models_hear_the_beat():
         y[a:a + len(k)] += hit[:len(y) - a].astype(np.float32)
     y += .1 * np.sin(2 * np.pi * 220 * t).astype(np.float32)
     beat, down = neural.beat_odds(y)
-    grid, bpm, steady = structure.beat_grid(beat, y, 40)
-    assert steady and abs(bpm - BPM) < .5
+    grid, period, steady = structure.beat_grid(beat, y, 40)
+    assert steady and abs(60 / period - BPM) < .5
 
 
 # ── a few stretches of a steady song are enough ──
@@ -217,8 +217,8 @@ SPANS = [(3000, 4488), (6000, 7488), (9000, 10488)]
 def test_bars_of_a_steady_song_come_from_three_stretches():
     beat, down = odds()
     got = structure.quick_grid(heard_only(beat, SPANS), heard_only(down, SPANS), SPANS, np.zeros(240 * SR, np.float32), 240)
-    beats, bpm, ones = got
-    assert abs(bpm - 120) < .1 and beats[0] < 1 and beats[-1] > 238            # the whole song, not only those
+    beats, period, ones = got
+    assert abs(60 / period - 120) < .1 and beats[0] < 1 and beats[-1] > 238            # the whole song, not only those
     assert len(ones) > 110 and all(abs((t - 1.2 + 1) % 2 - 1) < .03 for t in beats[ones])
 
 
@@ -434,8 +434,8 @@ def test_a_cut_song_gets_an_exact_grid_on_each_side():
     rng = np.random.default_rng(3)
     true = np.concatenate([first[first < 99.9], second])
     off = structure.beat_grid(peaks_at(true + rng.normal(0, 0.006, len(true)), 200), silent, 200, 8000)
-    beats, bpm, steady = off
-    assert bpm == 126 and not steady                                     # one grid for Serato would be wrong
+    beats, period, steady = off
+    assert period == pytest.approx(60 / 126) and not steady                                     # one grid for Serato would be wrong
     mine = beats[beats < true[-1] + 0.1]
     assert np.abs(mine[:, None] - true[None]).min(1).max() < 0.01
 
