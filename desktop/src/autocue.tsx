@@ -2,6 +2,7 @@
 // timeline, adjust them, then write everything to the files and Serato.
 import { useEffect, useMemo, useState } from "react";
 import { GraduationCap, Eye, ListStart, Loader2, Merge, Mic2, Minus, Palette, Play, Plus, RotateCcw, Scissors, ShieldCheck, Trash2, X } from "lucide-react";
+import { useTrap } from "./dialogs";
 import { engine } from "./engine";
 import { Nav, PageHead, RunStatus, usePersisted } from "./pages";
 import { refresh, Run, runKey, runTask, setQuickListening, setSectionColors, toast, useStore } from "./store";
@@ -620,6 +621,7 @@ function LearnDialog({ crates, close, done }: { crates: Crate[]; close: () => vo
   const task = useStore((s) => s.task);
   const progress = useStore((s) => s.progress);
   const run = useStore((s) => s.runs["tracksense_learn_preset"]);
+  const trap = useTrap<HTMLDivElement>();
   const [crate, setCrate] = useState("");
   const [folder, setFolder] = useState("");
   const [name, setName] = useState("My cues");
@@ -637,7 +639,7 @@ function LearnDialog({ crates, close, done }: { crates: Crate[]; close: () => vo
     return () => window.removeEventListener("keydown", onKey);
   }, [close]);
   return (
-    <div className="overlay" role="dialog" aria-modal aria-labelledby="learn-title" data-testid="learn-dialog">
+    <div className="overlay" role="dialog" aria-modal aria-labelledby="learn-title" ref={trap} data-testid="learn-dialog">
       <div className="modal">
         <div className="modal-head">
           <div className="modal-icon" style={{ background: "var(--accent-soft)", color: "var(--accent-hover)" }}>

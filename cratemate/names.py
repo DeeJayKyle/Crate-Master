@@ -64,6 +64,20 @@ def version_label(name: str) -> str:
     return " ".join(out)
 
 
+# What a DJ asks for by name. "Radio Edit" is one version, "Remix" another.
+VERSIONS = {"Clean": r"clean", "Dirty": r"dirty|explicit", "Intro": r"intro", "Outro": r"outro", "Extended": r"extended",
+            "Radio Edit": r"radio(?: (?:edit|mix|version))?", "Instrumental": r"instrumental|inst", "Acapella": r"a ?cap+el+a",
+            "Quick Hit": r"quick ?hit", "Short": r"short", "Remix": r"remix|rmx|bootleg|rework", "Live": r"live"}
+_VERSION_RX = {k: re.compile(rf"\b(?:{v})\b", re.I) for k, v in VERSIONS.items()}
+
+
+def track_versions(*names: str) -> list[str]:
+    """The versions a song's file name and title say it is, from what stands in brackets:
+    "Song (Intro) [Dirty]" → ["Dirty", "Intro"]."""
+    inside = " ".join(x for n in names for x in re.findall(r"[(\[]([^)\]]*)[)\]]", str(n or "").replace("_", " ")))
+    return [k for k, rx in _VERSION_RX.items() if rx.search(inside)]
+
+
 def parse_filename(filepath: str | Path) -> tuple[str, str, str]:
     """Extract artist, title, and mix info from a filename.
 

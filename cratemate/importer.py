@@ -550,8 +550,8 @@ def _worth_hearing(files: list[Path], only: set[Path]) -> list[Path]:
     return [f for f in files if f in only or str(f) not in length or round(length[str(f)]) in near]
 
 
-def remove_duplicates(library_dir: str | Path, dry_run: bool = False,
-                      only: list[Path] | None = None) -> dict[str, str]:
+def remove_duplicates(library_dir: str | Path, dry_run: bool = False, only: list[Path] | None = None,
+                      sound: bool = True, keep=(), stay=()) -> dict[str, str]:
     """Find and remove duplicate tracks, keeping the highest-quality version.
 
     Duplicates are found in two passes:
@@ -568,7 +568,9 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False,
     made from a 128 kbps one. Then FLAC > AIFF/WAV > M4A > MP3 > OGG, files in
     genre folders over loose ones, and the largest.
 
-    ``only``: look just for duplicates of these files (anywhere in the library).
+    ``only``: look just for duplicates of these files (anywhere in the library). ``sound``:
+    False skips the third pass, which listens to every file once. ``keep``: files that are kept
+    whatever their quality; ``stay``: files that aren't removed even if they are copies.
     Returns {removed path: kept path}.
     """
     import difflib
@@ -608,8 +610,9 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False,
         # Files directly in library_dir get a slight penalty vs. organised ones
         depth_penalty = 0 if filepath.parent != library_dir else 1
         true = quality_rank(filepath)[:2] if can_hear else ()
-        return (*true, fmt, depth_penalty, -size)
+        return (str(filepath) not in chosen, *true, fmt, depth_penalty, -size)
 
+    chosen, stays = {str(p) for p in keep}, {str(p) for p in stay}
     can_hear = check_ffmpeg() and _check_numpy() is not None
 
     # ── Pass 1: canonical key grouping ──────────────────────────────────────
@@ -666,7 +669,7 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False,
     fuzzy_groups = [g for v in fuzzy_groups for g in by_length(v)]
 
     sound_only: list[list[Path]] = []
-    if can_compare_sound():
+    if sound and can_compare_sound():
         heard = files if only is None else _worth_hearing(files, mine)
         progress = _start_progress(len(heard), "Comparing sound")
         try:
@@ -693,6 +696,14 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False,
             rest = [f for f in g if f not in taken]
             if len(rest) > 1:
                 sound_only.append(rest)
+
+    if stays or chosen:
+        def without(group: list[Path]) -> list[Path]:
+            group = sorted(group, key=quality_score)
+            return [group[0], *(f for f in group[1:] if str(f) not in stays and str(f) not in chosen)]
+        dupes = {k: g for k, v in dupes.items() if len(g := without(v)) > 1}
+        fuzzy_groups = [g for v in fuzzy_groups if len(g := without(v)) > 1]
+        sound_only = [g for v in sound_only if len(g := without(v)) > 1]
 
     if not dupes and not fuzzy_groups and not sound_only:
         print(f"No duplicates found in {library_dir} ({len(files)} tracks scanned)")
@@ -751,9 +762,9 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False,
         print()
     _report("dedup_plan", dry_run=dry_run, bytes=freed, groups=[
         {"label": label,
-         "keep": _show_path(g[0], library_dir),
+         "keep": _show_path(g[0], library_dir), "keep_path": str(g[0]), "keep_size": g[0].stat().st_size,
          "keep_quality": quality_text(g[0]) if can_hear else "",
-         "remove": [{"path": _show_path(f, library_dir),
+         "remove": [{"path": _show_path(f, library_dir), "full": str(f),
                      "quality": quality_text(f) if can_hear else "",
                      "size": f.stat().st_size} for f in g[1:]]}
         for g, label in all_groups])

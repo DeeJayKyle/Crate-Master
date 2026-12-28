@@ -422,11 +422,9 @@ There is one key, and it's optional: YouTube Music and YouTube need none. Withou
 
 Copy `.env.example` to `.env` in the config folder and fill in your keys, or use the built-in setup wizard / Settings menu (enter `-` to clear a key). For a portable Windows install, a `.env` next to `CrateMate.exe` also works.
 
-#### Keys built into a release
+On Windows a key saved in the app is encrypted for your Windows account, so another user or another PC can't read it from the `.env` file. A key is tried out when you save it.
 
-So that the app works right after installing, a release can come with keys already included. Add `GEMINI_API_KEY` as a **repository secret** (GitHub → Settings → Secrets and variables → Actions). Release builds (tags and `main`) put them inside the app. They are never committed to the repository or included in branch or pull-request builds. Settings shows them as **Built in**. A key the user saves replaces the built-in one, and removing it switches back.
-
-> **Built-in keys can be extracted.** Anyone who downloads a public release can pull them out of the program, so treat them as shared. Every user's Google searches count against it: set a spending cap in Google Cloud (or use a free-tier key), watch its usage, and rotate them if they're abused: update the secret and publish a new release.
+The downloads on GitHub contain no key: one that ships inside a public program can be taken out of it by anyone.
 
 ## Dependencies
 

@@ -28,8 +28,8 @@ NOTHING IS DELETED OUTRIGHT
 OPTIONAL: API KEYS
   Genre, mood and year come from YouTube (no key needed), then from Gemini
   for 30 songs at a time, and from a Google search only where those are
-  unsure. Gemini uses the built-in key, or your own from Settings (s), which
-  also powers the AI tools. BPM and key are left to Serato / rekordbox, and
+  unsure. Gemini needs your own free key: add it in Settings (s). It also
+  powers the AI tools. BPM and key are left to Serato / rekordbox, and
   no sound ever leaves your PC.
 
   Keys and settings are stored in %APPDATA%\CrateMate\. For a portable setup

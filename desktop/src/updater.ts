@@ -3,7 +3,7 @@
 // signature against the public key built into the app, and installs it.
 import { useSyncExternalStore } from "react";
 import { engine, isTauri } from "./engine";
-import { getState, toast } from "./store";
+import { getState, leaveEngine, toast } from "./store";
 
 export interface UpdateState {
   status: "idle" | "checking" | "available" | "downloading" | "installing" | "uptodate" | "error";
@@ -86,6 +86,7 @@ export async function installUpdate() {
     });
     set({ status: "installing" });
     const { invoke } = await import("@tauri-apps/api/core");
+    leaveEngine();
     await invoke("engine_stop"); // its files are about to be replaced
     await update.install(); // on Windows the installer takes over from here
     const { relaunch } = await import("@tauri-apps/plugin-process");
@@ -94,6 +95,7 @@ export async function installUpdate() {
     set({ status: "error", error: String((e as Error)?.message ?? e) });
     toast({ tone: "error", title: "Update failed", body: "Nothing was changed. You can try again from Settings." });
     // Bring the engine back if it was stopped.
+    leaveEngine(false);
     engine.restart().catch(() => undefined);
   }
 }

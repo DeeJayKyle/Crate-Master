@@ -24,6 +24,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -179,7 +180,8 @@ TASKS = {
     "import": (_task_import, "Import"),
     "fix_tags": (lambda o: cm.fix_all_tags(_library(o), bool(o.get("dry_run")), bool(o.get("everything"))), "Fix tags"),
     "look_after": (lambda o: cm.look_after(bool(o.get("dry_run"))), "Fixing problems"),
-    "dedup": (lambda o: cm.remove_duplicates(_library(o), bool(o.get("dry_run"))),
+    "dedup": (lambda o: cm.remove_duplicates(_library(o), bool(o.get("dry_run")), sound=o.get("sound") is not False,
+                                                 keep=o.get("keep") or (), stay=o.get("stay") or ()),
               "Remove duplicates"),
     "clean_source": (lambda o: cm.clean_source_folder(
         _dir(o.get("folder"), "source folder"), _library(o), bool(o.get("dry_run"))),
@@ -248,10 +250,13 @@ TASKS = {
     "moods": (lambda o: cm.detect_moods(o.get("paths"), bool(o.get("again")),
                                         int(o.get("limit") or 0)), "Mood"),
     "sound": (lambda o: cm.analyze_sound(), "Listen to library"),
+    "library_backup": (lambda o: cm.backup_library(), "Back up tags and cues"),
+    "library_restore": (lambda o: cm.restore_library(o.get("file") or "", bool(o.get("dry_run")), bool(o.get("overwrite"))),
+                        "Restore library backup"),
     "undo": (lambda o: cm.undo_last_operation(int(o.get("keep_stages") or 0),
                                                  o.get("yes") is True, str(o.get("step") or ""),
                                                  str(o.get("stage") or "")), "Undo"),
-    "empty_trash": (lambda o: cm.empty_trash(_library(o), bool(o.get("dry_run"))),
+    "empty_trash": (lambda o: cm.empty_trash(_library(o), bool(o.get("dry_run")), int(o.get("older_than") or 0)),
                     "Empty trash"),
 }
 
@@ -266,7 +271,8 @@ RESUMABLE = {"look_after", "autopilot", "watch_import", "retry_failed", "loudnes
 
 # After these the library says something else, and the crates CrateMate made follow at once.
 CHANGES_LIBRARY = {"look_after", "scan", "edit_tags", "settle_tags", "fix_tags", "retry_failed", "ai_genres", "batch_rename", "moods",
-                   "autopilot", "watch_import", "import", "dedup", "convert_flac", "convert_videos", "tracksense_apply", "djay_link", "clean_names", "undo", "link_countries"}
+                   "autopilot", "watch_import", "import", "dedup", "convert_flac", "convert_videos", "tracksense_apply", "djay_link", "clean_names", "undo", "link_countries",
+                   "library_restore"}
 
 
 class Engine:
@@ -284,6 +290,7 @@ class Engine:
         self._confirm_seq = 0
         self._confirm_lock = threading.Lock()
         self._last_progress = 0.0
+        self._counted: tuple | None = None  # (library, when, numbers), see _counts()
         self._task_seq = 0
         self.inflight = 0
         self.watch_new = 0
@@ -343,9 +350,25 @@ class Engine:
     def m_ping(self, p):
         return {"pong": True, "version": cm.VERSION, "protocol": PROTOCOL}
 
+    def _counts(self, lib: Path) -> tuple[int, int, int]:
+        """Songs, and files and bytes in the trash. Counting walks through every folder, so the
+        numbers are kept until something was changed, or for two minutes."""
+        kept = self._counted
+        if kept and kept[0] == str(lib) and time.monotonic() - kept[1] < 120:
+            return kept[2]
+        start = time.monotonic()
+        files = size = 0
+        for r in cm._trash_roots(lib):
+            if r.is_dir():
+                n, b = cm._dir_size(r)
+                files, size = files + n, size + b
+        found = (cm._count_library(lib) if lib.is_dir() else 0, files, size)
+        self._counted = (str(lib), start, found)
+        return found
+
     def m_get_state(self, p):
         lib = cm.get_library_dir()
-        count = cm._count_library(lib) if lib.is_dir() else 0
+        count, trash_files, trash_bytes = self._counts(lib)
         keys = {}
         for name in cm._API_KEY_NAMES:
             v = getattr(cm, name, "") or ""
@@ -354,12 +377,6 @@ class Engine:
                           "masked": "" if builtin else
                                     (v[:4] + "…" + v[-4:]) if len(v) > 12 else
                                     ("•" * min(len(v), 8))}
-        trash_files = trash_bytes = 0
-        for r in cm._trash_roots(lib):
-            if r.is_dir():
-                n, size = cm._dir_size(r)
-                trash_files += n
-                trash_bytes += size
         return {
             "version": cm.VERSION,
             "library_dir": str(lib),
@@ -378,6 +395,7 @@ class Engine:
             "history": [{"id": e["id"], "operation": e.get("operation", "?"),
                          "timestamp": e.get("timestamp", ""),
                          "count": len(e.get("actions", [])),
+                         "failed": int(e.get("failed") or 0),
                          "stages": [{"stage": p["stage"], "count": p["count"]}
                                     for p in e.get("checkpoints") or []]}
                         for e in reversed(cm._load_history())],
@@ -396,6 +414,9 @@ class Engine:
             "look_after": cm.get_look_after(),
         }
 
+    def m_is_folder(self, p):
+        return {"there": bool(p.get("path")) and cm.library_path(p["path"]).is_dir()}
+
     def m_set_library_dir(self, p):
         path = p.get("path")
         if not path:
@@ -406,14 +427,24 @@ class Engine:
                 raise ValueError(f"There is no folder {new}. Check the spelling, or that its drive is connected.")
             new.mkdir(parents=True, exist_ok=True)
         cm.set_library_dir(new)
+        self._counted = None
         return {"library_dir": str(new)}
 
     def m_set_api_key(self, p):
-        name = p.get("name")
+        name, value = p.get("name"), (p.get("value") or "").strip()
         if name not in cm._API_KEY_NAMES:
             raise ValueError(f"Unknown key: {name}")
-        cm._save_api_keys({name: (p.get("value") or "").strip()})
-        return {"ok": True}
+        checked = cm.check_gemini_key(value) if value else True  # a refused one isn't kept
+        cm._save_api_keys({name: value})
+        return {"ok": True, "checked": checked}
+
+    def m_history_left(self, p):
+        """{step: changes that can't be taken back now}, for the history page."""
+        return cm.undo_left()
+
+    def m_forget_step(self, p):
+        """Take a step that couldn't be undone off the list."""
+        return {"ok": cm.forget_step(str(p.get("step") or ""))}
 
     def m_serato_crates(self, p):
         """Serato's crates, for choosing which tracks to work on."""
@@ -536,6 +567,22 @@ class Engine:
 
     def m_crate_get_tracks(self, p):
         return cm.crate_tracks(p.get("file") or "")
+
+    def m_check_cues(self, p):
+        """What Serato will find in this file."""
+        return cm.check_cues(p.get("path") or "")
+
+    def m_check_crate(self, p):
+        return cm.check_crate(p.get("file") or "")
+
+    def m_save_csv(self, p):
+        """{"name", "head", "rows"} → the file it was saved to."""
+        return {"path": str(cm.save_csv(p.get("name") or "", p.get("head") or [], p.get("rows") or []))}
+
+    def m_disk_free(self, p):
+        """Bytes free on the library's drive."""
+        lib = cm.get_library_dir()
+        return {"free": shutil.disk_usage(lib).free if lib.is_dir() else 0}
 
     def m_read_rules(self, p):
         """{"text"} → smart crate rules."""
@@ -857,6 +904,7 @@ class Engine:
             self.ch.send({"event": "progress", "done": True})
             declined = bool(self.task and self.task.get("declined"))
             cm.end_task(keep=(self._closing or self._later) and status == "cancelled")
+            self._counted = None  # count again
             if opts.get("auto"):
                 self._look_at = time.time() + (120 if status == "done" else 6 * 3600 if not self._later else 60)
             elif name in CHANGES_LIBRARY:
@@ -866,6 +914,10 @@ class Engine:
                 if status != "done":
                     cm.set_watch_settings(on=False)  # or it would start again at once
                     print("Watching is off now. Turn it on again under Watch folders.")
+                    self.ch.send({"event": "notice", "tone": "warning", "title": "Watching is switched off",
+                                  "text": "New songs couldn't be imported"
+                                          + (f": {error}" if error else ".") + " Turn it on again under Watch folders.",
+                                  "page": "watch"})
                 self.watch_new = len(cm.watch_new_files())
             with self._task_lock:
                 self.task = None
@@ -945,6 +997,10 @@ def serve() -> None:
     cm._disable_colors()
     engine = Engine(channel)
     _best_choices()
+    try:
+        cm.protect_saved_keys()
+    except OSError:
+        pass  # a folder that can't be written: the keys still work as they are
     if cm.recover_undo():
         print("CrateMate was interrupted last time. What it had done is in History and can be undone.")
     threading.Thread(target=engine.background, daemon=True).start()

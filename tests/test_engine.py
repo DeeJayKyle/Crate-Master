@@ -20,7 +20,7 @@ from test_cratemate import make_mp3  # noqa: E402
 
 class EngineClient:
     def __init__(self, config_dir: Path):
-        env = dict(os.environ, CRATEMATE_CONFIG_DIR=str(config_dir), NO_COLOR="1",
+        env = dict(os.environ, CRATEMATE_CONFIG_DIR=str(config_dir), NO_COLOR="1", CRATEMATE_OFFLINE="1",
                    PYTHONIOENCODING="utf-8")
         for key in ("GEMINI_API_KEY",):
             env.pop(key, None)
@@ -128,8 +128,11 @@ def test_api_key_is_saved_masked(engine, tmp_path):
     engine.call("set_api_key", name="GEMINI_API_KEY", value="AIzaSyTESTKEY1234567890")
     key = engine.call("get_state")["keys"]["GEMINI_API_KEY"]
     assert key["set"] and "TESTKEY" not in key["masked"]
-    assert "GEMINI_API_KEY=AIzaSyTESTKEY1234567890" in \
-        (tmp_path / "config" / ".env").read_text(encoding="utf-8")
+    saved = (tmp_path / "config" / ".env").read_text(encoding="utf-8")
+    if sys.platform == "win32":  # only this Windows user can read it
+        assert "GEMINI_API_KEY=" in saved and "TESTKEY" not in saved
+    else:
+        assert "GEMINI_API_KEY=AIzaSyTESTKEY1234567890" in saved
     with pytest.raises(RuntimeError):
         engine.call("set_api_key", name="PATH", value="x")
 

@@ -545,8 +545,7 @@ function KeyRow({ k, state }: { k: (typeof KEYS)[number]; state?: { set: boolean
   const save = async (v: string) => {
     setSaving(true);
     try {
-      await setKey(k.name, v);
-      setValue("");
+      if (await setKey(k.name, v)) setValue("");
     } finally {
       setSaving(false);
     }

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { askFirst } from "./ask";
 import { engine, EngineMessage, isTauri } from "./engine";
 
 export type KeyName = "GEMINI_API_KEY";
@@ -24,7 +25,7 @@ export interface AppState {
   cue_presets: { builtin: Record<string, string>; custom: Record<string, { slots: CueRule[] }> };
   section_colors: Record<string, string>;
   section_defaults: Record<string, string>;
-  history: { id: string; operation: string; timestamp: string; count: number; stages?: { stage: string; count: number }[] }[];
+  history: { id: string; operation: string; timestamp: string; count: number; failed?: number; stages?: { stage: string; count: number }[] }[];
   autopilot: AutopilotSettings;
   failed_tags: number;
   doubts: number;
@@ -117,6 +118,8 @@ export interface Toast {
   tone: "success" | "warning" | "error" | "info";
   title: string;
   body?: string;
+  /** A page to open from it. */
+  page?: string;
 }
 
 export interface Store {
@@ -214,6 +217,25 @@ export function dismissToast(id: number) {
 
 const runKeyByTid = new Map<number, string>();
 
+/** The app itself is stopping the engine (quitting, or an update replaces it). */
+let leaving = false;
+export function leaveEngine(on = true) {
+  leaving = on;
+}
+const crashes: number[] = [];
+/** The engine crashed: start it again by itself, but not over and over. */
+function startAgain() {
+  const now = Date.now();
+  while (crashes.length && now - crashes[0] > 5 * 60_000) crashes.shift();
+  if (leaving || crashes.length >= 3) return;
+  crashes.push(now);
+  setTimeout(async () => {
+    if (leaving || state.connected) return;
+    await engine.restart().catch(() => {});
+    toast({ tone: "warning", title: "The engine was restarted", body: "It had stopped. Your files are safe; a long job goes on where it was." });
+  }, 1000 * crashes.length);
+}
+
 function onMessage(msg: EngineMessage) {
   switch (msg.event) {
     case "ready":
@@ -222,6 +244,7 @@ function onMessage(msg: EngineMessage) {
       break;
     case "engine_exit":
       set({ connected: false, task: null, auto: null, progress: null, confirm: null, engineError: String(msg.text || "stopped") });
+      startAgain();
       break;
     case "log": {
       const tid = state.task?.tid ?? null;
@@ -269,6 +292,9 @@ function onMessage(msg: EngineMessage) {
       });
       break;
     }
+    case "notice":
+      toast({ tone: (msg.tone as Toast["tone"]) ?? "info", title: String(msg.title), body: String(msg.text ?? ""), page: msg.page ? String(msg.page) : undefined });
+      break;
     case "changed":
       set((s) => ({ rev: s.rev + 1 }));
       refresh();
@@ -415,7 +441,9 @@ export async function answerConfirm(ok: boolean) {
 
 export async function setLibrary(path: string) {
   try {
-    await engine.call("set_library_dir", { path });
+    const { there } = await engine.call<{ there: boolean }>("is_folder", { path });
+    if (!there && !(await askFirst({ title: "Make a new folder?", body: `There is no folder ${path}. If that is a typing mistake, choose Cancel. If its drive isn't connected, connect it first.`, yes: "Make the folder" }))) return;
+    await engine.call("set_library_dir", { path, create: !there });
     await refresh();
     toast({ tone: "success", title: "Library folder changed", body: path });
   } catch (e) {
@@ -424,8 +452,15 @@ export async function setLibrary(path: string) {
 }
 
 export async function setKey(name: KeyName, value: string) {
-  await engine.call("set_api_key", { name, value });
-  await refresh();
+  try {
+    const r = await engine.call<{ checked: boolean }>("set_api_key", { name, value });
+    await refresh();
+    if (value) toast(r.checked ? { tone: "success", title: "Key saved", body: "Google accepts it." } : { tone: "warning", title: "Key saved, but not checked", body: "Google couldn't be reached. It is used as soon as you are online." });
+    return true;
+  } catch (e) {
+    toast({ tone: "error", title: "Key not saved", body: (e as Error).message });
+    return false;
+  }
 }
 
 export async function setQuickListening(on: boolean) {
@@ -492,6 +527,7 @@ export async function connect() {
 // ── closing the window ─────────────────────────────────────────────────────
 
 async function quitApp() {
+  leaveEngine();
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("quit");
 }
@@ -502,6 +538,7 @@ export function setQuitAsk(v: boolean) {
 
 /** Stop the running operation at a safe point, then quit. It goes on next time. */
 export async function stopAndQuit() {
+  leaveEngine();
   set({ quitAsk: false });
   if (state.task) {
     await engine.call("suspend").catch(() => undefined);

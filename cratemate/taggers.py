@@ -2,6 +2,7 @@
 a song is in waterfall.py."""
 
 import json
+import os
 import re
 import shutil
 import threading
@@ -681,6 +682,23 @@ def gemini_post(prompt, config: dict, timeout: float = 60, **more):
         _catalog_state["model"] = GEMINI_FALLBACK
         print(f"    {model} isn't available for this key: using {GEMINI_FALLBACK}")
     return resp
+
+
+def check_gemini_key(key: str) -> bool:
+    """Whether Google accepts this key. False: it couldn't be asked. Raises ValueError when it
+    says no. Nothing but the key is sent, and no quota is used."""
+    if re.search(r"\s", key) or len(key) < 20:
+        raise ValueError("That doesn't look like a Gemini key. Copy all of it, without spaces.")
+    if os.environ.get("CRATEMATE_OFFLINE"):
+        return False
+    try:
+        r = requests.get("https://generativelanguage.googleapis.com/v1beta/models", params={"pageSize": 1},
+                         headers={"x-goog-api-key": key}, timeout=10)
+    except requests.RequestException:
+        return False
+    if r.status_code in (400, 401, 403):
+        raise ValueError("Google doesn't accept this key. Copy it again from aistudio.google.com/apikey.")
+    return r.ok
 
 
 def _report_gemini_error(e: "requests.exceptions.HTTPError") -> bool:

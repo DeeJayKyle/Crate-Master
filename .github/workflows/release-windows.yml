@@ -99,7 +99,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install build dependencies
-        run: python -m pip install -r requirements.txt pyinstaller
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r packaging/requirements-windows.txt
       - name: Check tag matches app version
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -108,24 +109,6 @@ jobs:
           if [ "$app" != "${GITHUB_REF_NAME}" ]; then
             echo "::error::Tag ${GITHUB_REF_NAME} does not match VERSION $app in cratemate/core.py"; exit 1
           fi
-
-      - name: Built-in API keys (release builds only, from repository secrets)
-        # Repository secrets, if set, are sealed into the app so these services
-        # work without setup: GEMINI_API_KEY (Google Search tags, AI tools).
-        # Users can still use their own keys.
-        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
-        shell: pwsh
-        env:
-          K_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          $lines = foreach ($n in @('GEMINI_API_KEY')) {
-            $v = [Environment]::GetEnvironmentVariable("K_$n")
-            if ($v) { "$n=$($v.Trim())" }
-          }
-          if ($lines) {
-            [IO.File]::WriteAllLines("packaging/cratemate_defaults.env", [string[]]$lines)
-            Write-Host "Built-in keys: $(($lines | ForEach-Object { $_.Split('=')[0] }) -join ', ')"
-          } else { Write-Host "No API key secrets set — users add their own in Settings." }
 
       - uses: actions/download-artifact@v4
         with:
@@ -155,24 +138,7 @@ jobs:
         id: ffmpeg
         continue-on-error: true   # optional extra — never blocks a release
         shell: pwsh
-        run: |
-          $assets = gh api repos/BtbN/FFmpeg-Builds/releases/tags/latest --jq '.assets[].name'
-          # Prefer the newest stable release branch; fall back to master.
-          $pick = $assets | Where-Object { $_ -match '^ffmpeg-n(\d+(\.\d+)*)-latest-win64-lgpl-[\d.]+\.zip$' } |
-                  Sort-Object { [version]($_ -replace '^ffmpeg-n(\d+(\.\d+)*).*','$1' -replace '^(\d+)$','$1.0') } |
-                  Select-Object -Last 1
-          if (-not $pick) { $pick = 'ffmpeg-master-latest-win64-lgpl.zip' }
-          Write-Host "Using $pick"
-          $dl = Join-Path $env:RUNNER_TEMP "ffmpeg-dl"
-          gh release download latest -R BtbN/FFmpeg-Builds -p $pick -D $dl
-          Expand-Archive (Join-Path $dl $pick) -DestinationPath $dl
-          $dir = Get-ChildItem $dl -Directory | Select-Object -First 1
-          $ff = Join-Path $dir.FullName "bin\ffmpeg.exe"
-          & $ff -hide_banner -version | Select-Object -First 1
-          # CrateMate's MP3 conversion needs the LAME encoder — verify it's in this build.
-          $enc = & $ff -hide_banner -encoders
-          if (-not ($enc | Select-String 'libmp3lame')) { throw "this FFmpeg build lacks libmp3lame" }
-          "dir=$($dir.FullName)" >> $env:GITHUB_OUTPUT
+        run: packaging/fetch_ffmpeg.ps1
 
       - name: Package
         shell: pwsh
@@ -230,7 +196,23 @@ jobs:
           .\dist\CrateMate.exe --empty-trash --yes --library $lib
           if (Test-Path "$lib\.cratemate-trash") { throw "empty trash failed" }
 
-          .\dist\CrateMate.exe --undo --yes   # undo the import itself
+          # Undo the import itself. One download is gone by now, so the library holds the only
+          # copy of that song: it has to end up in the trash, not nowhere.
+          Remove-Item "$in\Sub\Test Artist ZQ - Second Track ZQ (Bob Remix).mp3"
+          .\dist\CrateMate.exe --undo --yes
+          if ((Count-Lib) -ne 0) { throw "undo left $(Count-Lib) imported tracks" }
+          $saved = @(Get-ChildItem "$lib\.cratemate-trash" -Recurse -Filter "*Bob Remix*.mp3" -ErrorAction SilentlyContinue)
+          if ($saved.Count -ne 1) { throw "undoing the import lost the only copy of a song" }
+          if (@(Get-ChildItem $in -Recurse -Filter *.mp3).Count -ne 3) { throw "the downloads were changed" }
+
+          # Clean, Dirty and Intro are three songs to a DJ, and stay recognisable.
+          $in2 = Join-Path $env:RUNNER_TEMP "e2e versions"; $lib2 = Join-Path $env:RUNNER_TEMP "e2e versions lib"
+          New-Item -ItemType Directory -Force $in2 | Out-Null
+          foreach ($v in "Clean", "Dirty", "Intro") { python -c $gen "$in2\Test Artist ZQ - Night ZQ ($v).mp3" }
+          .\dist\CrateMate.exe $in2 --import-only --library $lib2
+          foreach ($v in "Clean", "Dirty", "Intro") {
+            if (@(Get-ChildItem $lib2 -Recurse -Filter "*$v*.mp3").Count -ne 1) { throw "the $v version is not in the library by name" }
+          }
           Write-Host "End-to-end test passed"
 
       - name: End-to-end test with bundled FFmpeg (FLAC -> MP3)
@@ -291,31 +273,14 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install build dependencies
-        run: python -m pip install -r requirements.txt pyinstaller
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r packaging/requirements-windows.txt
       - name: Check versions match
         shell: bash
         run: |
           app=$(python -c "import re;print(re.search(r'^VERSION = \"v([^\"]+)\"', open('cratemate/core.py',encoding='utf-8').read(), re.M).group(1))")
           conf=$(python -c "import json;print(json.load(open('desktop/src-tauri/tauri.conf.json'))['version'])")
           if [ "$app" != "$conf" ]; then echo "::error::tauri.conf.json $conf != cratemate/core.py $app"; exit 1; fi
-      - name: Built-in API keys (release builds only, from repository secrets)
-        # Repository secrets, if set, are sealed into the app so these services
-        # work without setup: GEMINI_API_KEY (Google Search tags, AI tools).
-        # Users can still use their own keys.
-        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
-        shell: pwsh
-        env:
-          K_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          $lines = foreach ($n in @('GEMINI_API_KEY')) {
-            $v = [Environment]::GetEnvironmentVariable("K_$n")
-            if ($v) { "$n=$($v.Trim())" }
-          }
-          if ($lines) {
-            [IO.File]::WriteAllLines("packaging/cratemate_defaults.env", [string[]]$lines)
-            Write-Host "Built-in keys: $(($lines | ForEach-Object { $_.Split('=')[0] }) -join ', ')"
-          } else { Write-Host "No API key secrets set — users add their own in Settings." }
-
       - uses: actions/download-artifact@v4
         with:
           name: listening-models
@@ -325,24 +290,7 @@ jobs:
       - name: Fetch LGPL FFmpeg for the bundled download
         id: ffmpeg
         shell: pwsh
-        run: |
-          $assets = gh api repos/BtbN/FFmpeg-Builds/releases/tags/latest --jq '.assets[].name'
-          # Prefer the newest stable release branch; fall back to master.
-          $pick = $assets | Where-Object { $_ -match '^ffmpeg-n(\d+(\.\d+)*)-latest-win64-lgpl-[\d.]+\.zip$' } |
-                  Sort-Object { [version]($_ -replace '^ffmpeg-n(\d+(\.\d+)*).*','$1' -replace '^(\d+)$','$1.0') } |
-                  Select-Object -Last 1
-          if (-not $pick) { $pick = 'ffmpeg-master-latest-win64-lgpl.zip' }
-          Write-Host "Using $pick"
-          $dl = Join-Path $env:RUNNER_TEMP "ffmpeg-dl"
-          gh release download latest -R BtbN/FFmpeg-Builds -p $pick -D $dl
-          Expand-Archive (Join-Path $dl $pick) -DestinationPath $dl
-          $dir = Get-ChildItem $dl -Directory | Select-Object -First 1
-          $ff = Join-Path $dir.FullName "bin\ffmpeg.exe"
-          & $ff -hide_banner -version | Select-Object -First 1
-          # CrateMate's MP3 conversion needs the LAME encoder — verify it's in this build.
-          $enc = & $ff -hide_banner -encoders
-          if (-not ($enc | Select-String 'libmp3lame')) { throw "this FFmpeg build lacks libmp3lame" }
-          "dir=$($dir.FullName)" >> $env:GITHUB_OUTPUT
+        run: packaging/fetch_ffmpeg.ps1
 
       - name: Put the engine and FFmpeg next to the app
         shell: pwsh
@@ -530,6 +478,10 @@ jobs:
         env:
           TAG: ${{ steps.target.outputs.tag }}
         run: |
+          if [[ "$TAG" == *-* ]]; then
+            echo "::notice::$TAG is a test version: it isn't offered as an update."
+            exit 0
+          fi
           sig=$(ls dist/*-Setup.exe.sig 2>/dev/null | head -1)
           if [ -z "$sig" ]; then
             echo "::warning::No update signature (TAURI_SIGNING_PRIVATE_KEY not set) — this release won't be offered as an automatic update."
@@ -567,7 +519,9 @@ jobs:
               gh release edit "$TAG" --notes-file notes.md --repo "$GITHUB_REPOSITORY"
             fi
           else
-            gh release create "$TAG" "${files[@]}" \
+            # A version like 3.8.0-1 is for testers: a pre-release, never "latest".
+            [[ "$TAG" == *-* ]] && test_version=(--prerelease) || test_version=()
+            gh release create "$TAG" "${files[@]}" "${test_version[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "CrateMate $TAG" \

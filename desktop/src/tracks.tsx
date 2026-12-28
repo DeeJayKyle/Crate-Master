@@ -1,6 +1,7 @@
 import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, Check, Columns3, Star } from "lucide-react";
+import { useTrap } from "./dialogs";
 import { engine } from "./engine";
 import { openMenu } from "./menu";
 import { toast, useStore } from "./store";
@@ -587,14 +588,15 @@ export function TrackList(props: {
 }
 
 export function Modal({ title, sub, onClose, children, foot, wide }: { title: string; sub?: string; onClose: () => void; children: ReactNode; foot: ReactNode; wide?: boolean }) {
+  const box = useTrap<HTMLDivElement>();
   // Before the first paint: Escape works from the moment the window shows.
   useLayoutEffect(() => {
-    const on = (e: KeyboardEvent) => e.key === "Escape" && !document.querySelector('[data-testid="confirm"], .menu') && onClose();
+    const on = (e: KeyboardEvent) => e.key === "Escape" && !document.querySelector('[data-testid="confirm"], [data-testid="question"], .menu') && onClose();
     window.addEventListener("keydown", on);
     return () => window.removeEventListener("keydown", on);
   }, [onClose]);
   return (
-    <div className="overlay" role="dialog" aria-modal aria-label={title} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="overlay" role="dialog" aria-modal aria-label={title} ref={box} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`modal ${wide ? "wide" : ""}`}>
         <div className="modal-head">
           <div>

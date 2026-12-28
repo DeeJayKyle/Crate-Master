@@ -18,11 +18,11 @@ from .core import (
     _WAVE_COLORS, _abort_active_progress, _clean_path_input, _colors_supported, _disable_colors,
     _get_term_height, _preview_progress, _prompt, _save_api_keys, _share, _setup_console, _static_waveform,
     check_ffmpeg, ffmpeg_install_hint, get_library_dir, get_term_width,
-    set_library_dir,
+    library_path, set_library_dir,
 )
 from .undo import _load_history, empty_trash, undo_last_operation
 from .db import _music_files, library_health, scan_library
-from .taggers import ai_genre_tag, detect_moods
+from .taggers import ai_genre_tag, check_gemini_key, detect_moods
 from .genres import get_genre_rules, set_genre_rules
 from .waterfall import get_search_settings, set_search_settings
 from .audio_quality import _check_numpy, analyze_bitrate_quality, analyze_sound, similar_tracks
@@ -294,8 +294,13 @@ def _update_api_key(env_key: str, label: str) -> None:
         _save_api_keys({env_key: ""})
         print(f"    {C_GREEN}Cleared.{C_RESET}")
         return
+    try:
+        checked = check_gemini_key(new_val)
+    except ValueError as e:
+        print(f"    {C_RED}{e} Not saved.{C_RESET}")
+        return
     _save_api_keys({env_key: new_val})
-    print(f"    {C_GREEN}Saved!{C_RESET}")
+    print(f"    {C_GREEN}Saved!{C_RESET}" + ("" if checked else " Google couldn't be reached to check it."))
 
 
 def _search_menu() -> None:
@@ -378,11 +383,14 @@ def settings_menu(library_dir: Path) -> Path:
             print(f"    {C_DIM}Current: {library_dir}{C_RESET}")
             new_path = _clean_path_input(
                 _prompt(f"    {C_CYAN}New library path (enter to keep): {C_RESET}"))
-            if new_path:
+            if new_path and not library_path(new_path).is_dir() and _prompt(
+                    f"    {C_YELLOW}There is no folder {library_path(new_path)}. Make it? (y/n): {C_RESET}"
+                    ).strip().lower() not in ("y", "yes"):
+                print(f"    {C_DIM}Unchanged.{C_RESET}")
+            elif new_path:
                 library_dir = set_library_dir(new_path)
+                library_dir.mkdir(parents=True, exist_ok=True)
                 print(f"    {C_GREEN}Library set to: {library_dir} (saved){C_RESET}")
-                if not library_dir.exists():
-                    print(f"    {C_DIM}(it will be created on the first import){C_RESET}")
             else:
                 print(f"    {C_DIM}Unchanged.{C_RESET}")
         elif choice == "2":

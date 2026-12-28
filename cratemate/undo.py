@@ -4,6 +4,7 @@ import base64
 import contextlib
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -75,9 +76,25 @@ def _dir_size(path: Path) -> tuple[int, int]:
     return len(files), sum(f.stat().st_size for f in files)
 
 
-def empty_trash(library_dir: Path, dry_run: bool = False) -> None:
-    """Permanently delete everything CrateMate has moved to its trash."""
-    roots = [r for r in _trash_roots(library_dir) if r.is_dir()]
+def trash_age(session: Path) -> float:
+    """Days since a folder of the trash was made. Its name says when; its date may have been copied."""
+    m = re.search(r"(\d{8})(?:-(\d{6}))?", session.name)
+    try:
+        made = time.mktime(time.strptime(m[1] + (m[2] or "235959"), "%Y%m%d%H%M%S"))
+    except (TypeError, ValueError, OverflowError):
+        made = session.stat().st_mtime
+    return (time.time() - made) / 86400
+
+
+def empty_trash(library_dir: Path, dry_run: bool = False, older_than: int = 0) -> None:
+    """Permanently delete what CrateMate has moved to its trash. ``older_than``: only what
+    has been there for more than this many days."""
+    whole = [r for r in _trash_roots(library_dir) if r.is_dir()]
+    roots = whole if not older_than else [
+        d for r in whole for d in sorted(r.iterdir()) if d.is_dir() and trash_age(d) > older_than]
+    if older_than and not roots:
+        print(f"  {C_DIM}Nothing in the trash is older than {older_than} days.{C_RESET}")
+        return
     if not roots:
         print(f"  {C_DIM}Trash is empty.{C_RESET}")
         return
@@ -94,7 +111,7 @@ def empty_trash(library_dir: Path, dry_run: bool = False) -> None:
         return
     print(f"\n  {total_files} file(s), {_fmt_size(total_bytes)} in the trash.")
     _report("trash_plan", files=total_files, bytes=total_bytes,
-            roots=[str(r) for r in roots])
+            roots=[str(r) for r in roots], older_than=older_than)
     if dry_run:
         print(f"  {C_DIM}DRY RUN — nothing deleted{C_RESET}")
         return
@@ -107,8 +124,11 @@ def empty_trash(library_dir: Path, dry_run: bool = False) -> None:
         shutil.rmtree(r, onerror=lambda *a: None)
         if r.exists():
             failed += 1
+    for r in whole if older_than else ():
+        if not any(r.iterdir()):
+            r.rmdir()
     config = load_config()
-    config["trash_dirs"] = [str(r) for r in roots if r.exists()]
+    config["trash_dirs"] = [str(r) for r in whole if r.exists()]
     save_config(config)
     _forget_undo_into(roots)
     if failed:
@@ -511,6 +531,32 @@ def forget_step(step: str) -> bool:
         return False
     _write_history(kept)
     return True
+
+
+def undo_left() -> dict[str, int]:
+    """How many changes of each step can't be taken back now, because the file isn't there: {id: number}.
+    Steps that can be undone completely aren't in it."""
+    there: dict[str, bool] = {}
+    moved: set[str] = set()  # undoing the later step first brings these back
+    out = {}
+    for e in reversed(_load_history()):
+        n = 0
+        for a in e.get("actions", ()):
+            if a.get("type") in ("move", "rename", "replace"):
+                p = a.get("dest") or a.get("kept")
+            elif a.get("type") in ("crate", "serato_db", "playlist", "copy"):
+                continue  # a copy that is gone needs no undoing
+            else:
+                p = a.get("path")
+            if not p or p in moved:
+                continue
+            if p not in there:
+                there[p] = os.path.exists(p)
+            n += not there[p]
+        if n:
+            out[e["id"]] = n
+        moved |= {a["src"] for a in e.get("actions", ()) if a.get("type") in ("move", "rename") and a.get("src")}
+    return out
 
 
 def _remove_if_empty(d: Path) -> None:

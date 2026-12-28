@@ -542,7 +542,7 @@ def place_crate(crate: str, before: str = "", dry_run: bool = False) -> None:
 
 _RULE_FIELDS = {"genre": "text", "artist": "text", "title": "text", "album": "text",
                 "comment": "text", "mood": "text", "country": "text", "decade": "text", "folder": "text", "camelot": "text", "vocal": "text",
-                "label": "label", "year": "number", "bpm": "number", "energy": "number",
+                "label": "label", "version": "version", "year": "number", "bpm": "number", "energy": "number",
                 "rating": "number", "intro": "number", "duration": "number", "added_days": "days"}
 
 
@@ -554,6 +554,13 @@ def _rule_sql(rule: dict) -> tuple[str, list]:
     if kind == "label":
         q = "EXISTS(SELECT 1 FROM json_each(labels) WHERE value=? COLLATE NOCASE)"
         return ("NOT " if op == "is_not" else "") + q, [str(value)]
+    if kind == "version":
+        many = [str(x).strip() for x in (value if isinstance(value, list) else str(value or "").split(",")) if str(x).strip()]
+        if not many:
+            raise ValueError("“version” needs a value.")
+        return (("NOT " if str(op).endswith("not") else "") + "("
+                + " OR ".join("instr(lower(coalesce(versions,'')),?)>0" for _ in many) + ")",
+                [f",{x.lower()}," for x in many])
     if kind == "days":
         return "added>=?", [time.time() - float(value) * 86400]
     if kind == "number" and op == "between":
@@ -729,6 +736,11 @@ def read_smart_rules(text: str) -> list[dict]:
     take(r"\b(?:no|without) vocals?\b|\binstrumentals?\b", lambda m: rule("vocal", "is", "Inst"))
     take(r"\b(?:with )?vocals?\b", lambda m: rule("vocal", "is", "Vocal"))
     moods, genres, countries, left = [], [], [], []
+    versions: list[str] = []
+    take(r"\b(clean|dirty|intro|acapella|extended|radio edit|quick hit)s?(?: versions?| edits?| mix(?:es)?)?\b(?! bandit)",
+         lambda m: versions.append(m[1].title()))
+    if versions:
+        rule("version", "is", list(dict.fromkeys(versions)))
     for m in MOODS:
         if m.lower() in s.lower():
             moods.append(m)

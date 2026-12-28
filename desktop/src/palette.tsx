@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { FolderOpen, HeartPulse, Keyboard, Layers, ListFilter, LucideIcon, Maximize2, Moon, Music2, Package, RefreshCw, Search, Sun, Terminal, Undo2 } from "lucide-react";
+import { useTrap } from "./dialogs";
 import { isTyping, say, undoLast, useSaid } from "./keys";
 import { EVERY_PAGE, hubOf } from "./nav";
 import { browse, getState, openPath, runTask } from "./store";
@@ -51,6 +52,7 @@ export function Palette({ nav }: { nav: (p: string) => void }) {
   }, [open]);
   useEffect(() => setAt(0), [q]);
 
+  const trap = useTrap<HTMLDivElement>(open);
   if (!open) return null;
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const has = (text: string) => words.every((w) => text.toLowerCase().includes(w));
@@ -78,7 +80,7 @@ export function Palette({ nav }: { nav: (p: string) => void }) {
     items[i]?.go();
   };
   return (
-    <div className="overlay palette" role="dialog" aria-modal aria-label="Quick search" onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>
+    <div className="overlay palette" role="dialog" aria-modal aria-label="Quick search" ref={trap} onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>
       <div className="modal">
         <div className="palette-box">
           <Search size={17} />
