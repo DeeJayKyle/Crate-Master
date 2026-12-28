@@ -240,9 +240,14 @@ def get_library_dir() -> Path:
     return Path(config.get("library_dir", str(DEFAULT_LIBRARY_DIR)))
 
 
+def library_path(path: str | Path) -> Path:
+    """What was typed or pasted as a full path."""
+    return Path(os.path.expanduser(_clean_path_input(str(path)))).resolve()
+
+
 def set_library_dir(path: str | Path) -> Path:
     """Save a new library directory to persistent config. Returns the resolved Path."""
-    path = Path(os.path.expanduser(_clean_path_input(str(path)))).resolve()
+    path = library_path(path)
     config = load_config()
     config["library_dir"] = str(path)
     save_config(config)

@@ -130,6 +130,8 @@ def detect_spectral_cutoff(filepath: Path, np) -> tuple[float, float, bool] | No
         return None
 
     sample_rate = _get_sample_rate(filepath) or 44100
+    if sample_rate < 36000:  # such a file has nothing between 16 and 20 kHz to compare
+        return None
     fft_size = 8192
     hop = fft_size // 2  # 50% overlap
 

@@ -236,7 +236,7 @@ def _stage_names(drop: dict, names: dict, library: Path, dry_run: bool, made: di
     names.update(known_names(files))
     copying = set(drop["copy"])
     undo: list[dict] = UndoLog("Clean names")
-    out: list[Path] = []
+    out: dict[Path, None] = {}  # in order, and quick to look in: libraries have 15,000 songs and more
     plan: list[dict] = []
     copied = renamed = already = 0
     progress = _start_progress(len(files), "Cleaning names")
@@ -280,14 +280,13 @@ def _stage_names(drop: dict, names: dict, library: Path, dry_run: bool, made: di
                 _report("autopilot_file", file=f.name, how="failed", error=str(e))
                 progress.update(i)
                 if f not in copying:
-                    out.append(f)
+                    out[f] = None
                 continue
             if how:
                 print(f"  {f.name}\n    {C_GREEN}{how}{C_RESET} → {to.name}")
                 plan.append({"old": f.name, "new": to.name, "how": how})
             here = f if dry_run and how != "exists" else to
-            if here not in out:
-                out.append(here)
+            out[here] = None
             if how == "exists":
                 names[str(here)] = library_names(here)
             else:
@@ -301,7 +300,7 @@ def _stage_names(drop: dict, names: dict, library: Path, dry_run: bool, made: di
     _report("rename_plan", dry_run=dry_run, conflicts=0, unchanged=len(files) - len(plan),
             renames=plan)
     print(f"\n  {copied} copied, {renamed} renamed, {already} already in the library")
-    return out
+    return list(out)
 
 
 def clean_names(library: str | Path | None = None, dry_run: bool = False) -> int:

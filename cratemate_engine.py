@@ -400,8 +400,12 @@ class Engine:
         path = p.get("path")
         if not path:
             raise ValueError("No folder given.")
-        new = cm.set_library_dir(path)
-        new.mkdir(parents=True, exist_ok=True)
+        new = cm.library_path(path)
+        if not new.is_dir():
+            if not p.get("create"):  # a typing mistake must not look like an empty library
+                raise ValueError(f"There is no folder {new}. Check the spelling, or that its drive is connected.")
+            new.mkdir(parents=True, exist_ok=True)
+        cm.set_library_dir(new)
         return {"library_dir": str(new)}
 
     def m_set_api_key(self, p):

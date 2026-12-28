@@ -22,11 +22,12 @@ from .undo import _fmt_size, _new_trash_session, UndoLog, _save_undo, move_to_tr
 from .db import _music_files, save_catalog_cache
 from .audio_quality import _check_numpy
 from .loudness import (
-    OTHER_SOUND, quality_rank, quality_text, sound_groups, sound_similarity,
+    OTHER_SOUND, SAME_SOUND, audio_fingerprint, quality_rank, quality_text, sound_groups, sound_similarity,
+    version_words,
 )
 from .moods import MOODS
 from .taggers import gemini_fix_names
-from .waterfall import LookupAhead, report_source_stats, reset_source_stats
+from .waterfall import LookupAhead, named_mix, report_source_stats, reset_source_stats
 
 # ── IMPORT STATISTICS ──────────────────────────────────────────────────────
 
@@ -517,6 +518,22 @@ def _show_path(f: Path, library_dir: Path) -> str:
         return str(f)  # tracks of a crate can live anywhere
 
 
+EDIT_SECONDS = 15  # a radio edit and an extended mix differ by more, two rips of one by less
+
+
+def _length(f: Path) -> float:
+    try:
+        return open_media(f).length or 0
+    except Exception:  # noqa: BLE001 — unreadable: not known
+        return 0
+
+
+def same_length(a: Path, b: Path) -> bool:
+    """Not clearly a shorter or longer edit of the same song."""
+    x, y = _length(a), _length(b)
+    return not x or not y or abs(x - y) <= EDIT_SECONDS
+
+
 def _worth_hearing(files: list[Path], only: set[Path]) -> list[Path]:
     """``only``, and the files about as long as one of them: nothing else can
     be the same recording."""
@@ -637,6 +654,17 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False,
                 fuzzy_groups.append(cluster)
 
     # ── Pass 3: by sound ─────────────────────────────────────────────────────
+    def by_length(group: list[Path]) -> list[list[Path]]:
+        """Split where the lengths differ: a radio edit is no copy of the extended mix."""
+        out: list[list[Path]] = []
+        for f in sorted(group, key=quality_score):
+            home = next((g for g in out if same_length(g[0], f)), None)
+            home.append(f) if home else out.append([f])
+        return [g for g in out if len(g) > 1]
+
+    dupes = {(*k, n): g for k, v in dupes.items() for n, g in enumerate(by_length(v))}
+    fuzzy_groups = [g for v in fuzzy_groups for g in by_length(v)]
+
     sound_only: list[list[Path]] = []
     if can_compare_sound():
         heard = files if only is None else _worth_hearing(files, mine)
@@ -654,8 +682,7 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False,
             first = prints.get(group[0])
             return [group[0]] + [
                 f for f in group[1:] if not first or f not in prints
-                or sound_similarity(first["raw"], prints[f]["raw"], 400) >= OTHER_SOUND
-                or abs(first["duration"] - prints[f]["duration"]) > 15]  # another edit of it
+                or sound_similarity(first["raw"], prints[f]["raw"], 400) >= OTHER_SOUND]
 
         dupes = {k: g for k, v in dupes.items() if len(g := really_same(v)) > 1}
         fuzzy_groups = [g for v in fuzzy_groups if len(g := really_same(v)) > 1]
@@ -704,7 +731,7 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False,
                   f"{', ' + quality_text(f) if can_hear else ''}){C_RESET}")
 
     all_groups: list[tuple[list[Path], str]] = []
-    for (artist, title), group in sorted(dupes.items()):
+    for (artist, title, _), group in sorted(dupes.items()):
         group.sort(key=quality_score)
         label = f"{artist.title() if artist else 'Unknown'} — {title.title()}"
         all_groups.append((group, label))
@@ -799,6 +826,24 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False,
 
 # ── CLEAN SOURCE FOLDER ─────────────────────────────────────────────────────
 
+def _same_song(a: Path, b: Path) -> bool:
+    """Whether ``b`` can stand in for ``a``: the very same sound, or the same version with
+    the same length that sounds alike (another format of it)."""
+    from .pipeline import _audio_fingerprint
+    try:
+        if _audio_fingerprint(a) == _audio_fingerprint(b):
+            return True
+    except OSError:
+        return False
+    if version_words(a.stem) != version_words(b.stem):
+        return False
+    x, y = _length(a), _length(b)
+    if not x or not y or abs(x - y) > 5:
+        return False
+    p, q = (audio_fingerprint(f) for f in (a, b)) if can_compare_sound() else (None, None)
+    return bool(p and q) and sound_similarity(p["raw"], q["raw"]) >= SAME_SOUND
+
+
 def clean_source_folder(source_dir: str | Path, library_dir: str | Path,
                          dry_run: bool = False) -> None:
     """Find source files already in the library and offer to delete them.
@@ -834,12 +879,13 @@ def clean_source_folder(source_dir: str | Path, library_dir: str | Path,
     # Build library lookup: normalised (artist, title, version) keys and stems.
     # The version matters: a source "Track (Skrillex Remix)" is NOT safely
     # deletable just because "Track (Original Mix)" is in the library.
-    lib_keys: set[tuple[str, str, str]] = set()
-    lib_stems: set[str] = set()
+    lib_keys: dict[tuple[str, str, str], list[Path]] = {}
+    lib_stems: dict[str, list[Path]] = {}
     for lf in library_files:
         artist, title, mix = parse_library_filename(lf)
-        lib_keys.add((norm(artist), norm(title), _dedup_remix_key(mix)))
-        lib_stems.add(norm(lf.stem))
+        title = _DEDUP_MIX.sub("", title)
+        lib_keys.setdefault((norm(artist), norm(title), _dedup_remix_key(named_mix(mix))), []).append(lf)
+        lib_stems.setdefault(norm(lf.stem), []).append(lf)
 
     # Find source files matching something in the library
     matches: list[tuple[Path, str]] = []  # (source_file, match_description)
@@ -848,13 +894,17 @@ def clean_source_folder(source_dir: str | Path, library_dir: str | Path,
         if not title:
             continue  # skip unparseable files
 
-        key = (norm(artist), norm(title), _dedup_remix_key(mix))
+        key = (norm(artist), norm(title), _dedup_remix_key(named_mix(mix)))
+        named = lib_keys.get(key) or lib_stems.get(norm(sf.stem)) or []
+        # The name alone isn't enough: it must be the same version, as long, and sound the same.
+        if not any(_same_song(sf, lf) for lf in named):
+            continue
         if key in lib_keys:
             match_desc = f"{artist} — {title}" if artist else title
             if mix:
                 match_desc += f" ({mix})"
             matches.append((sf, match_desc))
-        elif norm(sf.stem) in lib_stems:
+        else:
             matches.append((sf, sf.stem))
 
     if not matches:

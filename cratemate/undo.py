@@ -127,6 +127,18 @@ def _forget_undo_into(roots: list[Path]) -> None:
     kept = [e for e in history
             if not any(a.get("type") == "move" and in_roots(a.get("dest", ""))
                        for a in e.get("actions", []))]
+    # Repaired files stand on their own: only the ones whose damaged original is gone go.
+    from .undo_alone import _keep, _names_of
+    trimmed = False
+    for e in kept:
+        acts = e.get("actions", [])
+        here = [i for i, a in enumerate(acts) if not (a.get("type") == "replace" and in_roots(a.get("kept", "")))]
+        if len(here) != len(acts):
+            _keep(e, acts, _names_of(e), here)
+            trimmed = True
+    kept = [e for e in kept if e.get("actions")]
+    if trimmed and len(kept) == len(history):
+        _write_history(kept)
     if len(kept) != len(history):
         _write_history(kept)
         print(f"  {C_DIM}{len(history) - len(kept)} undo step(s) that needed those "
@@ -148,7 +160,9 @@ def _fmt_size(n: int) -> str:
 #   auto_cues       : {"path", ["tags"], ["serato"], ["comments"]} → all that one save changed
 
 UNDO_FILE = CONFIG_DIR / "undo_log.json"
-UNDO_HISTORY_MAX = 20
+UNDO_HISTORY_MAX = 200
+UNDO_ALWAYS = 20          # this many are kept however big they are
+UNDO_ACTIONS_MAX = 50_000  # older ones only while all steps together stay below this
 _TAG_FIELDS = ("artist", "title", "album", "albumartist", "year", "genre")
 
 
@@ -190,7 +204,13 @@ def _write_history(history: list[dict]) -> None:
     if not history:
         UNDO_FILE.unlink(missing_ok=True)
         return
-    _write_atomic(UNDO_FILE, (json.dumps({"history": history[-UNDO_HISTORY_MAX:]},
+    keep = size = 0
+    for e in reversed(history[-UNDO_HISTORY_MAX:]):
+        size += len(e.get("actions", []))
+        if keep >= UNDO_ALWAYS and size > UNDO_ACTIONS_MAX:
+            break
+        keep += 1
+    _write_atomic(UNDO_FILE, (json.dumps({"history": history[-keep:]},
                                          indent=1) + "\n").encode("utf-8"))
 
 
@@ -456,12 +476,41 @@ def _undo_one(a: dict) -> str | None:
         _remove_if_empty(dest.parent)
         return None
     if t == "copy":
-        dest.unlink()  # the original source file is untouched
+        if src.is_file():
+            dest.unlink()  # the original source file is untouched
+        else:  # this is the only copy left (or its drive isn't connected): never delete it
+            base = get_library_dir()
+            base = base if _is_within(dest, base) else dest.parent
+            session = base / TRASH_DIRNAME / time.strftime("undone-%Y%m%d")
+            _remember_trash_root(session.parent)
+            move_to_trash(dest, base, session)
         _remove_if_empty(dest.parent)
         for d in a.get("made") or []:  # folders made for it, deepest first
             _remove_if_empty(Path(d))
         return None
     return f"Unknown action type: {t}"
+
+
+def _only_copies(actions) -> int:
+    """How many songs an undo takes out of the library whose original isn't there any more."""
+    return sum(1 for a in actions if a.get("type") == "copy"
+               and not Path(a["src"]).is_file() and Path(a["dest"]).is_file())
+
+
+def _say_only_copies(n: int) -> None:
+    if n:
+        print(f"  {C_YELLOW}The original of {n} song(s) is gone. Their library copies go to the "
+              f"CrateMate trash instead of being deleted.{C_RESET}")
+
+
+def forget_step(step: str) -> bool:
+    """Take a step that can't be undone out of the history. Nothing on disk changes."""
+    history = _load_history()
+    kept = [e for e in history if e["id"] != step or not e.get("failed")]
+    if len(kept) == len(history):
+        return False
+    _write_history(kept)
+    return True
 
 
 def _remove_if_empty(d: Path) -> None:
@@ -514,7 +563,9 @@ def undo_last_operation(keep_stages: int = 0, yes: bool = False, step: str = "",
     if len(actions) > 10:
         print(f"    {C_DIM}... and {len(actions) - 10} more{C_RESET}")
     print()
-    _report("undo_plan", operation=op, timestamp=ts, count=len(actions),
+    only = _only_copies(actions)
+    _say_only_copies(only)
+    _report("undo_plan", operation=op, timestamp=ts, count=len(actions), only_copies=only,
             actions=[_describe_action(a) for a in list(reversed(actions))[:200]])
 
     if any(a.get("type") in ("crate", "serato_db") for a in actions) and serato_running():
@@ -527,6 +578,7 @@ def undo_last_operation(keep_stages: int = 0, yes: bool = False, step: str = "",
     undone = 0
     errors = 0
     done: list[dict] = []
+    stuck: set[int] = set()
     # Newest first: e.g. a fix-tags rename is reverted before its tags are
     # restored at the original path.
     progress = _start_progress(len(actions), "Reverting actions")
@@ -539,6 +591,7 @@ def undo_last_operation(keep_stages: int = 0, yes: bool = False, step: str = "",
         if err:
             print(f"    {C_RED}{err}{C_RESET}")
             errors += 1
+            stuck.add(keep + len(actions) - i)
         else:
             undone += 1
             done.append(a)
@@ -546,17 +599,22 @@ def undo_last_operation(keep_stages: int = 0, yes: bool = False, step: str = "",
 
     _end_progress(progress)
     _clear_undo()
-    if keep:
-        _write_history([*_load_history(), {**entry, "actions": entry["actions"][:keep],
-                                           "checkpoints": points[:keep_stages], "serato": []}])
+    if keep or stuck:
+        # What stays, and what couldn't be undone now: a drive may be away or a file in use.
+        from .undo_alone import _keep, _names_of
+        left = {k: v for k, v in entry.items() if k != "failed"} | ({"failed": len(stuck)} if stuck else {})
+        _keep(left, entry["actions"], _names_of(entry), [*range(keep), *sorted(stuck)])
+        _write_history([*_load_history(), left])
     exact = not keep and not errors and undo_serato_patches(entry.get("serato") or [])
     _after_changes(done, undo=True, serato=not exact)
     if entry.get("operation") == "Fixed by itself":
         from .caretaker import leave_alone
         leave_alone(done)
     print(f"\n  {C_GREEN}Undone {undone} action(s){C_RESET}" +
-          (f", {C_RED}{errors} error(s){C_RESET}" if errors else ""))
-    remaining = len(history) - (not keep)
+          (f", {C_RED}{errors} error(s){C_RESET}. What couldn't be undone stays in the history, to try again"
+           if errors else ""))
+    _report("undo_done", undone=undone, failed=errors)
+    remaining = len(history) - (not keep and not stuck)
     if remaining:
         print(f"  {C_DIM}{remaining} earlier operation(s) can still be undone.{C_RESET}")
 

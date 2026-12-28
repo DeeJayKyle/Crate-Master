@@ -14,7 +14,7 @@ from .core import (
     C_BOLD, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, TRASH_DIRNAME, _confirm, _end_progress, _path_key,
     _report, _start_progress,
 )
-from .undo import _describe_action, _undo_one, _write_history
+from .undo import _describe_action, _only_copies, _say_only_copies, _undo_one, _write_history
 
 _PLACES = ("path", "src", "dest", "keeper")
 
@@ -159,7 +159,10 @@ def undo_alone(history: list[dict], entry: dict, stage: str = "", yes: bool = Fa
         1 for i in mine if actions[i].get("type") == "copy" and next(_touching(actions[i]["dest"], newer), None))
     if lost:
         print(f"  {C_YELLOW}{lost} song(s) it added were changed since. They are removed with those changes.{C_RESET}")
-    _report("undo_plan", operation=op, timestamp=entry.get("timestamp", ""), count=len(mine), actions=said[:200],
+    only = 0 if stage else _only_copies([{**actions[i], "dest": _where(actions[i]["dest"], newer)}
+                                         for i in mine if actions[i].get("type") == "copy"])
+    _say_only_copies(only)
+    _report("undo_plan", only_copies=only, operation=op, timestamp=entry.get("timestamp", ""), count=len(mine), actions=said[:200],
             alone=True, lost=lost)
     if any(actions[i].get("type") in ("crate", "serato_db") for i in mine) and serato_running():
         raise ValueError("Close Serato DJ first: this undo changes Serato's crates.")
@@ -187,6 +190,9 @@ def undo_alone(history: list[dict], entry: dict, stage: str = "", yes: bool = Fa
     here = [i for i, a in enumerate(actions) if i not in chosen or i in failed or
             stage and a.get("type") == "copy" and TRASH_DIRNAME not in Path(a["dest"]).parts and Path(a["dest"]).is_file()]
     _keep(entry, actions, names, here)
+    entry.pop("failed", None)
+    if failed:
+        entry["failed"] = len(failed)
     for e in history:
         if e is not entry and any(a.get("gone") for a in e.get("actions", [])):
             each, rest = _names_of(e), e["actions"]
@@ -198,6 +204,7 @@ def undo_alone(history: list[dict], entry: dict, stage: str = "", yes: bool = Fa
         leave_alone(changed)
     print(f"\n  {C_GREEN}Undone {len(mine) - len(failed)} action(s){C_RESET}"
           + (f", {C_RED}{len(failed)} error(s){C_RESET}" if failed else ""))
+    _report("undo_done", undone=len(mine) - len(failed), failed=len(failed))
 
 
 def _names_of(entry: dict) -> list[str]:

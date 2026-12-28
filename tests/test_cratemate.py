@@ -646,11 +646,11 @@ def test_custom_genre_list(cm, monkeypatch):
 
 @pytest.mark.parametrize("name, expected", [
     ("124 - 8A - Artist - Title [https://pool.com].mp3", ("Artist", "Title", "")),
-    ("8A - 124 - Artist - Title (Extended Mix) [Clean].mp3", ("Artist", "Title", "Extended Mix")),
+    ("8A - 124 - Artist - Title (Extended Mix) [Clean].mp3", ("Artist", "Title", "Extended Mix, Clean")),
     ("03 - 128 - 5B - Fisher - Losing It [Promo] www.djpool.net.mp3", ("Fisher", "Losing It", "")),
     ("Artist - Title [Extended].mp3", ("Artist", "Title", "Extended")),
-    ("Drake - Hotline Bling (Dirty) [Intro].mp3", ("Drake", "Hotline Bling", "")),
-    ("50 Cent - In Da Club (Clean).mp3", ("50 Cent", "In Da Club", "")),
+    ("Drake - Hotline Bling (Dirty) [Intro].mp3", ("Drake", "Hotline Bling", "Dirty Intro")),
+    ("50 Cent - In Da Club (Clean).mp3", ("50 Cent", "In Da Club", "Clean")),
     ("01 50 Cent - In Da Club.mp3", ("50 Cent", "In Da Club", "")),
     ("U2 - One.mp3", ("U2", "One", "")),
     ("112 - Peaches & Cream.mp3", ("112", "Peaches & Cream", "")),

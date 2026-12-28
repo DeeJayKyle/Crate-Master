@@ -82,7 +82,7 @@ def logs(client):
 def test_ping_and_state(engine, tmp_path):
     assert engine.call("ping")["pong"] is True
     lib = tmp_path / "Library"
-    assert engine.call("set_library_dir", path=str(lib))["library_dir"] == str(lib.resolve())
+    assert engine.call("set_library_dir", path=str(lib), create=True)["library_dir"] == str(lib.resolve())
     make_mp3(lib / "House" / "Artist - Track.mp3")
     state = engine.call("get_state")
     assert state["library_dir"] == str(lib.resolve())
@@ -144,9 +144,17 @@ def run_task(engine, task, confirm=None, **options):
         engine.call("confirm_reply", cid=msg["cid"], ok=confirm)
 
 
+def test_a_mistyped_library_folder_is_refused(engine, tmp_path):
+    before = engine.call("get_state")["library_dir"]
+    with pytest.raises(RuntimeError, match="no folder"):
+        engine.call("set_library_dir", path=str(tmp_path / "Musci"))
+    assert not (tmp_path / "Musci").exists()
+    assert engine.call("get_state")["library_dir"] == before
+
+
 def test_dedup_confirm_trash_and_undo(engine, tmp_path):
     lib = tmp_path / "Library"
-    engine.call("set_library_dir", path=str(lib))
+    engine.call("set_library_dir", path=str(lib), create=True)
     keep = make_mp3(lib / "House" / "Artist - Song.mp3")
     dupe = make_mp3(lib / "Artist - Song.mp3")
 
@@ -180,7 +188,7 @@ def test_errors_and_busy(engine, tmp_path):
 
 def test_cancel_while_waiting_for_confirmation(engine, tmp_path):
     lib = tmp_path / "Library"
-    engine.call("set_library_dir", path=str(lib))
+    engine.call("set_library_dir", path=str(lib), create=True)
     make_mp3(lib / "A - B.mp3")
     dupe = make_mp3(lib / "x" / "A - B.mp3")
     engine.call("run_task", task="dedup", options={})

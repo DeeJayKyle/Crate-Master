@@ -50,6 +50,20 @@ def clean_search_query(name: str) -> str:
     return re.sub(r"\s+", " ", s).strip(" -–_|") or name
 
 
+_VERSION_LABEL = re.compile(r"\b(?:clean|dirty|explicit|intro|outro|quick hit|hype|short|main)\b", re.IGNORECASE)
+
+
+def version_label(name: str) -> str:
+    """Which version a file is, from the labels record pools add: "Song (Intro) [Dirty]" →
+    "Intro Dirty". A DJ has to be able to tell these apart; only online searches leave them out."""
+    out: list[str] = []
+    for label in _POOL_LABEL.findall(name.replace("_", " ")):
+        for w in _VERSION_LABEL.findall(label):
+            if (w := smart_title(w)) not in out:
+                out.append(w)
+    return " ".join(out)
+
+
 def parse_filename(filepath: str | Path) -> tuple[str, str, str]:
     """Extract artist, title, and mix info from a filename.
 
@@ -59,11 +73,13 @@ def parse_filename(filepath: str | Path) -> tuple[str, str, str]:
         01. Artist - Title (DJ X Remix)
         Artist - Title [Original Mix]
         Artist_-_Title_(Extended)
+        Artist - Title (Extended Mix) [Dirty] → "Extended Mix, Dirty"
     """
     name = str(filepath)
     stem = re.sub(r"\.\w{2,4}$", "", name) if "://" in name else Path(filepath).stem
 
     # Underscores, multiple spaces, and what pools and blogs add
+    version = version_label(stem)
     stem = clean_search_query(stem)
 
     # Scene format: "05-artist-title-hash" — if all dashes (no spaces around them),
@@ -186,6 +202,9 @@ def parse_filename(filepath: str | Path) -> tuple[str, str, str]:
     # Normalize mix casing
     if mix and (mix == mix.lower() or mix == mix.upper()):
         mix = smart_title(mix)
+    # Said already: "Song (Dirty Extended Mix) (Dirty)"
+    left = " ".join(w for w in version.split() if not re.search(rf"\b{w}\b", mix, re.IGNORECASE))
+    mix = ", ".join(x for x in (mix, left) if x)
 
     return artist, title, mix
 
