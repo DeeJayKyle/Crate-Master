@@ -317,7 +317,7 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
                                     source_folder=folder, stats=stats,
                                     convert_flac=convert_flac, ahead=ahead)
                 if dest:
-                    undo_actions.append({"type": "copy", "src": str(f), "dest": str(dest)})
+                    undo_actions.append({"type": "copy", "src": str(f), "dest": str(dest), "library": str(library_dir)})
             except OSError as e:
                 # One bad file (permissions, path too long, disk full...) must
                 # not abort the whole import.

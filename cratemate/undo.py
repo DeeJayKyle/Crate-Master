@@ -483,6 +483,9 @@ def _undo_one(a: dict) -> str | None:
     src = Path(a["src"])
     dest = Path(a["dest"])
     if not dest.exists():
+        # A copy that was taken out already is what undoing it is about, unless its drive is away.
+        if t == "copy" and Path(a.get("library") or dest.parent).is_dir():
+            return None
         return f"Not found: {dest.name}"
     if t in ("move", "rename"):
         if src.exists() and not _same_name(src, dest) and not src.samefile(dest):
@@ -499,8 +502,8 @@ def _undo_one(a: dict) -> str | None:
         if src.is_file():
             dest.unlink()  # the original source file is untouched
         else:  # this is the only copy left (or its drive isn't connected): never delete it
-            base = get_library_dir()
-            base = base if _is_within(dest, base) else dest.parent
+            base = next((b for b in (a.get("library"), get_library_dir()) if b and _is_within(dest, b)), dest.parent)
+            base = Path(base)
             session = base / TRASH_DIRNAME / time.strftime("undone-%Y%m%d")
             _remember_trash_root(session.parent)
             move_to_trash(dest, base, session)

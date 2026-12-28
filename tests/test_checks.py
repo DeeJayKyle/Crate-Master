@@ -224,3 +224,15 @@ def test_clean_names_skips_what_was_unticked(tmp_path, monkeypatch):
         f.write_bytes((b"\xff\xfb\x90\x64" + bytes(413)) * 40)
     cm.clean_names(lib, skip=[str(files[0])])
     assert files[0].exists() and not files[1].exists()
+
+
+def test_undone_import_uses_the_trash_of_its_own_library(tmp_path):
+    lib, src = tmp_path / "Other lib", tmp_path / "gone.mp3"  # not the library in the settings
+    song = lib / "Sub" / "Ada - Glow.mp3"
+    song.parent.mkdir(parents=True)
+    song.write_bytes(b"x")
+    a = {"type": "copy", "src": str(src), "dest": str(song), "library": str(lib)}
+    assert cm._undo_one(a) is None
+    assert [p.name for p in (lib / cm.TRASH_DIRNAME).rglob("*.mp3")] == [song.name] and not song.parent.exists()
+    assert cm._undo_one(a) is None  # taken out already: nothing left to do
+    assert "Not found" in cm._undo_one({**a, "library": str(tmp_path / "unplugged")})
