@@ -209,6 +209,7 @@ function Tabs({ page, nav }: { page: string; nav: (p: string) => void }) {
     box.current?.querySelectorAll<HTMLElement>("[role=tab]")[to].focus();
   };
   return (
+    <nav aria-label={`${hub.title}: pages`}>
     <div className="tabs" role="tablist" aria-label={hub.title} ref={box} onKeyDown={keys} data-testid="tabs">
       {pages.map((id) => {
         const Icon = pageById(id)!.icon;
@@ -220,6 +221,7 @@ function Tabs({ page, nav }: { page: string; nav: (p: string) => void }) {
         );
       })}
     </div>
+    </nav>
   );
 }
 
@@ -337,7 +339,7 @@ function Dock() {
   const last = logs.length ? logs[logs.length - 1].text : "";
 
   return (
-    <div className="dock" data-testid="dock">
+    <div className="dock" role="region" aria-label="Activity" data-testid="dock">
       <div className="dock-bar">
         {task ? (
           <>

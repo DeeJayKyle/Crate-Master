@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.7.1 — Quicker sound checks
+
+- **Sound quality** measures several songs at once and remembers each result, so a second run only looks at new songs. The verdicts are the same.
+- **Screen readers:** the crate list, the tabs and the bar at the bottom are described correctly, and the page of an open song has a heading.
+- “Browse library” is called **Tracks** everywhere.
+
 ## v3.7.0 — Safer, clearer, and yours to check first
 
 ### Your songs are safer

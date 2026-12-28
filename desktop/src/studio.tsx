@@ -203,7 +203,7 @@ export function CratesPage({ nav }: { nav: Nav }) {
       <div key={n.key} role="none">
         <div role="none" className={`crate-line ${n.key === key ? "active" : ""}`} data-crate={n.key} style={{ paddingLeft: 4 + depth * 14 }}>
           {n.kids.length ? (
-            <button className={`twist ${open ? "open" : ""}`} tabIndex={-1} aria-label={`${open ? "Close" : "Open"} ${n.label}`} onClick={() => toggle(n.key, open)}>
+            <button className={`twist ${open ? "open" : ""}`} tabIndex={-1} aria-hidden title={open ? "Close" : "Open"} onClick={() => toggle(n.key, open)}>
               <ChevronRight size={13} />
             </button>
           ) : (
@@ -330,11 +330,13 @@ export function CratesPage({ nav }: { nav: Nav }) {
                   </button>
                   {open && list.length > 0 && <div role="group">{list.map((x) => line(x, 0, id))}</div>}
                   {open && data && !n && (
-                    <div className="small muted crate-none">
+                    <div role="group" className="small muted crate-none">
                       {id === "mine" ? (
-                        "No crates yet."
+                        <span role="treeitem" aria-level={2} aria-selected={false}>
+                          No crates yet.
+                        </span>
                       ) : (
-                        <button className="link" onClick={() => (id === "smart" ? build(BLANK) : setDialog("organize"))}>
+                        <button className="link" role="treeitem" aria-level={2} aria-selected={false} onClick={() => (id === "smart" ? build(BLANK) : setDialog("organize"))}>
                           {id === "smart" ? "Make a crate that fills itself" : "Make these crates"}
                         </button>
                       )}

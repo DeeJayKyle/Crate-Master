@@ -165,7 +165,8 @@ export function LibraryPage({ nav }: { nav: Nav }) {
 
   return (
     <div className="page wide">
-      {!shown && <PageHead icon={<Library size={22} />} title="Browse library" sub="Every track in your music folders, with Serato's BPM, key, colours and cues. Click a track to hear it and check its cues." />}
+      {shown && <h1 className="sr-only">Tracks</h1>}
+      {!shown && <PageHead icon={<Library size={22} />} title="Tracks" sub="Every track in your music folders, with Serato's BPM, key, colours and cues. Click a track to hear it and check its cues." />}
       <NeedScan facets={facets.data} />
       {into && (
         <Callout tone="info" action={<button className="btn sm" onClick={() => { browse({ crate: into.file }); nav("crates"); }} data-testid="into-done">Back to the crate</button>}>

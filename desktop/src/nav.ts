@@ -17,7 +17,7 @@ export const PAGES: PageDef[] = [
   { id: "watch", title: "Watch folders", short: "New downloads go through Autopilot by themselves.", icon: Eye, tasks: ["watch_import"] },
   { id: "songs", title: "Compare a song list", short: "Which songs of a list you have, and where to get the rest.", icon: ListChecks, tasks: ["compare_songs"] },
   { id: "playlists", title: "Playlist links", short: "Spotify and YouTube playlists as Serato crates.", icon: Link, tasks: ["playlist", "playlists_refresh", "spotify_login"] },
-  { id: "library", title: "Browse library", short: "Search, sort, rate, label and edit your tracks.", icon: Library, tasks: ["scan", "edit_tags"] },
+  { id: "library", title: "Tracks", short: "Search, sort, rate, label and edit your tracks.", icon: Library, tasks: ["scan", "edit_tags"] },
   { id: "health", title: "Library health", short: "What is missing or broken, with the tool that fixes it.", icon: HeartPulse, tasks: ["settle_tags"] },
   {
     id: "crates",
@@ -82,7 +82,7 @@ EVERY_PAGE.find((p) => p.id === "auto-cue")!.tasks = ["tracksense_analyze", "tra
 export const pageById = (id: string) => EVERY_PAGE.find((p) => p.id === id);
 export const pageOfTask = (task: string) => EVERY_PAGE.find((p) => p.tasks?.includes(task))?.id ?? TOOLS.find((t) => t.task === task)?.id;
 
-const SHORT: Record<string, string> = { library: "Tracks", health: "Health", "settings/genres": "Genres & countries", backups: "Backups", "auto-cue": "Auto-Cue", convert: "FLAC to MP3", videos: "Videos to MP4", "clean-source": "Clean up downloads", songs: "Compare a list", quality: "Sound quality" };
+const SHORT: Record<string, string> = { health: "Health", "settings/genres": "Genres & countries", backups: "Backups", "auto-cue": "Auto-Cue", convert: "FLAC to MP3", videos: "Videos to MP4", "clean-source": "Clean up downloads", songs: "Compare a list", quality: "Sound quality" };
 export const tabName = (id: string) => SHORT[id] ?? pageById(id)?.title ?? id;
 
 /** Links at the end of a page: what people often do next. */

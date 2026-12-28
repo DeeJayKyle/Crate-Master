@@ -13,7 +13,7 @@ test("sections hold their pages as tabs and open where they were left", async ({
   await open(page);
   await expect(page.getByTestId("tabs")).toHaveCount(0); // Home is one page
   await page.getByTestId("nav-library").click();
-  await heading(page, "Browse library");
+  await heading(page, "Tracks");
   await page.getByTestId("tab-library").press("ArrowRight");
   await heading(page, "Library health");
   await expect(page.getByTestId("tab-health")).toBeFocused();
@@ -45,15 +45,15 @@ test("the sidebar works with arrow keys and opens a section's pages", async ({ p
 test("shortcuts: sections, tabs, back and forward, help", async ({ page }) => {
   await open(page);
   await page.keyboard.press("Control+3");
-  await heading(page, "Browse library");
+  await heading(page, "Tracks");
   await page.keyboard.press("Control+Tab");
   await heading(page, "Library health");
   await page.keyboard.press("Control+Shift+Tab");
-  await heading(page, "Browse library");
+  await heading(page, "Tracks");
   await page.keyboard.press("Alt+ArrowLeft");
   await heading(page, "Library health");
   await page.keyboard.press("Alt+ArrowRight");
-  await heading(page, "Browse library");
+  await heading(page, "Tracks");
   await page.getByTestId("back").click();
   await heading(page, "Library health");
   await page.keyboard.press("Control+,");

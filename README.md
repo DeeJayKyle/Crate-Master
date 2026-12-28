@@ -180,9 +180,9 @@ Finds each track's bars and sections, scores its energy 1–10, and writes Serat
 ### Serato follows your files
 When CrateMate renames, moves, converts, retags or removes a file, your crates and Serato's library are updated too. This happens only while Serato DJ is closed; otherwise the changes wait. Before every write, the crates and Serato's library are saved as a ZIP in the settings folder (the newest 20 are kept, and every Gig Snapshot), and **Serato backups** restores any of them. The switch to turn this off is on the same page.
 
-### Browse library and Library health
+### Tracks and Library health
 <p align="center">
-  <img src="docs/screenshot-library.png" alt="Browse library" width="860">
+  <img src="docs/screenshot-library.png" alt="Tracks" width="860">
 </p>
 
 A list of every track, kept in `library.db` in the settings folder and updated with **Scan library**. Songs that were analysed show their **structure** as a coloured bar: click a part to play from there, or click the heading to sort by intro, first drop or outro. Search, filter by genre, country, decade, key (including keys that mix), BPM, energy, year, stars, mood or label, and edit tags for one or many tracks. BPM, key, colours and cue points come from Serato. **Library health** counts missing files, unreadable files, gaps in tags, low bitrates and crates with missing tracks, lists doubtful tags for you to check, and **Fix all now** runs Autopilot on the whole library. More music folders can be added in Settings; tracks on a drive that isn't connected stay listed. Music videos are listed too.

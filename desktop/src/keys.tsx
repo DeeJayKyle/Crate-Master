@@ -11,7 +11,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ["Ctrl 1 … 6", "The sections, from Home to Assistant"],
     ["Ctrl Tab", "Next tab (with Shift: the one before)"],
     ["Alt ←  Alt →", "Back and forward (also the mouse's side buttons)"],
-    ["Ctrl L", "Browse library"],
+    ["Ctrl L", "Tracks"],
     ["Ctrl F", "Search on this page"],
     ["Ctrl H", "History & trash"],
     ["Ctrl ,", "Settings"],
