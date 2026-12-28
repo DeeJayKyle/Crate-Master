@@ -598,7 +598,7 @@ ISSUES = {
                     "lower(substr(name,-4)) IN ('.mp3','.m4a','.ogg','opus')"),
     "no_bpm": ("No BPM", "Analyse them in Serato.", "bpm IS NULL"),
     "no_key": ("No key", "Analyse them in Serato.", "coalesce(camelot,'')=''"),
-    "no_cues": ("No hot cues", "Fix all now sets them.",
+    "no_cues": ("No hot cues", "Auto-Cue sets them.",
                 "cues='[]' AND lower(substr(name,-4)) IN ('.mp3','flac')"),
     "not_tagged": ("Not tagged by CrateMate yet", "Songs it has tagged carry a mark and are skipped the next time.",
                    "error='' AND coalesce(tagged,0)=0"),

@@ -357,7 +357,8 @@ export function AutopilotPage({ nav }: { nav: Nav }) {
   return (
     <div className="page">
       <PageHead icon={<WandSparkles size={22} />} title="Autopilot" sub="Drop music and it comes out ready to play: clean names, tags and cue points. No questions, and each can be undone." />
-      <div className="cols">
+      <DropHere />
+      <div className="cols" style={{ marginTop: 16 }}>
         <div className="card">
           <div className="card-title">What it does</div>
           <ol className="steps">

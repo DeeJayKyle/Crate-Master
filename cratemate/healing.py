@@ -80,12 +80,29 @@ def note_unfinished(path: Path, match: dict | None) -> bool:
     return True
 
 
-def fix_all_tags(library_dir: str | Path, dry_run: bool = False, everything: bool = False) -> dict:
+def fix_all_tags(library_dir: str | Path, dry_run: bool = False, everything: bool = False,
+                 no_genre: bool = False, unsure: bool = False) -> dict:
     """The tags of the whole library, as one step in History. ``everything``: songs CrateMate
-    has tagged already too."""
+    has tagged already too. ``no_genre``: only songs without a genre; ``unsure``: only those
+    on the list of failed_tags(). Both: songs that are either."""
     from .undo import undo_batch
+    files = None
+    if no_genre or unsure:
+        open_ones = {t["path"] for t in failed_tags()} if unsure else set()
+
+        def wanted(f: Path) -> bool:
+            if str(f) in open_ones:
+                return True
+            try:
+                return no_genre and "genre" in missing_tags(f)
+            except Exception:  # noqa: BLE001 — unreadable: another tool's work
+                return False
+        files = [f for f in _music_files(Path(library_dir)) if wanted(f)]
+        if not files:
+            print("  No songs like that: nothing to look up.")
+            return {"tagged": 0, "healed": 0, "failed": 0, "done": 0}
     with undo_batch("Fix tags"):
-        return heal_tags(library_dir, dry_run=dry_run, new_only=not everything)
+        return heal_tags(library_dir, files, dry_run=dry_run, new_only=not everything)
 
 
 # ── WHAT COULDN'T BE FOUND ──────────────────────────────────────────────────

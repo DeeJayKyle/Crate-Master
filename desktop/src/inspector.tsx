@@ -1,7 +1,7 @@
 // One track up close: player, waveform in section colours, vocals, hot cues,
 // and corrections that are written to the file.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AudioWaveform, ChevronRight, Loader2, Mic2, Pause, PencilLine, Play, RotateCcw, Save, Volume2, X } from "lucide-react";
+import { AudioWaveform, ChevronDown, ChevronRight, ChevronUp, Loader2, Mic2, Pause, PencilLine, Play, Repeat, RotateCcw, Save, Volume2, X } from "lucide-react";
 import { about, clock, Corrected, Cue, Edit, ink, Section, SectionEditor, Track as Analysed } from "./autocue";
 import { SectionJumps, SectionMeter } from "./sections";
 import { engine } from "./engine";
@@ -158,7 +158,11 @@ export function Inspector({ track, from, onClose, onTags, onPlay }: { track: Tra
   const [edit, setEdit] = useState<Edit | null>(null);
   const [view, setView] = useState<"file" | "new" | null>(null);
   const [open, setOpen] = useState<number | null>(null);
-  const [volume, setVolume] = useState(0.8);
+  const [volume, setVolume] = usePersisted("cm.volume", 0.8);
+  const [small, setSmall] = usePersisted("cm.player.small", false);
+  const [zoom, setZoom] = useState(1);
+  const [loop, setLoop] = useState<[number, number] | null>(null);
+  const roll = useRef<HTMLDivElement>(null);
   const head = useRef<HTMLDivElement>(null);
   const dim = useRef<HTMLDivElement>(null);
   const time = useRef<HTMLSpanElement>(null);
@@ -181,11 +185,18 @@ export function Inspector({ track, from, onClose, onTags, onPlay }: { track: Tra
   useEffect(() => {
     let f = 0;
     const move = () => {
-      const t = player().currentTime || 0;
+      let t = player().currentTime || 0;
+      if (loop && playing && t >= loop[1]) player().currentTime = t = loop[0];
       const x = `${duration ? Math.min(1, t / duration) * 100 : 0}%`;
       if (head.current) head.current.style.left = x;
       if (dim.current) dim.current.style.width = x;
       if (time.current) time.current.textContent = clock(t);
+      const r = roll.current;
+      if (r && playing && r.scrollWidth > r.clientWidth) {
+        // Zoomed in: the waveform turns its page when the music leaves it.
+        const px = (t / (duration || 1)) * r.scrollWidth;
+        if (px < r.scrollLeft || px > r.scrollLeft + r.clientWidth * 0.95) r.scrollLeft = px - r.clientWidth * 0.05;
+      }
       if (playing) f = requestAnimationFrame(move);
     };
     move();
@@ -195,7 +206,7 @@ export function Inspector({ track, from, onClose, onTags, onPlay }: { track: Tra
       cancelAnimationFrame(f);
       el.removeEventListener("seeked", move);
     };
-  }, [playing, duration, state]);
+  }, [playing, duration, state, loop]);
 
   const toggle = useCallback(() => {
     if (state !== "ready") return;
@@ -265,17 +276,29 @@ export function Inspector({ track, from, onClose, onTags, onPlay }: { track: Tra
         if (!c) return;
         jump(c.sec, true);
       } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") jump(player().currentTime + (e.key === "ArrowLeft" ? -5 : 5));
+      else if (e.key.toLowerCase() === "l" && sections.length) loopHere();
       else if (e.key === "Escape") onClose();
       else return;
       e.preventDefault();
     };
     window.addEventListener("keydown", on);
     return () => window.removeEventListener("keydown", on);
-  }, [cues, jump, toggle, onClose]);
+  }, [cues, jump, toggle, onClose, sections, loop]);
+
+  /** The part that is playing, again and again; once more: on it goes. */
+  function loopHere() {
+    if (loop) return setLoop(null);
+    const t = player().currentTime || 0;
+    const s = sections.find((x) => x.bar_count > 0 && t < x.end_sec);
+    if (s) {
+      setLoop([s.start_sec, s.end_sec]);
+      if (t < s.start_sec) jump(s.start_sec);
+    }
+  }
 
   const section = sections.find((s) => s.bar_count > 0 && s.start_bar === open);
   return (
-    <section className="inspector" aria-label={`Track: ${track.title || track.name}`} data-testid="inspector">
+    <section className={`inspector ${small ? "small-player" : ""}`} aria-label={`Track: ${track.title || track.name}`} data-testid="inspector">
       <div className="row ins-head">
         <button className="btn primary ins-play" onClick={toggle} disabled={state !== "ready"} aria-label={playing ? "Pause" : "Play"} title="Space" data-testid="ins-play" data-playing={playing}>
           {state === "loading" ? <Loader2 size={18} className="spin" /> : playing ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
@@ -311,12 +334,17 @@ export function Inspector({ track, from, onClose, onTags, onPlay }: { track: Tra
         <button className="btn ghost sm" onClick={onTags} title="Artist, title, genre…">
           <PencilLine size={14} /> Tags
         </button>
+        <button className="btn ghost sm icon" onClick={() => setSmall(!small)} aria-label={small ? "Show pads and sections" : "Small player"} title={small ? "Show pads and sections" : "Small player: more room for the list"} aria-expanded={!small} data-testid="ins-small">
+          {small ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+        </button>
         <button className="btn ghost sm icon" onClick={onClose} aria-label="Close" data-testid="ins-close">
           <X size={16} />
         </button>
       </div>
 
       <div className="ins-track">
+        <div className="ins-roll" ref={roll}>
+        <div style={{ width: `${zoom * 100}%` }}>
         <div className="ins-vocals" title="Where vocals are">
           <div>
             {analysed?.vocal_segments.map(([a, b]) => (
@@ -339,12 +367,13 @@ export function Inspector({ track, from, onClose, onTags, onPlay }: { track: Tra
           ))}
           {wave.data ? <Waveform wave={wave.data} sections={sections} duration={duration} /> : <div className="small muted ins-none">{wave.error || "Reading the sound…"}</div>}
           <div className="ins-dim" ref={dim} />
+          {loop && <span className="ins-loop" style={{ left: at(loop[0]), width: `${((loop[1] - loop[0]) / (duration || 1)) * 100}%` }} />}
           {cues.map((c) => (
             <i key={c.slot} className="ins-line" style={{ left: at(c.sec), background: c.color }} />
           ))}
           <div className="ins-head-line" ref={head} />
         </div>
-        {sections.length > 0 && (
+        {!small && sections.length > 0 && (
           <div className="ts-sections ins-sections">
             {sections.map((s, i) => (
               <button
@@ -368,16 +397,30 @@ export function Inspector({ track, from, onClose, onTags, onPlay }: { track: Tra
             ))}
           </div>
         )}
-        {analysed && sections.length > 0 && (
+        </div>
+        </div>
+        {!small && analysed && sections.length > 0 && (
           <div className="row wrap ins-now">
             <SectionMeter track={analysed} player={player} playing={playing} />
             <SectionJumps track={analysed} player={player} disabled={state !== "ready"} jump={(sec) => jump(sec, true)} />
+            <button className={`btn sm ${loop ? "primary" : ""}`} aria-pressed={!!loop} disabled={state !== "ready"} onClick={loopHere} title="Repeat the section that is playing (L)" data-testid="ins-loop">
+              <Repeat size={13} /> Loop section
+            </button>
+            <span className="segmented" role="radiogroup" aria-label="Zoom">
+              {[1, 2, 4, 8].map((z) => (
+                <button key={z} role="radio" aria-checked={zoom === z} className={zoom === z ? "on" : ""} onClick={() => setZoom(z)} data-testid={`zoom-${z}`}>
+                  {z}×
+                </button>
+              ))}
+            </span>
           </div>
         )}
       </div>
 
-      {analysed && section && <SectionEditor key={section.start_bar} track={analysed} section={section} edit={edit ?? undefined} onEdit={change} move={setOpen} />}
+      {!small && analysed && section && <SectionEditor key={section.start_bar} track={analysed} section={section} edit={edit ?? undefined} onEdit={change} move={setOpen} />}
 
+      {!small && (
+      <>
       <div className="row wrap ins-pads" data-testid="ins-pads">
         {[1, 2, 3, 4, 5, 6, 7, 8].map((slot) => {
           const c = cues.find((x) => x.slot === slot);
@@ -429,6 +472,8 @@ export function Inspector({ track, from, onClose, onTags, onPlay }: { track: Tra
         )}
       </div>
       <NextTracks path={path} onPlay={onPlay} />
+      </>
+      )}
     </section>
   );
 }

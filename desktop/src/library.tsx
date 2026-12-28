@@ -16,6 +16,7 @@ interface Facets {
   camelot: [string, number][];
   label: [string, number][];
   folder: [string, number][];
+  version?: [string, number][];
   kind: [string, number][];
   total: number;
   scanned: boolean;
@@ -149,11 +150,11 @@ export function LibraryPage({ nav }: { nav: Nav }) {
   const num = (k: string, label: string, width = 70) => (
     <input className="input" style={{ width }} inputMode="numeric" placeholder={label} aria-label={label} value={String(f[k] ?? "")} onChange={(e) => set(k, e.target.value.replace(/[^\d.]/g, ""))} />
   );
-  const pick = (k: "genre" | "country" | "decade" | "mood" | "label" | "folder", all: string) =>
-    (facets.data?.[k].length ?? 0) > (k === "folder" ? 1 : 0) && (
+  const pick = (k: "genre" | "country" | "decade" | "mood" | "label" | "folder" | "version", all: string) =>
+    (facets.data?.[k]?.length ?? 0) > (k === "folder" ? 1 : 0) && (
       <select className="input" value={String(f[k] ?? "")} aria-label={all} onChange={(e) => set(k, e.target.value)} data-testid={`filter-${k}`}>
         <option value="">{all}</option>
-        {facets.data![k].map(([v, n]) => (
+        {facets.data![k]!.map(([v, n]) => (
           <option key={v} value={v}>
             {v} ({n})
           </option>
@@ -224,6 +225,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
             {(more || f.year_min) && num("year_min", "Year from", 98)}
             {(more || f.rating_min) && num("rating_min", "Stars from", 104)}
             {(more || f.decade) && pick("decade", "All decades")}
+            {(more || f.version) && pick("version", "All versions")}
             {(more || f.mood) && pick("mood", "All moods")}
             {(more || f.label) && pick("label", "All labels")}
             {(more || f.folder) && pick("folder", "All folders")}
@@ -495,6 +497,47 @@ function CheckTags({ nav }: { nav: Nav }) {
   );
 }
 
+/** What each problem is fixed with. The page it opens shows a preview first. */
+const FIX: Record<string, [string, string]> = {
+  missing: ["Find them", "crates"],
+  no_genre: ["Fix tags", "fix-tags"],
+  no_country: ["Fix tags", "fix-tags"],
+  no_year: ["Fix tags", "fix-tags"],
+  not_tagged: ["Fix tags", "fix-tags"],
+  low_bitrate: ["Check quality", "quality"],
+  no_cues: ["Auto-Cue", "auto-cue"],
+  unreadable: ["Upkeep", "settings/general"],
+};
+export function FixIssue({ id, nav }: { id: string; nav: Nav }) {
+  const task = useStore((s) => s.task);
+  if (id === "no_bpm" || id === "no_key")
+    return (
+      <button className="btn sm" disabled={!!task} onClick={() => crateForSerato(id)} title="Makes a crate of them, to analyse in Serato" data-testid={`fix-${id}`}>
+        Crate for Serato
+      </button>
+    );
+  const fix = FIX[id];
+  if (!fix) return null;
+  return (
+    <button
+      className="btn sm"
+      onClick={() => {
+        if (id === "missing") browse({ open: "fix" });
+        nav(fix[1]);
+      }}
+      data-testid={`fix-${id}`}
+    >
+      {fix[0]}
+    </button>
+  );
+}
+
+/** BPM and key come from Serato: a crate of the songs it hasn't analysed yet. */
+export async function crateForSerato(issue: "no_bpm" | "no_key") {
+  const paths = await ask<string[]>("library_paths", { filters: { issue } });
+  if (paths?.length) runTask("crate_create", { name: `CrateMate checks / Analyse in Serato (${issue === "no_bpm" ? "no BPM" : "no key"}) ${new Date().toLocaleDateString("sv")}`, paths });
+}
+
 export function HealthPage({ nav }: { nav: Nav }) {
   const { data } = useEngine<Health>("library_health", {});
   const facets = useEngine<Facets>("library_facets", {});
@@ -535,6 +578,7 @@ export function HealthPage({ nav }: { nav: Nav }) {
                   {i.count > 0 && i.help && <div className="small muted">{i.help}</div>}
                 </div>
                 <span className={i.count ? "" : "muted"}>{i.count.toLocaleString()}</span>
+                {i.count > 0 && <FixIssue id={i.id} nav={nav} />}
                 {i.count > 0 && (
                   <button className="btn sm" onClick={() => show(i.id)}>
                     Show

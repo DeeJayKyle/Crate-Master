@@ -1,5 +1,42 @@
 # Changelog
 
+## v3.7.0 — Safer, clearer, and yours to check first
+
+### Your songs are safer
+- **Undoing an import never deletes the only copy of a song.** If the download is gone, the song goes to the trash instead.
+- **Clean, Dirty, Intro, Extended and Radio Edit stay apart.** They keep their label in the file name and are never treated as copies of each other. Filter by version in Tracks, or use it in smart crates.
+- **An undo that fails stays in History**, so you can try again, or forget it. History keeps far more steps, and says when a file is no longer there to put back.
+- **A damaged file is replaced only** when nearly all of it still plays, and the original waits in the trash.
+- **Library backup** (Cues & crates → Backups): tags, cues and loops of all songs in one small file, and back again.
+- A mistyped library folder is refused instead of created, and 22 kHz songs no longer stop Remove duplicates.
+
+### You decide
+- **Previews you can edit:** untick single files in Clean names and Clean up downloads, and choose which copy stays in Remove duplicates.
+- **It asks first** before a tool works on your whole library without a preview.
+- **Fix tags** can take only the songs without a genre, or only those that weren't settled.
+- **Trash:** empty only what is older than 30 days.
+
+### Easier to find your way
+- **First steps** for a new library, a drop area on the Autopilot page, and a fix button beside each problem on Home and Health.
+- **“Ready to play?”** checks a crate for missing files, BPM, key, cues and low quality.
+- **“Check this file”** on the djay page shows which cues are really in a song.
+- **Player:** loop a section (L), zoom into the waveform, or make it small so the list has more room.
+- **Songs without BPM or key** go into a crate to analyse in Serato, with one click.
+- **Song lists:** save as CSV, or copy the missing ones. **Sound quality:** sort, and make a crate of likely fakes.
+- Genres & countries has three tabs, Crate Studio a shorter toolbar, and a run without results says what that means.
+- The Assistant knows the pages the app has today.
+
+### For everyone
+- Stronger contrast, underlined links, headings and crate lists that screen readers understand, and the Tab key stays inside an open window.
+- Clean names is much quicker on large libraries.
+
+### Your Gemini key
+- **CrateMate no longer comes with a Gemini key.** Anyone could have taken it out of the app. Add your own free one in Settings → Online services; it is checked when you save it. YouTube lookups work without one.
+- On Windows the key is stored encrypted for your account.
+
+### Releases
+- Everything that goes into the Windows app is pinned and checked before it is built in.
+
 ## v3.6.1 — Cues Serato can see
 
 - **Cues in MP3s that Serato hadn't analysed yet** now also go into the older tag Serato reads its first five cues from. Before, only the newer tag was written, and the pads could stay empty.

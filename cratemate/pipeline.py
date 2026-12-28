@@ -228,11 +228,13 @@ def _home_key(f: Path) -> str:
     return "home:" + _audio_fingerprint(f)
 
 
-def _stage_names(drop: dict, names: dict, library: Path, dry_run: bool, made: dict | None = None) -> list[Path]:
+def _stage_names(drop: dict, names: dict, library: Path, dry_run: bool, made: dict | None = None,
+                 skip=()) -> list[Path]:
     """Stage 1: copy new files into the library and rename the others where
     they are. Returns the files to go on with; ``names`` gets their new paths.
-    ``made``: {path key: copy} from before the run was interrupted."""
-    files = [*drop["stay"], *drop["copy"]]
+    ``made``: {path key: copy} from before the run was interrupted. ``skip``: files that keep their name."""
+    keep = {_path_key(str(s)) for s in skip}
+    files = [f for f in (*drop["stay"], *drop["copy"]) if _path_key(str(f)) not in keep]
     names.update(known_names(files))
     copying = set(drop["copy"])
     undo: list[dict] = UndoLog("Clean names")
@@ -284,7 +286,7 @@ def _stage_names(drop: dict, names: dict, library: Path, dry_run: bool, made: di
                 continue
             if how:
                 print(f"  {f.name}\n    {C_GREEN}{how}{C_RESET} → {to.name}")
-                plan.append({"old": f.name, "new": to.name, "how": how})
+                plan.append({"old": f.name, "new": to.name, "how": how, "path": str(f)})
             here = f if dry_run and how != "exists" else to
             out[here] = None
             if how == "exists":
@@ -303,15 +305,15 @@ def _stage_names(drop: dict, names: dict, library: Path, dry_run: bool, made: di
     return list(out)
 
 
-def clean_names(library: str | Path | None = None, dry_run: bool = False) -> int:
+def clean_names(library: str | Path | None = None, dry_run: bool = False, skip=()) -> int:
     """The names of the whole library as "Artist - Title (Mix)", and nothing else. Returns how many
-    files are named."""
+    files are named. ``skip``: files that stay as they are."""
     library = Path(library) if library else get_library_dir()
     files = _music_files(library)
     if not files:
         print(f"  No music files found in {library}")
         return 0
-    return len(_stage_names({"stay": files, "copy": []}, {}, library, dry_run))
+    return len(_stage_names({"stay": files, "copy": []}, {}, library, dry_run, skip=skip))
 
 
 def _new_moves(since: int, batch: dict) -> dict[str, Path]:

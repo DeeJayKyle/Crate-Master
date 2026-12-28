@@ -490,6 +490,7 @@ const RULES: Record<string, [string, [string, string][]]> = {
   bpm: ["BPM", NUM],
   energy: ["Energy (1–10)", NUM],
   mood: ["Mood", TXT],
+  version: ["Version", YES],
   camelot: ["Key (8A, 9A)", TXT],
   rating: ["Stars", NUM],
   label: ["Label", YES],
@@ -513,7 +514,7 @@ export function describeRules(s: Smart) {
     .join(s.match === "any" ? " or " : " and ");
 }
 
-const LISTS = ["country", "genre", "decade", "mood"];
+const LISTS = ["country", "genre", "decade", "mood", "version"];
 const SPANS: Record<string, [number, number]> = { bpm: [60, 200], energy: [1, 10] };
 /** A rule the pickers at the top can show; every other one is a line below. */
 const isList = (r: Rule) => LISTS.includes(r.field) && r.op === "is" && Array.isArray(r.value);
@@ -706,7 +707,7 @@ export function SmartBuilder({ start, onClose, onSaved }: { start: Smart; onClos
                   <input key={k} className="input" style={{ width: 90 }} inputMode="decimal" aria-label={k ? "to" : "from"} value={(r.value as (number | null)[])[k] ?? ""} onChange={(e) => line(i, { value: [0, 1].map((j) => (j === k ? (e.target.value.trim() ? Number(e.target.value.replace(/[^\d.]/g, "")) : null) : ((r.value as (number | null)[])[j] ?? null))) })} />
                 ))
               ) : (
-                <input className="input" style={{ flex: 1 }} value={show(r.value)} aria-label="Value" list={["genre", "mood", "label", "country"].includes(r.field) ? `facet-${r.field}` : undefined} onChange={(e) => line(i, { value: e.target.value })} data-testid="rule-value" />
+                <input className="input" style={{ flex: 1 }} value={show(r.value)} aria-label="Value" list={["genre", "mood", "label", "country", "version"].includes(r.field) ? `facet-${r.field}` : undefined} onChange={(e) => line(i, { value: e.target.value })} data-testid="rule-value" />
               )}
               <button className="btn ghost icon" aria-label="Remove rule" onClick={() => setC({ ...c, rules: c.rules.filter((_, k) => k !== i) })}>
                 <X size={14} />
@@ -714,7 +715,7 @@ export function SmartBuilder({ start, onClose, onSaved }: { start: Smart; onClos
             </div>
           ),
       )}
-      {["genre", "mood", "label", "country"].map((k) => (
+      {["genre", "mood", "label", "country", "version"].map((k) => (
         <datalist id={`facet-${k}`} key={k}>
           {(facets.data?.[k] ?? []).map(([v]: [string]) => (
             <option key={v} value={v} />

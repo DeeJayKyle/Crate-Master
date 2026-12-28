@@ -1,7 +1,7 @@
 // Crate Studio: every drive's crates in one tree, the songs of the chosen crate, and
 // everything that makes, fills, fixes or rearranges crates. Smart crates live here too.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownUp, AudioLines, ChevronRight, Copy, DatabaseZap, Disc3, Eraser, Eye, FolderInput, FolderOpen, FolderOutput, HardDrive, HeartPulse, Layers, ListFilter, Loader2, Merge, PencilLine, Plus, RefreshCw, Search, Sparkles, Terminal, Trash2, WandSparkles, X } from "lucide-react";
+import { ArrowDownUp, AudioLines, ChevronRight, Copy, DatabaseZap, Disc3, Ellipsis, Eraser, Eye, FolderInput, FolderOpen, FolderOutput, HardDrive, HeartPulse, Layers, ListChecks, ListFilter, Loader2, Merge, PencilLine, Plus, RefreshCw, Search, Sparkles, Terminal, Trash2, WandSparkles, X } from "lucide-react";
 import { Axes, BLANK, Crate, CrateToFolder, describeRules, Drive, FixMissing, FolderToCrates, Organize, PlanTree, Smart, SmartBuilder, Studio, useOutcome } from "./cratedialogs";
 import { CrateName, NoSerato, WaitingForSerato } from "./crates";
 import { startDrag, Target } from "./drag";
@@ -201,7 +201,7 @@ export function CratesPage({ nav }: { nav: Nav }) {
     const open = !!n.kids.length && (q ? true : isOpen(n.key, group === "mine" && depth < 2));
     return (
       <div key={n.key} role="none">
-        <div className={`crate-line ${n.key === key ? "active" : ""}`} data-crate={n.key} style={{ paddingLeft: 4 + depth * 14 }}>
+        <div role="none" className={`crate-line ${n.key === key ? "active" : ""}`} data-crate={n.key} style={{ paddingLeft: 4 + depth * 14 }}>
           {n.kids.length ? (
             <button className={`twist ${open ? "open" : ""}`} tabIndex={-1} aria-label={`${open ? "Close" : "Open"} ${n.label}`} onClick={() => toggle(n.key, open)}>
               <ChevronRight size={13} />
@@ -214,7 +214,7 @@ export function CratesPage({ nav }: { nav: Nav }) {
             role="treeitem"
             aria-selected={n.key === key}
             aria-expanded={n.kids.length ? open : undefined}
-            aria-level={depth + 1}
+            aria-level={depth + 2}
             title={n.name}
             onClick={() => go(n.key)}
             onDoubleClick={() => (n.smart ? build(n.smart) : n.crate && !n.crate.auto && setDialog("rename"))}
@@ -258,20 +258,28 @@ export function CratesPage({ nav }: { nav: Nav }) {
       {data && <Drives data={data} at={place} onPick={(d) => (setDrive(d.serato), setKey(""), (kept = { drive: d.serato, key: "" }))} />}
 
       <div className="row wrap studio-bar">
-        <button className={`btn ${place?.missing ? "primary" : ""}`} onClick={() => setDialog("fix")} data-testid="open-fix">
+        <button className={`btn ${place?.missing ? "primary" : ""}`} onClick={() => setDialog("fix")} title="Looks for the files your crates lost, and links them again" data-testid="open-fix">
           <HeartPulse size={15} /> Scan & fix missing songs
         </button>
-        <button className="btn" onClick={() => setDialog("from-folder")} data-testid="open-f2c">
-          <FolderInput size={15} /> Folder → crates
+        <button className="btn" onClick={() => build(BLANK)} title="A crate that fills itself by rules" data-testid="open-smart">
+          <Sparkles size={15} /> New smart crate
         </button>
-        <button className="btn" onClick={() => setDialog("to-folder")} data-testid="open-c2f">
-          <FolderOutput size={15} /> Crate → folder
-        </button>
-        <button className="btn" onClick={() => setDialog("organize")} data-testid="open-organize">
+        <button className="btn" onClick={() => setDialog("organize")} title="Crates by genre, country, decade and more, filled from your tags" data-testid="open-organize">
           <Layers size={15} /> Organize library
         </button>
-        <button className="btn" onClick={() => build(BLANK)} data-testid="open-smart">
-          <Sparkles size={15} /> New smart crate
+        <button
+          className="btn"
+          aria-haspopup="menu"
+          onClick={(e) =>
+            openMenu(e.currentTarget, [
+              { label: "Folder → crates…", icon: FolderInput, hint: "one crate per folder", go: () => setDialog("from-folder") },
+              { label: "Crate → folder…", icon: FolderOutput, hint: "copies for a USB stick", go: () => setDialog("to-folder") },
+              { label: "Update smart crates", icon: RefreshCw, disabled: !!task, go: () => runTask("smart_crates") },
+            ], "More")
+          }
+          data-testid="studio-more"
+        >
+          <Ellipsis size={15} /> More
         </button>
       </div>
       <CommandBar examples={data?.examples ?? []} />
@@ -292,10 +300,12 @@ export function CratesPage({ nav }: { nav: Nav }) {
               const open = q ? true : isOpen(`#${id}`, id === "mine" || id === "smart");
               const missing = list.reduce((a, x) => a + x.missing, 0);
               return (
-                <div key={id} data-testid={`group-${id}`}>
+                <div key={id} role="none" data-testid={`group-${id}`}>
                   <button
                     className="crate-group"
                     role="treeitem"
+                    aria-level={1}
+                    aria-selected={key === `#${id}`}
                     aria-expanded={open}
                     data-root={id === "mine" ? "1" : undefined}
                     onClick={() => (toggle(`#${id}`, open), heads[id] && go(`#${id}`))}
@@ -318,7 +328,7 @@ export function CratesPage({ nav }: { nav: Nav }) {
                     <Missing own={0} inside={open ? 0 : missing} />
                     <span className="muted small">{n || ""}</span>
                   </button>
-                  {open && list.map((x) => line(x, 0, id))}
+                  {open && list.length > 0 && <div role="group">{list.map((x) => line(x, 0, id))}</div>}
                   {open && data && !n && (
                     <div className="small muted crate-none">
                       {id === "mine" ? (
@@ -512,6 +522,13 @@ function CrateTracks({ crate, crates, smart, nav, dialog, build, all, onDelete }
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [current, setCurrent] = useState<string>();
   const [edit, setEdit] = useState<Track[] | null>(null);
+  const [ready, setReady] = useState<{ total: number; ready: number; problems: { id: string; title: string; paths: string[] }[] } | null>(null);
+  const [checking, setChecking] = useState(false);
+  const check = async () => {
+    setChecking(true);
+    setReady(await ask("check_crate", { file: crate.file }));
+    setChecking(false);
+  };
   useEffect(() => setRows(got.data ?? []), [got.data]);
   useEffect(() => {
     const there = new Set(rows.map((t) => t.path));
@@ -630,12 +647,35 @@ function CrateTracks({ crate, crates, smart, nav, dialog, build, all, onDelete }
           </>
         )}
         <span className="spacer" />
+        <button className="btn sm" disabled={!rows.length || checking} onClick={check} title="Missing files, songs without BPM, key or cues, and low quality" data-testid="crate-check">
+          {checking ? <Loader2 size={13} className="spin" /> : <ListChecks size={13} />} Ready to play?
+        </button>
         <ColumnsButton />
         <button className="btn ghost sm" disabled={!!task} onClick={onDelete} data-testid="crate-delete">
           <Trash2 size={13} /> Delete crate
         </button>
       </div>
       {got.error && <Callout tone="error">{got.error}</Callout>}
+      {ready && (
+        <div className="group" style={{ marginBottom: 12 }} data-testid="crate-ready">
+          <div className="row">
+            <strong>{ready.ready === ready.total ? `All ${ready.total} songs are ready to play.` : `${ready.ready} of ${ready.total} songs are ready to play.`}</strong>
+            <span className="spacer" />
+            <button className="btn ghost sm icon" aria-label="Close the check" onClick={() => setReady(null)}>
+              <X size={13} />
+            </button>
+          </div>
+          {ready.problems.map((p) => (
+            <div className="checklist-item" key={p.id}>
+              <div style={{ flex: 1 }}>{p.title}</div>
+              <span className="badge amber">{p.paths.length}</span>
+              <button className="btn ghost sm" onClick={() => setSel(new Set(p.paths))}>
+                Select
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       {rows.length > 0 ? (
         <TrackList
           list={list}

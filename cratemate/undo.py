@@ -525,8 +525,9 @@ def _say_only_copies(n: int) -> None:
 
 def forget_step(step: str) -> bool:
     """Take a step that can't be undone out of the history. Nothing on disk changes."""
-    history = _load_history()
-    kept = [e for e in history if e["id"] != step or not e.get("failed")]
+    history, left = _load_history(), undo_left()
+    kept = [e for e in history if e["id"] != step
+            or not (e.get("failed") or left.get(step, 0) >= len(e.get("actions", ())))]
     if len(kept) == len(history):
         return False
     _write_history(kept)

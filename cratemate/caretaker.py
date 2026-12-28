@@ -181,6 +181,7 @@ def repair_files(files: list[Path], dry_run: bool = False) -> int:
                 continue
             if dry_run:
                 print(f"  Would try to repair {f.name}")
+                _report("repaired", file=f.name, path=str(f), how="damaged: would be repaired, the original kept in the trash")
                 continue
             session = session or _new_trash_session(library if _is_within(f, library) else f.parent)
             try:

@@ -1,6 +1,7 @@
 """Versions as a filter, the look at a file or crate before the gig, and the library backup."""
 
 import csv
+import json
 import shutil
 import sqlite3
 import sys
@@ -192,3 +193,34 @@ def test_keys_are_unreadable_on_windows(tmp_path, monkeypatch):
 
 def test_a_key_from_another_pc_counts_as_none():
     assert cm.core._unprotect("dpapi:AAAA") == "" and cm.core._unprotect("plain") == "plain"
+
+
+def test_forget_only_what_cannot_be_undone(tmp_path):
+    here = tmp_path / "b.mp3"
+    here.write_bytes(b"x")
+    cm._write_history([
+        {"id": "gone", "operation": "A", "actions": [{"type": "rename", "src": str(tmp_path / "x"), "dest": str(tmp_path / "y")}]},
+        {"id": "fine", "operation": "B", "actions": [{"type": "rename", "src": str(tmp_path / "a"), "dest": str(here)}]}])
+    assert not cm.forget_step("fine") and cm.forget_step("gone")
+    assert [e["id"] for e in cm._load_history()] == ["fine"]
+
+
+def test_gemini_names_keep_the_version(monkeypatch):
+    class Answer:
+        def raise_for_status(self): pass
+
+        def json(self):
+            return {"candidates": [{"content": {"parts": [{"text": json.dumps([{"artist": "Ada", "title": "Glow", "mix": ""}])}]}}]}
+    monkeypatch.setattr(cm.taggers, "GEMINI_API_KEY", "k")
+    monkeypatch.setattr(cm.taggers, "gemini_post", lambda *a, **k: Answer())
+    assert cm.gemini_fix_names(["ada glow (Intro) [Dirty].mp3"]) == {"ada glow (Intro) [Dirty].mp3": ("Ada", "Glow", "Intro Dirty")}
+
+
+def test_clean_names_skips_what_was_unticked(tmp_path, monkeypatch):
+    lib = tmp_path / "Lib"
+    lib.mkdir()
+    files = [lib / f"01_ada_one-glow_{n}_320.mp3" for n in ("north", "south")]
+    for f in files:
+        f.write_bytes((b"\xff\xfb\x90\x64" + bytes(413)) * 40)
+    cm.clean_names(lib, skip=[str(files[0])])
+    assert files[0].exists() and not files[1].exists()

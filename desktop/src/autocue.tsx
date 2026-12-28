@@ -2,10 +2,13 @@
 // timeline, adjust them, then write everything to the files and Serato.
 import { useEffect, useMemo, useState } from "react";
 import { GraduationCap, Eye, ListStart, Loader2, Merge, Mic2, Minus, Palette, Play, Plus, RotateCcw, Scissors, ShieldCheck, Trash2, X } from "lucide-react";
+import { askFirst } from "./ask";
 import { useTrap } from "./dialogs";
+import { crateForSerato } from "./library";
 import { engine } from "./engine";
 import { Nav, PageHead, RunStatus, usePersisted } from "./pages";
 import { refresh, Run, runKey, runTask, setQuickListening, setSectionColors, toast, useStore } from "./store";
+import { useEngine } from "./tracks";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
 
 export interface Section {
@@ -140,7 +143,14 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
   const settings = JSON.stringify([targets, chosen]);
   const previewSettings = preview && JSON.stringify([preview.options.targets, preview.options.preset]);
 
-  const start = (apply: boolean) =>
+  const noBpm = useEngine<{ issues: { id: string; count: number }[] }>("library_health", {}).data?.issues.find((i) => i.id === "no_bpm")?.count ?? 0;
+  const start = async (apply: boolean) => {
+    const seen = preview?.status === "done" && settings === previewSettings;
+    if (apply && source === "library" && !seen && !(await askFirst({
+      title: `Set cues for ${plural(app?.track_count ?? 0, "track")}?`,
+      yes: "Write cues & tags",
+      body: `This is your whole library, and you haven't seen a preview of it. Songs with cues of their own ${overwrite ? "get new ones, because Overwrite is on" : "keep them"}. You can undo it from History.`,
+    }))) return;
     runTask(apply ? "tracksense_apply" : "tracksense_analyze", {
       targets,
       preset: chosen,
@@ -151,6 +161,7 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
       dry_run: !apply,
       ...(apply ? { edits: kept.edits, exclude: Object.keys(kept.skip).filter((p) => kept.skip[p]) } : {}),
     });
+  };
   const removePreset = async () => {
     await engine.call("delete_cue_preset", { name: chosen });
     setPreset("automatic");
@@ -247,6 +258,12 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
             <Option title="Exact listening (slow)" help="Off: a few seconds a song. On: larger models separate vocals, drums and bass first, which takes a minute or more a song without a good graphics card. Also used by Autopilot." on={!app.tracksense.quick} onChange={(on) => setQuickListening(!on)} />
           )}
           <Option title="Overwrite existing cues" help="Off: tracks that already have cues keep them. Loops and beatgrids are always kept." on={overwrite} onChange={setOverwrite} />
+
+          {noBpm > 0 && source === "library" && (
+            <Callout tone="info" action={<button className="btn sm" disabled={!!task} onClick={() => crateForSerato("no_bpm")} data-testid="bpm-crate">Crate for Serato</button>}>
+              {plural(noBpm, "track")} {noBpm === 1 ? "has" : "have"} no BPM yet. Analyse {noBpm === 1 ? "it" : "them"} in Serato first: cues land more surely on the beat then.
+            </Callout>
+          )}
 
           <div className="row" style={{ marginTop: 18 }}>
             <button className="btn lg" disabled={blocked} onClick={() => start(false)} data-testid="preview">

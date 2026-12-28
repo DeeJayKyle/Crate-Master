@@ -458,7 +458,7 @@ def show_menu():
     """Print the menu options."""
     print(f"  {C_DIM}Import{C_RESET}")
     print(f"  {C_GREEN}1{C_RESET}  Import folder")
-    print(f"  {C_GREEN}2{C_RESET}  Clean up source folder")
+    print(f"  {C_GREEN}2{C_RESET}  Clean up downloads")
     print()
     print(f"  {C_DIM}Library{C_RESET}")
     print(f"  {C_GREEN}3{C_RESET}  Fix tags: genre, year and mood")

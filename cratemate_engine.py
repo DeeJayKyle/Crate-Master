@@ -178,14 +178,15 @@ TASKS = {
     "tracksense_learn_preset": (lambda o: cm.learn_magic_cue_preset(
         o.get("source") or "", str(o.get("name") or ""), _library(o)), "Learn cue preset"),
     "import": (_task_import, "Import"),
-    "fix_tags": (lambda o: cm.fix_all_tags(_library(o), bool(o.get("dry_run")), bool(o.get("everything"))), "Fix tags"),
+    "fix_tags": (lambda o: cm.fix_all_tags(_library(o), bool(o.get("dry_run")), bool(o.get("everything")),
+                                              bool(o.get("no_genre")), bool(o.get("unsure"))), "Fix tags"),
     "look_after": (lambda o: cm.look_after(bool(o.get("dry_run"))), "Fixing problems"),
     "dedup": (lambda o: cm.remove_duplicates(_library(o), bool(o.get("dry_run")), sound=o.get("sound") is not False,
                                                  keep=o.get("keep") or (), stay=o.get("stay") or ()),
               "Remove duplicates"),
     "clean_source": (lambda o: cm.clean_source_folder(
-        _dir(o.get("folder"), "source folder"), _library(o), bool(o.get("dry_run"))),
-        "Clean up source folder"),
+        _dir(o.get("folder"), "source folder"), _library(o), bool(o.get("dry_run")), o.get("skip") or ()),
+        "Clean up downloads"),
     "convert_flac": (lambda o: cm.batch_convert_flac(
         _library(o), bool(o.get("dry_run")), keep_original=bool(o.get("keep")),
         convert_cued=bool(o.get("cued"))),
@@ -195,7 +196,7 @@ TASKS = {
     "ai_genres": (lambda o: cm.ai_genre_tag(
         _library(o), bool(o.get("dry_run")), organize=bool(o.get("organize"))),
         "AI genre tagging"),
-    "clean_names": (lambda o: cm.clean_names(_library(o), bool(o.get("dry_run"))), "Clean names"),
+    "clean_names": (lambda o: cm.clean_names(_library(o), bool(o.get("dry_run")), o.get("skip") or ()), "Clean names"),
     "batch_rename": (lambda o: cm.batch_rename_library(_library(o), bool(o.get("dry_run"))),
                      "Batch rename"),
     "detect_fakes": (_task_detect_fakes, "Detect fake bitrates"),
@@ -664,7 +665,8 @@ class Engine:
         return cm.similar_tracks(str(p.get("path") or ""), str(p.get("crate") or ""))
 
     def m_chat(self, p):
-        return cm.assistant_chat(p.get("messages") or [])
+        """{"messages", "pages": {id: what it does}}: the window says which pages there are."""
+        return cm.assistant_chat(p.get("messages") or [], p.get("pages") or {})
 
     def background(self, wait=time.sleep):
         """Every few seconds: new songs in the watch folder, and changes that

@@ -10,15 +10,6 @@ from .crates import crate_filename, smart_crate_tracks
 
 # ── ASSISTANT ───────────────────────────────────────────────────────────────
 
-ASSISTANT_TOOLS = {
-    "autopilot": "Autopilot (names, tags, sound quality, duplicates, cues, moods and crates)",
-    "health": "Library health, with one button that fixes everything", "library": "Library",
-    "auto-cue": "Auto-Cue & Energy Crates", "convert": "Convert FLAC to MP3",
-    "clean-source": "Clean up downloads that are in the library already",
-    "crates": "Crate Studio (crates, smart crates, missing songs)", "songs": "Compare a song list",
-    "playlists": "Playlist links", "watch": "Watch folders", "similar": "Sound-alikes",
-    "backups": "Serato backups"}
-
 _ASSISTANT_PROMPT = """You are the assistant inside CrateMate, a DJ's music library app.
 You can search the library and SUGGEST actions. You never change anything yourself: each action
 appears as a button the DJ may press. Answer briefly, in the DJ's language, in plain text.
@@ -29,7 +20,7 @@ Answer with ONE JSON object:
  {"search": {filters, "sort", "desc", "limit"}}  to look tracks up (you'll get the results), or
  {"reply": "...", "actions": [...]}              to answer.
 Filters (all optional): q (words), genre, mood, camelot (list like ["8A","9A"]), label,
- kind ("audio"/"video"), vocal ("Vocal"/"Inst"), and _min/_max of year, bpm, energy (1-10),
+ version (Clean, Dirty, Intro, Extended, Radio Edit, Instrumental, Acapella, Remix), kind ("audio"/"video"), vocal ("Vocal"/"Inst"), and _min/_max of year, bpm, energy (1-10),
  rating (0-5), intro and outro (bars), e.g. "bpm_min": 122.
  sort: artist title bpm camelot energy year rating added intro outro
  drop_sec (when the first drop comes). limit up to 60.
@@ -37,20 +28,22 @@ Actions (at most 4):
  {"type":"show","label":"...","filters":{...}}                        open the library filtered
  {"type":"crate","label":"...","name":"...","tracks":[ids]}           new Serato crate, in this order
  {"type":"smart","label":"...","name":"...","match":"all"|"any","order":"...","rules":[
-    {"field":"genre|country|decade|bpm|year|energy|rating|label|mood|camelot|vocal|intro|added_days",
+    {"field":"genre|country|decade|version|bpm|year|energy|rating|label|mood|camelot|vocal|intro|added_days",
      "op":"is|is_not|contains|at_least|at_most","value":"..."}]}      new smart crate
  {"type":"open","label":"...","page":"one of the page ids"}           open a tool
 """
 
 
-def assistant_chat(messages: list[dict]) -> dict:
-    """One answer of the assistant: {"reply", "actions"}. It only suggests."""
+def assistant_chat(messages: list[dict], pages: dict[str, str] | None = None) -> dict:
+    """One answer of the assistant: {"reply", "actions"}. It only suggests. ``pages``: the pages of
+    the app and what each does, from the app itself, so that this never goes out of date."""
+    pages = {str(k): str(v)[:200] for k, v in (pages or {}).items()}
     facets = library_facets()
     facts = {"tracks": facets["total"], "genres": facets["genre"][:40], "moods": facets["mood"],
              "labels": facets["label"][:40], "issues": {
                  i["title"]: i["count"] for i in library_health()["issues"] if i["count"]},
              "serato_crates": [c["name"] for c in list_serato_crates(get_library_dir())][:80],
-             "pages": ASSISTANT_TOOLS}
+             "pages": pages}
     talk = [f"{'DJ' if m.get('role') == 'user' else 'You'}: {str(m.get('text') or '')[:2000]}"
             for m in messages[-12:]]
     text = _ASSISTANT_PROMPT + "\nLibrary: " + json.dumps(facts, ensure_ascii=False) + \
@@ -81,12 +74,12 @@ def assistant_chat(messages: list[dict]) -> dict:
         text += f"\n\nYour search {json.dumps(q, ensure_ascii=False)} found: " + \
             json.dumps(found, ensure_ascii=False)
     actions = [a for x in (got.get("actions") or [])[:4]
-               if (a := _assistant_action(x, known)) is not None]
+               if (a := _assistant_action(x, known, pages)) is not None]
     return {"reply": str(got.get("reply") or "I couldn't work that out. Try asking differently."),
             "actions": actions}
 
 
-def _assistant_action(a, known: dict[int, dict]) -> dict | None:
+def _assistant_action(a, known: dict[int, dict], pages: dict[str, str]) -> dict | None:
     """A suggested action, checked; None when it makes no sense."""
     if not isinstance(a, dict):
         return None
@@ -108,8 +101,8 @@ def _assistant_action(a, known: dict[int, dict]) -> dict | None:
             crate_filename(str(c["name"]))
             return {"type": "smart", "label": label or f"Save smart crate {c['name']}", "crate": c,
                     "count": len(smart_crate_tracks(c))}
-        if a.get("type") == "open" and a.get("page") in ASSISTANT_TOOLS:
-            return {"type": "open", "label": label or ASSISTANT_TOOLS[a["page"]], "page": a["page"]}
+        if a.get("type") == "open" and a.get("page") in pages:
+            return {"type": "open", "label": label or "Open " + pages[a["page"]].split(":")[0], "page": a["page"]}
     except (ValueError, TypeError, KeyError, AttributeError):
         pass
     return None

@@ -161,7 +161,7 @@ test("a folder field takes a drop right on it", async ({ page }) => {
   const box = (await page.getByTestId("clean-source-folder").boundingBox())!;
   const at = { x: box.x + 20, y: box.y + 10 };
   await page.evaluate((a) => (window as any).__cratemateDrag(true, a), at);
-  await expect(page.getByTestId("drop-overlay")).toContainText("Drop to use with Clean up source folder");
+  await expect(page.getByTestId("drop-overlay")).toContainText("Drop to use with Clean up downloads");
   await drop(page, [path.join(root, "Downloads", "New Artist - Fresh Track (Extended Mix).mp3")], at);
   await expect(page.getByTestId("clean-source-folder")).toHaveValue(path.join(root, "Downloads"));
   await expect(page.getByTestId("autopilot")).toBeHidden();

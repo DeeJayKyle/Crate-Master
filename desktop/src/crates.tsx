@@ -1,6 +1,8 @@
 import { useState } from "react";
-import { DatabaseBackup, Disc3, FolderOpen, Package, RotateCcw } from "lucide-react";
+import { Archive, DatabaseBackup, Disc3, FolderOpen, Package, RotateCcw } from "lucide-react";
+import { isTauri, pickFile } from "./engine";
 import { PageHead } from "./pages";
+import { RunResults } from "./results";
 import { formatBytes, openPath, refresh, runTask, useStore } from "./store";
 import { ask, Field, Modal, useEngine } from "./tracks";
 import { Callout, Empty, Option, PathField } from "./ui";
@@ -68,6 +70,53 @@ interface Backup {
   path?: string;
 }
 
+/** Tags and cues of every song in one file: for another PC, or after a mishap. */
+function LibraryBackup() {
+  const task = useStore((s) => s.task);
+  const made = useStore((s) => s.runs["library_backup"]);
+  const back = useStore((s) => [s.runs["library_restore"], s.runs["library_restore:preview"]].filter(Boolean).sort((a, b) => b.startedAt - a.startedAt)[0]);
+  const [file, setFile] = useState("");
+  const [over, setOver] = useState(false);
+  const last = made?.reports.findLast((r) => r.kind === "library_backup")?.data;
+  const restore = (dry_run: boolean) => runTask("library_restore", { file: file.trim(), overwrite: over, dry_run });
+  return (
+    <div className="card" style={{ marginBottom: 16 }} data-testid="library-backup">
+      <div className="card-title">
+        <Archive size={16} /> Library backup
+      </div>
+      <div className="card-sub">The tags, cues and loops of all your songs in one small file. The music itself isn't in it. Keep a copy on another drive.</div>
+      <div className="row wrap">
+        <button className="btn primary" disabled={!!task} onClick={() => runTask("library_backup")} data-testid="library-backup-now">
+          <Archive size={15} /> Back up tags and cues
+        </button>
+        {last && (
+          <span className="small muted ellipsis" data-testid="library-backup-made">
+            {last.songs.toLocaleString()} songs in <button className="link" style={{ margin: 0 }} onClick={() => openPath(last.file.replace(/[\\/][^\\/]*$/, ""))}>{last.file}</button>
+          </span>
+        )}
+      </div>
+      <div style={{ marginTop: 16 }}>
+        <label className="field-label" htmlFor="restore-file">Put one back</label>
+        <div className="path-field">
+          <input id="restore-file" className="input mono" value={file} placeholder="…\_CrateMate\Library backup.cratemate" onChange={(e) => setFile(e.target.value)} data-testid="restore-file" />
+          {isTauri && (
+            <button className="btn" onClick={async () => { const f = await pickFile("A library backup", "Library backup", ["cratemate"]); if (f) setFile(f); }}>
+              <FolderOpen size={15} /> Browse…
+            </button>
+          )}
+          {!file && last && <button className="btn" onClick={() => setFile(last.file)} data-testid="restore-last">Use the last one</button>}
+        </div>
+        <Option title="Replace what is there now" help="Off: only empty tags and songs without cues are filled. On: everything goes back to how it was in the backup." on={over} onChange={setOver} />
+        <div className="row">
+          <button className="btn" disabled={!!task || !file.trim()} onClick={() => restore(true)} data-testid="restore-preview">Preview</button>
+          <button className="btn" disabled={!!task || !file.trim()} onClick={() => restore(false)} data-testid="restore-run">Put back</button>
+        </div>
+      </div>
+      {back && back.status !== "running" && <div style={{ marginTop: 14 }} data-testid="restore-results"><RunResults run={back} /></div>}
+    </div>
+  );
+}
+
 export function BackupsPage() {
   const app = useStore((s) => s.app);
   const task = useStore((s) => s.task);
@@ -76,7 +125,8 @@ export function BackupsPage() {
   const when = (s: string) => s.replace(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d).*/, "$1-$2-$3 $4:$5");
   return (
     <div className="page">
-      <PageHead icon={<DatabaseBackup size={22} />} title="Serato backups" sub="CrateMate saves your crates and Serato's library before every change it makes there. The newest 20 are kept, and every Gig Snapshot." />
+      <PageHead icon={<DatabaseBackup size={22} />} title="Backups" sub="CrateMate saves your crates and Serato's library before every change it makes there. The newest 20 are kept, and every Gig Snapshot." />
+      <LibraryBackup />
       <WaitingForSerato />
       {data?.running && <Callout>Serato DJ is open. Close it to restore a backup.</Callout>}
       {app && !app.serato.found ? (

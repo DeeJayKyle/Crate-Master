@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB.svg)](https://python.org)
 
-A Windows desktop app (and command-line tool) that cleans up downloaded music files and organizes them into a DJ-ready library. Drop music on it and Autopilot cleans the names, finds genre and year, checks the sound quality, removes duplicates, sets Serato cue points and fills your Serato crates, all in one run you can undo with one click. Windows users get a full desktop app with an installer; the command-line version runs on Windows, macOS and Linux.
+A Windows desktop app (and command-line tool) that cleans up downloaded music files and organizes them into a DJ-ready library. Drop music on it and Autopilot cleans the names, finds genre, mood and year, and sets Serato cue points, in one run you can undo with one click. Duplicates, sound quality, crates and exports each have a tool of their own. Windows users get a full desktop app with an installer; the command-line version runs on Windows, macOS and Linux.
 
 <p align="center">
   <img src="docs/screenshot-dashboard.png" alt="CrateMate desktop app" width="860">
@@ -141,7 +141,7 @@ Compares names and how songs sound, and keeps the copy with the best **real** qu
 
 Finds duplicate tracks using a two-pass matcher: an exact canonical-key pass (strips generic version labels like Original/Extended/Radio/Club and feat. credits, normalizes collaboration separators) followed by a fuzzy pass (≥92% similarity) to catch typos and subtle variations. **Named remixes, VIPs, dubs, acapellas and instrumentals are treated as different tracks**, and titles that differ only by a number ("Part 1" / "Part 2") are never fuzzy-matched. Shows every group first, then asks you to type `YES`. Removed duplicates go to the [CrateMate trash](#trash), so they can be restored with undo. Keeps the highest-quality version (FLAC > AIFF/WAV > M4A > MP3 > OGG, then largest file). Empty folders left behind after deletion are automatically removed.
 
-### Clean up source folder
+### Clean up downloads
 Finds files in a source folder that already have a matching copy (same artist, title **and** version) in the library and offers to delete them. Requires explicit typed confirmation, and removed files go to a `.cratemate-trash` folder inside the source folder (undoable). Files inside the library itself are never considered, even if the library lives inside the source folder.
 
 ### FLAC to MP3 conversion
@@ -285,7 +285,7 @@ Long-running operations show a single-line progress indicator with counter, ETA,
 ```
   Import
   1  Import folder
-  2  Clean up source folder
+  2  Clean up downloads
 
   Library
   3  Fix tags: genre and year

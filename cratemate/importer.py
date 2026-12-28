@@ -11,7 +11,7 @@ from pathlib import Path
 from .core import (
     C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, FORMAT_RANK,
     GEMINI_API_KEY, TRASH_DIRNAME, UNSORTED_GENRE, _DEDUP_FEAT, _DEDUP_MIX, _DEDUP_NORM,
-    _DEDUP_SEP, _SUBPROCESS_FLAGS, _confirm, _end_progress, _hold, _is_within, _library_filename, _report,
+    _DEDUP_SEP, _SUBPROCESS_FLAGS, _confirm, _end_progress, _hold, _is_within, _library_filename, _path_key, _report,
     _safe_rename, _same_name, _start_progress, check_ffmpeg, ffmpeg_install_hint,
     find_audio_files, no_genre, parse_library_filename,
 )
@@ -856,9 +856,10 @@ def _same_song(a: Path, b: Path) -> bool:
 
 
 def clean_source_folder(source_dir: str | Path, library_dir: str | Path,
-                         dry_run: bool = False) -> None:
+                         dry_run: bool = False, skip=()) -> None:
     """Find source files already in the library and offer to delete them.
 
+    ``skip``: files to leave where they are.
     Matches are identified by normalised artist + title (same algorithm as
     remove_duplicates). Requires explicit 'YES' confirmation before deleting.
     """
@@ -874,7 +875,8 @@ def clean_source_folder(source_dir: str | Path, library_dir: str | Path,
     # Safety: if the library lives inside the source folder (e.g. source
     # ~/Music, library ~/Music/DJ_Library), every library file would "match
     # itself" and be deleted. Never consider files inside the library.
-    source_files = [f for f in source_files if not _is_within(f, library_dir)]
+    stay = {_path_key(str(s)) for s in skip}
+    source_files = [f for f in source_files if not _is_within(f, library_dir) and _path_key(str(f)) not in stay]
     if not source_files:
         print(f"  No audio files found in {source_dir}")
         return
@@ -933,7 +935,7 @@ def clean_source_folder(source_dir: str | Path, library_dir: str | Path,
         print(f"    {C_DIM}{sf.name}{C_RESET}  →  matches: {match_desc}  {C_DIM}({size_kb} KB){C_RESET}")
     print()
     _report("clean_plan", dry_run=dry_run, bytes=total_bytes, matches=[
-        {"path": str(sf.relative_to(source_dir)), "match": desc,
+        {"path": str(sf.relative_to(source_dir)), "full": str(sf), "match": desc,
          "size": sf.stat().st_size} for sf, desc in matches])
 
     if dry_run:
@@ -947,7 +949,7 @@ def clean_source_folder(source_dir: str | Path, library_dir: str | Path,
 
     deleted = 0
     freed = 0
-    undo_actions: list[dict] = UndoLog("Clean up source folder")
+    undo_actions: list[dict] = UndoLog("Clean up downloads")
     session = _new_trash_session(source_dir)
     progress = _start_progress(len(matches), "Removing source files")
     try:
@@ -964,7 +966,7 @@ def clean_source_folder(source_dir: str | Path, library_dir: str | Path,
             progress.update(i)
     finally:
         _end_progress(progress)
-        _save_undo("Clean up source folder", undo_actions)
+        _save_undo("Clean up downloads", undo_actions)
 
     print(f"  {C_GREEN}Moved {deleted} files ({_fmt_size(freed)}) to "
           f"{source_dir / TRASH_DIRNAME}{C_RESET}")

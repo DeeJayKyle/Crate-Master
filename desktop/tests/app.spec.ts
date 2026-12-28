@@ -52,7 +52,7 @@ test("clean up downloads: preview, confirm, undo", async ({ page }) => {
 
   await page.getByTestId("run").click();
   await page.getByTestId("confirm-yes").click();
-  await expect(page.getByTestId("toast").filter({ hasText: "Clean up source folder finished" })).toBeVisible();
+  await expect(page.getByTestId("toast").filter({ hasText: "Clean up downloads finished" })).toBeVisible();
   expect(countMp3(old)).toBe(0);
   expect(countMp3(lib)).toBe(4);
 
@@ -120,6 +120,8 @@ test("countries and genres: search, add, other names, grouping, reset", async ({
   await expect(card.getByTestId("country")).toHaveCount(1);
   await country("Uganda").getByTestId("subgenre-add").fill("Lugaflow");
   await country("Uganda").getByTestId("subgenre-add").press("Enter");
+  await country("Uganda").getByRole("button", { name: "Remove Uganda", exact: true }).click();
+  await page.getByTestId("question-no").click(); // it asks first
   await expect(country("Uganda")).toContainText("Lugaflow");
   await card.getByRole("button", { name: "Remove Kidandali" }).click();
   await expect(card.getByTestId("country")).toHaveCount(0);
@@ -127,6 +129,7 @@ test("countries and genres: search, add, other names, grouping, reset", async ({
   await page.getByTestId("country-add").fill("Zambia");
   await page.getByTestId("country-add").press("Enter");
   await expect(country("Zambia")).toBeVisible();
+  await page.getByTestId("genres-names").click();
   await page.getByTestId("alias-from").fill("Band music");
   await page.getByTestId("alias-to").fill("Kadongo Kamu");
   await page.getByTestId("alias-to").press("Enter");
@@ -134,6 +137,7 @@ test("countries and genres: search, add, other names, grouping, reset", async ({
   await page.getByTestId("exception-add").fill("Techno");
   await page.getByTestId("exception-add").press("Enter");
   await expect(page.getByTestId("exceptions")).toContainText("Techno");
+  await page.getByTestId("genres-countries").click();
   await page.getByTestId("grouping-both").click();
   await page.reload();
   await expect(page.getByTestId("grouping-both")).toHaveAttribute("aria-checked", "true");
@@ -146,6 +150,7 @@ test("countries and genres: search, add, other names, grouping, reset", async ({
 
 test("genre rules: add, change, search, reset", async ({ page }) => {
   await open(page, "settings/genres");
+  await page.getByTestId("genres-rules").click();
   const card = page.getByTestId("genre-rules");
   const rule = (name: string) => card.getByTestId("rule").filter({ has: page.getByText(name, { exact: true }) });
   await card.getByTestId("rule-search").fill("david lutalo");
@@ -176,7 +181,7 @@ test("genre rules: add, change, search, reset", async ({ page }) => {
 test("when Google is searched can be chosen and is kept", async ({ page }) => {
   await open(page, "settings/online");
   await expect(page.getByTestId("search-balanced")).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByTestId("search-balanced")).toHaveText("Balanced (0.80)");
+  await expect(page.getByTestId("search-balanced")).toHaveText("Sometimes (0.80)");
   await page.getByTestId("search-strict").click();
   await expect(page.getByTestId("search-strict")).toHaveAttribute("aria-checked", "true");
   await page.reload();
