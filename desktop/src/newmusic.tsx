@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { Eye, Link, ListChecks, Loader2, Play, RefreshCw, Search } from "lucide-react";
+import { Copy, Download, Eye, Link, ListChecks, Loader2, Play, RefreshCw, Search } from "lucide-react";
 import { NeedScan } from "./library";
 import { PageHead, usePersisted } from "./pages";
-import { openUrl, refresh, Run, runTask, useStore } from "./store";
+import { openUrl, refresh, Run, runTask, toast, useStore } from "./store";
 import { ask, Field, useEngine } from "./tracks";
 import { Callout, Option, PathField, Stat } from "./ui";
 
@@ -23,6 +23,24 @@ export function SongMatches({ run }: { run: Run }) {
   const d = reports[reports.length - 1];
   const songs = (d.songs as Song[]).filter((s) => show === "all" || s.status === show);
   const missing = d.songs.length - d.have - d.unclear;
+  const copy = async () => {
+    const text = (d.songs as Song[]).filter((s) => s.status === "missing").map((s) => `${s.artist} - ${s.title}`).join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      toast({ tone: "success", title: "Copied", body: `${missing} missing song(s), one on each line.` });
+    } catch {
+      toast({ tone: "error", title: "Couldn't copy", body: "Use Save as CSV instead." });
+    }
+  };
+  const csv = async () => {
+    const stores = [...new Set(songs.flatMap((s) => Object.keys(s.links ?? {})))];
+    const r = await ask<{ path: string }>("save_csv", {
+      name: "Song list",
+      head: ["Artist", "Title", "Status", "Your file", ...stores],
+      rows: songs.map((s) => [s.artist, s.title, s.status === "have" ? "Have it" : s.status === "unclear" ? "Unclear" : "Missing", s.match ?? "", ...stores.map((x) => s.links?.[x] ?? "")]),
+    });
+    if (r) toast({ tone: "success", title: "Saved as CSV", body: r.path });
+  };
   return (
     <div data-testid="song-matches">
       <div className="grid grid-3" style={{ marginBottom: 14 }}>
@@ -31,12 +49,23 @@ export function SongMatches({ run }: { run: Run }) {
         <Stat label="Missing" value={missing} />
       </div>
       {d.note && <Callout tone="info">{d.note}</Callout>}
-      <div className="segmented" style={{ marginBottom: 10 }}>
-        {(["all", "missing", "unclear"] as const).map((k) => (
-          <button key={k} className={show === k ? "on" : ""} onClick={() => setShow(k)}>
-            {k === "all" ? "All" : k === "missing" ? "Missing" : "Unclear"}
+      <div className="row wrap" style={{ marginBottom: 10 }}>
+        <div className="segmented" role="radiogroup" aria-label="Which songs">
+          {(["all", "missing", "unclear"] as const).map((k) => (
+            <button key={k} role="radio" aria-checked={show === k} className={show === k ? "on" : ""} onClick={() => setShow(k)}>
+              {k === "all" ? "All" : k === "missing" ? "Missing" : "Unclear"}
+            </button>
+          ))}
+        </div>
+        <span className="spacer" />
+        {missing > 0 && (
+          <button className="btn sm" onClick={copy} data-testid="copy-missing">
+            <Copy size={13} /> Copy the missing ones
           </button>
-        ))}
+        )}
+        <button className="btn sm" onClick={csv} title="The songs shown here, with links for the missing ones" data-testid="songs-csv">
+          <Download size={13} /> Save as CSV
+        </button>
       </div>
       <div className="table-wrap">
         <table>
@@ -150,7 +179,9 @@ export function PlaylistsPage() {
         </Field>
         <div className="field-help">YouTube and YouTube Music playlists need no account. DJ mixes work when the video's description has a timed tracklist.</div>
         <GeminiOption on={gemini} set={setGemini} />
-        {spotify && data && !data.spotify && <Callout action={<button className="btn sm" onClick={() => setSetup(true)}>Set up Spotify</button>}>Spotify needs a one-time setup first.</Callout>}
+        {spotify && data && !data.spotify && <Callout action={<a className="btn sm" href="#/songs">Use a CSV</a>}>
+          The quickest way for Spotify: save the playlist as CSV with Exportify, then open that file in Compare a song list. Or <button className="link" style={{ margin: 0 }} onClick={() => setSetup(true)}>set up Spotify</button> once, which needs a Premium account.
+        </Callout>}
         <div className="row" style={{ marginTop: 14 }}>
           <button className="btn lg" disabled={!!task || !link.trim()} onClick={() => runTask("playlist", { link, gemini, dry_run: true })} data-testid="playlist-preview">
             <Eye size={16} /> Preview
@@ -200,7 +231,7 @@ export function PlaylistsPage() {
             <div className="card-title" style={{ margin: 0 }}>
               Spotify {data?.spotify && <span className="badge green">Signed in</span>}
             </div>
-            <div className="small muted">Optional. Without it, export the playlist as CSV and use Compare a song list.</div>
+            <div className="small muted">Optional, and only worth it for playlists you read again often. A CSV in Compare a song list does the same.</div>
           </div>
           <span className="spacer" />
           {data?.spotify ? (
@@ -257,7 +288,7 @@ export function WatchPage() {
   };
   return (
     <div className="page">
-      <PageHead icon={<Eye size={22} />} title="Watch folders" sub="CrateMate keeps an eye on your download folders while it's open. New songs go through Autopilot by themselves: named, tagged, checked, cued and in your crates. Your downloads stay where they are." />
+      <PageHead icon={<Eye size={22} />} title="Watch folders" sub="CrateMate keeps an eye on your download folders while it's open. New songs are copied into your library and go through Autopilot by themselves: clean names, tags and cue points. Your downloads stay where they are." />
       <div className="cols">
         <div className="card">
           <label className="field-label">Folders to watch</label>

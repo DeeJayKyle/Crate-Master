@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useState } from "react";
-import { ArrowRight, ListChecks } from "lucide-react";
+import { ArrowRight, Disc3, ListChecks } from "lucide-react";
 import { formatBytes, Report, Run, runTask, useStore } from "./store";
 import { Callout, Empty, Stat } from "./ui";
 
@@ -142,10 +142,51 @@ function TagResults({ run }: { run: Run }) {
   );
 }
 
-export function DedupPlan({ plan, compact }: { plan: any; compact?: boolean }) {
+/** Rows of a preview that can be left out: what is unticked, and the bar with the button that does the rest. */
+function useReview(run: Run | undefined, all: string[]) {
+  const task = useStore((s) => s.task);
+  const [off, setOff] = useState<Set<string>>(new Set());
+  useEffect(() => setOff(new Set()), [run?.tid]);
+  const on = !!run?.options.dry_run && run.status === "done" && all.length > 0 && all.every(Boolean);
+  const toggle = (k: string) => {
+    const next = new Set(off);
+    next.has(k) ? next.delete(k) : next.add(k);
+    setOff(next);
+  };
+  const bar = (label: (n: number) => string, go: () => void) =>
+    on && (
+      <div className="row wrap" style={{ marginBottom: 12 }}>
+        <span className="small muted">Untick anything you don't want.</span>
+        <span className="spacer" />
+        <button className="btn sm" onClick={() => setOff(off.size ? new Set() : new Set(all))}>
+          {off.size ? "Tick all" : "Untick all"}
+        </button>
+        <button className="btn primary sm" disabled={!!task || off.size >= all.length} onClick={go} data-testid="apply-ticked">
+          {label(all.length - off.size)}
+        </button>
+      </div>
+    );
+  const box = (k: string, label: string) => on && <input type="checkbox" aria-label={label} checked={!off.has(k)} onChange={() => toggle(k)} />;
+  return { on, off, bar, box };
+}
+
+const count = (n: number, one: string) => `${n.toLocaleString()} ${n === 1 ? one : `${one}s`}`;
+
+export function DedupPlan({ plan, compact, run }: { plan: any; compact?: boolean; run?: Run }) {
   const groups = plan.groups as any[];
   const removeCount = groups.reduce((a, g) => a + g.remove.length, 0);
   const shown = compact ? groups.slice(0, 6) : groups.slice(0, 200);
+  const review = useReview(run, groups.map((g) => g.keep_path));
+  /** Another copy to keep than the one CrateMate thinks best: group → file. */
+  const [mine, setMine] = useState<Record<string, string>>({});
+  useEffect(() => setMine({}), [run?.tid]);
+  const go = () =>
+    runTask("dedup", {
+      ...run!.options,
+      dry_run: false,
+      keep: Object.entries(mine).filter(([g]) => !review.off.has(g)).map(([, f]) => f),
+      stay: groups.filter((g) => review.off.has(g.keep_path)).flatMap((g) => [g.keep_path, ...g.remove.map((r: any) => r.full)]),
+    });
   return (
     <>
       {!compact && (
@@ -155,30 +196,45 @@ export function DedupPlan({ plan, compact }: { plan: any; compact?: boolean }) {
           <Stat label={plan.dry_run ? "Space to free" : "Space"} value={formatBytes(plan.bytes)} tone="green" />
         </div>
       )}
-      {shown.map((g, i) => (
-        <div className="group" key={i}>
-          <div className="group-title">{g.label}</div>
-          <div className="file-line">
-            <span className="badge green">Keep</span>
-            <span className="mono ellipsis">{g.keep}</span>
-          </div>
-          {g.remove.map((r: any, j: number) => (
-            <div className="file-line" key={j}>
-              <span className="badge red">Remove</span>
-              <span className="mono ellipsis">{r.path}</span>
-              <span className="spacer" />
-              <span className="muted small">{formatBytes(r.size)}</span>
+      {!compact && review.bar((n) => `Remove the copies of ${count(n, "group")}`, go)}
+      {shown.map((g) => {
+        const files = [{ path: g.keep, full: g.keep_path, size: g.keep_size, quality: g.keep_quality }, ...g.remove];
+        const keep = mine[g.keep_path] ?? g.keep_path;
+        const out = review.off.has(g.keep_path);
+        return (
+          <div className={`group ${out ? "rejected" : ""}`} key={g.keep_path ?? g.keep} data-testid="dedup-group">
+            <div className="group-title row" style={{ gap: 8 }}>
+              {review.box(g.keep_path, `Remove the copies of ${g.label}`)}
+              {g.label}
+              {out && <span className="badge">All stay</span>}
             </div>
-          ))}
-        </div>
-      ))}
+            {files.map((r: any, j: number) => {
+              const stays = out || (review.on ? r.full === keep : j === 0);
+              return (
+                <div className="file-line" key={j}>
+                  <span className={`badge ${stays ? "green" : "red"}`}>{stays ? "Keep" : "Remove"}</span>
+                  <span className="mono ellipsis" title={r.path}>{r.path}</span>
+                  <span className="spacer" />
+                  <span className="muted small" style={{ whiteSpace: "nowrap" }}>{[r.quality, r.size && formatBytes(r.size)].filter(Boolean).join(" · ")}</span>
+                  {review.on && !stays && (
+                    <button className="btn ghost sm" onClick={() => setMine({ ...mine, [g.keep_path]: r.full })} data-testid="dedup-keep">
+                      Keep this one
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
       {groups.length > shown.length && <div className="small muted" style={{ marginTop: 8 }}>…and {groups.length - shown.length} more groups.</div>}
     </>
   );
 }
 
-export function CleanPlan({ plan, compact }: { plan: any; compact?: boolean }) {
+export function CleanPlan({ plan, compact, run }: { plan: any; compact?: boolean; run?: Run }) {
   const rows = plan.matches as any[];
+  const review = useReview(run, rows.map((r) => r.full));
   return (
     <>
       {!compact && (
@@ -187,9 +243,11 @@ export function CleanPlan({ plan, compact }: { plan: any; compact?: boolean }) {
           <Stat label="Space to free" value={formatBytes(plan.bytes)} tone="green" />
         </div>
       )}
-      <Table head={["Source file", "Matches", "Size"]} count={compact ? undefined : rows.length}>
+      {!compact && review.bar((n) => `Clean up ${count(n, "file")}`, () => runTask("clean_source", { ...run!.options, dry_run: false, skip: [...review.off] }))}
+      <Table head={[...(review.on ? [""] : []), "Source file", "Matches", "Size"]} count={compact ? undefined : rows.length}>
         {rows.slice(0, compact ? 8 : LIMIT).map((d, i) => (
-          <tr key={i}>
+          <tr key={i} className={review.off.has(d.full) ? "rejected" : ""}>
+            {review.on && <td style={{ width: 30 }}>{review.box(d.full, `Clean up ${d.path}`)}</td>}
             <td className="mono ellipsis" style={{ maxWidth: 280 }} title={d.path}>
               {d.path}
             </td>
@@ -203,20 +261,23 @@ export function CleanPlan({ plan, compact }: { plan: any; compact?: boolean }) {
   );
 }
 
-export function RenamePlan({ plan, compact }: { plan: any; compact?: boolean }) {
+export function RenamePlan({ plan, compact, run }: { plan: any; compact?: boolean; run?: Run }) {
   const rows = plan.renames as any[];
+  const review = useReview(run?.name === "clean_names" ? run : undefined, rows.map((r) => r.path));
   return (
     <>
       {!compact && (
         <div className="grid grid-3" style={{ marginBottom: 16 }}>
-          <Stat label="Files to rename" value={rows.length} tone="accent" />
+          <Stat label={plan.dry_run ? "Files to rename" : "Files renamed"} value={rows.length} tone="accent" />
           <Stat label="Already clean" value={plan.unchanged} />
           <Stat label="Skipped (name taken)" value={plan.conflicts} tone={plan.conflicts ? "amber" : undefined} />
         </div>
       )}
-      <Table head={["Current name", "New name"]} count={compact ? undefined : rows.length}>
+      {!compact && review.bar((n) => `Rename ${count(n, "file")}`, () => runTask("clean_names", { skip: [...review.off] }))}
+      <Table head={[...(review.on ? [""] : []), plan.dry_run ? "Name now" : "Name before", "New name"]} count={compact ? undefined : rows.length}>
         {rows.slice(0, compact ? 8 : LIMIT).map((d, i) => (
-          <tr key={i}>
+          <tr key={i} className={review.off.has(d.path) ? "rejected" : ""}>
+            {review.on && <td style={{ width: 30 }}>{review.box(d.path, `Rename ${d.old}`)}</td>}
             <td className="muted ellipsis" style={{ maxWidth: 320 }} title={d.old}>
               {d.old}
             </td>
@@ -262,23 +323,80 @@ STATUS.mp4_exists = ["MP4 exists", ""];
 STATUS.mp3_exists = ["MP3 exists", ""];
 STATUS.preview_convert = ["Would convert", "accent"];
 
+/** A run without results says what that means, not that all is well. */
+const EMPTY: Record<string, [string, string]> = {
+  clean_names: ["Every name is clean already", "All files are called “Artist - Title (Mix)”, or CrateMate couldn't tell a better name."],
+  fix_tags: ["No tags were found", "Either every song has its tags, or no source knew the rest. Songs that are still open are listed on the Autopilot page. If you were offline, try again."],
+  dedup: ["No copies found", "No two files are the same version of the same song."],
+  clean_source: ["Nothing to clean up", "None of the files in that folder is in your library in the same version."],
+  convert_flac: ["No FLAC files to convert", "Your library has none, or each one has its MP3 already."],
+  convert_videos: ["No MKV or WebM videos", "Your library has none that need converting."],
+  djay_link: ["No songs with saved cues", "In djay, right-click a playlist and choose “Save Magic Cue Points”, then try again."],
+  look_after: ["Nothing to fix now", "Songs no source knows wait for their next try and aren't counted here."],
+  library_restore: ["Nothing to put back", "Every song in the backup has these tags and cues already."],
+};
+
+function Repaired({ run }: { run: Run }) {
+  const rows = of(run, "repaired");
+  return (
+    <div style={{ marginTop: 14 }}>
+      <Table head={["File", "Repair"]} count={rows.length}>
+        {rows.slice(0, LIMIT).map((r, i) => (
+          <tr key={i}>
+            <td>{r.file}</td>
+            <td className="muted">{r.how}</td>
+          </tr>
+        ))}
+      </Table>
+    </div>
+  );
+}
+
+function Restored({ run }: { run: Run }) {
+  const rows = of(run, "backup_song");
+  const sum = last(run, "library_restore");
+  return (
+    <>
+      {sum && (
+        <div className="grid grid-3" style={{ marginBottom: 16 }}>
+          <Stat label={sum.dry_run ? "Would be put back" : "Put back"} value={sum.restored} tone="green" />
+          <Stat label="The same already" value={sum.same} />
+          <Stat label="Not found, or failed" value={sum.missing + sum.failed} tone={sum.missing + sum.failed ? "amber" : undefined} />
+        </div>
+      )}
+      <Table head={["Status", "Song", "What"]} count={rows.length}>
+        {rows.slice(0, LIMIT).map((r, i) => (
+          <tr key={i}>
+            <td><span className={`badge ${r.status === "restored" ? "green" : "amber"}`} title={r.error || undefined}>{r.status === "restored" ? (run.options.dry_run ? "Would put back" : "Put back") : r.status === "missing" ? "File not found" : "Not changed"}</span></td>
+            <td>{r.file}</td>
+            <td className="muted">{(r.fields ?? []).join(", ")}</td>
+          </tr>
+        ))}
+      </Table>
+    </>
+  );
+}
+
 export function RunResults({ run }: { run: Run }) {
   const has = (k: string) => run.reports.some((r: Report) => r.kind === k);
   let body: ReactNode = null;
   if (has("tag_change")) body = <TagResults run={run} />;
-  else if (has("dedup_plan")) body = <DedupPlan plan={last(run, "dedup_plan")} />;
-  else if (has("clean_plan")) body = <CleanPlan plan={last(run, "clean_plan")} />;
-  else if (has("rename_plan")) body = <RenamePlan plan={last(run, "rename_plan")} />;
+  else if (has("dedup_plan")) body = <DedupPlan plan={last(run, "dedup_plan")} run={run} />;
+  else if (has("clean_plan")) body = <CleanPlan plan={last(run, "clean_plan")} run={run} />;
+  else if (last(run, "rename_plan")?.renames.length) body = <RenamePlan plan={last(run, "rename_plan")} run={run} />;
   else if (has("loudness")) body = <LoudnessResults run={run} />;
   else if (has("djay_song")) body = <DjayResults run={run} />;
   else if (has("dj_exports")) body = <Exports files={last(run, "dj_exports").files} />;
   else if (has("convert")) body = <ConvertResults run={run} />;
 
+  if (has("repaired")) body = <>{body}<Repaired run={run} /></>;
+  if (has("backup_song")) body = <Restored run={run} />;
+
   if (!body) {
     if (run.status === "running") return null;
     return (
-      <Empty icon={<ListChecks size={30} />} title={run.status === "error" ? "Stopped with an error" : "Nothing to do"}>
-        {run.status === "error" ? run.error : "Everything already looks good — see the activity log for details."}
+      <Empty icon={<ListChecks size={30} />} title={run.status === "error" ? "Stopped with an error" : run.status === "cancelled" ? "Stopped before anything was found" : EMPTY[run.name]?.[0] ?? "Nothing was changed"}>
+        {run.status === "error" ? run.error : run.status === "cancelled" ? "Nothing was changed. Start it again when you like." : EMPTY[run.name]?.[1] ?? "CrateMate found nothing to do here. The activity log says what it looked at."}
       </Empty>
     );
   }
@@ -294,14 +412,37 @@ export function RunResults({ run }: { run: Run }) {
 function LoudnessResults({ run }: { run: Run }) {
   const rows = of(run, "loudness");
   const fake = rows.filter((r) => r.fake).length;
-  // The ones to look at come first.
-  const list = [...rows].sort((a, b) => Number(!!b.error) + Number(b.fake) - Number(!!a.error) - Number(a.fake));
+  const task = useStore((s) => s.task);
+  const [by, setBy] = useState<"look" | "loud" | "quiet" | "name">("look");
+  const lufs = (r: any, none: number) => (r.lufs == null ? none : Number(r.lufs));
+  const list = [...rows].sort((a, b) =>
+    by === "name" ? a.file.localeCompare(b.file)
+      : by === "loud" ? lufs(b, -999) - lufs(a, -999)
+      : by === "quiet" ? lufs(a, 999) - lufs(b, 999)
+      : Number(!!b.error) + Number(b.fake) - Number(!!a.error) - Number(a.fake));
+  const crate = async () => {
+    await runTask("crate_create", { name: `CrateMate checks / Fake quality ${new Date().toLocaleDateString("sv")}`, paths: rows.filter((r) => r.fake).map((r) => r.path) });
+  };
   return (
     <>
       <div className="grid grid-3" style={{ marginBottom: 16 }}>
         <Stat label="Measured" value={rows.filter((r) => !r.error).length} />
         <Stat label="Likely fake quality" value={fake} tone={fake ? "amber" : "green"} />
         <Stat label="Couldn't be read" value={rows.filter((r) => r.error).length} />
+      </div>
+      <div className="row wrap" style={{ marginBottom: 10 }}>
+        <select className="input sm" aria-label="Order" value={by} onChange={(e) => setBy(e.target.value as typeof by)} data-testid="loudness-order">
+          <option value="look">Worth a look first</option>
+          <option value="loud">Loudest first</option>
+          <option value="quiet">Quietest first</option>
+          <option value="name">By name</option>
+        </select>
+        <span className="spacer" />
+        {fake > 0 && (
+          <button className="btn sm" disabled={!!task || run.status === "running"} onClick={crate} title="So you can listen to them in Serato and replace them" data-testid="fake-crate">
+            <Disc3 size={13} /> Crate of the {count(fake, "likely fake")}
+          </button>
+        )}
       </div>
       <Table head={["File", "Loudness", "Real quality"]} count={rows.length}>
         {list.slice(0, LIMIT).map((r, i) => (

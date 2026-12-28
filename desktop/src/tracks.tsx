@@ -1,6 +1,7 @@
 import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, Check, Columns3, Star } from "lucide-react";
+import { useTrap } from "./dialogs";
 import { engine } from "./engine";
 import { openMenu } from "./menu";
 import { toast, useStore } from "./store";
@@ -24,6 +25,8 @@ export interface Track {
   energy: number | null;
   rating: number;
   labels: string[];
+  /** Clean, Dirty, Intro… */
+  versions?: string[];
   mood: string;
   color: string;
   cues: { slot: number; sec: number; color: string; name: string }[];
@@ -290,19 +293,19 @@ export function useTrackPages(params: { filters: Filters; sort: string; desc: bo
 
 /** Every column a track list can show: name, title, width. */
 export const COLUMNS: [string, string, string][] = [
-  ["artist", "Artist", "minmax(120px, 1.6fr)"],
-  ["structure", "Structure", "minmax(120px, 1.6fr)"],
+  ["artist", "Artist", "minmax(88px, 1.6fr)"],
+  ["structure", "Structure", "minmax(84px, 1.6fr)"],
   ["bpm", "BPM", "54px"],
   ["camelot", "Key", "44px"],
   ["energy", "Energy", "62px"],
-  ["genre", "Genre", "minmax(120px, 1.1fr)"],
+  ["genre", "Genre", "minmax(84px, 1.1fr)"],
   ["country", "Country", "minmax(96px, .7fr)"],
   ["decade", "Decade", "64px"],
   ["year", "Year", "52px"],
   ["mood", "Mood", "minmax(110px, .9fr)"],
   ["rating", "Rating", "92px"],
 ];
-const TITLE = "minmax(200px, 3fr)";
+const TITLE = "minmax(170px, 3fr)";
 const ROW = 46;
 
 /** The columns on screen, the same in every list and remembered. */
@@ -552,6 +555,7 @@ export function TrackList(props: {
               <span role="cell" className="vt-title" title={t.path}>
                 {t.color && <span className="track-color" style={{ background: t.color }} title="Serato colour" />}
                 <strong className="ellipsis">{t.title || t.name}</strong>
+                {t.versions?.map((v) => <span className="badge" key={v} data-testid="version">{v}</span>)}
                 {t.exists === false && <span className="badge red">File missing</span>}
                 {t.error && (
                   <span className="badge red" title={t.error}>
@@ -587,14 +591,15 @@ export function TrackList(props: {
 }
 
 export function Modal({ title, sub, onClose, children, foot, wide }: { title: string; sub?: string; onClose: () => void; children: ReactNode; foot: ReactNode; wide?: boolean }) {
+  const box = useTrap<HTMLDivElement>();
   // Before the first paint: Escape works from the moment the window shows.
   useLayoutEffect(() => {
-    const on = (e: KeyboardEvent) => e.key === "Escape" && !document.querySelector('[data-testid="confirm"], .menu') && onClose();
+    const on = (e: KeyboardEvent) => e.key === "Escape" && !document.querySelector('[data-testid="confirm"], [data-testid="question"], .menu') && onClose();
     window.addEventListener("keydown", on);
     return () => window.removeEventListener("keydown", on);
   }, [onClose]);
   return (
-    <div className="overlay" role="dialog" aria-modal aria-label={title} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="overlay" role="dialog" aria-modal aria-label={title} ref={box} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`modal ${wide ? "wide" : ""}`}>
         <div className="modal-head">
           <div>

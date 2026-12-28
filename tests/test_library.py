@@ -630,14 +630,14 @@ def test_assistant_only_suggests(lib, monkeypatch):
         prompts.append(p)
         return answers[len(prompts) - 1]
     monkeypatch.setattr(cm, "_gemini_json", ask)
-    r = cm.assistant_chat([{"role": "user", "text": "warm up set"}])
+    r = cm.assistant_chat([{"role": "user", "text": "warm up set"}], {"autopilot": "Autopilot: names, tags and cues"})
     assert "Cat" in prompts[1] and str(lib.dir) not in prompts[1]
     assert [a["type"] for a in r["actions"]] == ["crate", "show", "smart", "open"]
     assert len(r["actions"][0]["paths"]) == 2 and r["actions"][2]["count"] == 1
     assert not list(lib.crates.glob("*.crate")) and not cm.get_smart_crates()
     for bad in ({"type": "open", "page": "x"}, {"type": "crate", "name": "a", "tracks": [5]}, "x",
                 {"type": "show", "filters": {"issue": "zz"}}):
-        assert cm._assistant_action(bad, {}) is None
+        assert cm._assistant_action(bad, {}, {"autopilot": "Autopilot"}) is None
 
 
 # ── command line and threads ──

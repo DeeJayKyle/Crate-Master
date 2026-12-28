@@ -36,9 +36,19 @@ test("names and loudness on their own; the older one is undone and the newer one
   test.setTimeout(90_000);
   await open(page, "rename");
   await page.getByTestId("run").click();
+  await expect(page.getByTestId("question")).toContainText("your whole library?"); // no preview yet: it asks
+  await page.getByTestId("question-no").click();
+  expect(fs.existsSync(messy)).toBe(true);
+  await page.getByTestId("preview").click();
+  await expect(page.getByTestId("results")).toContainText("Zoe Example - Side Street");
+  await page.getByRole("checkbox", { name: /Rename zoe_example/ }).uncheck();
+  await expect(page.getByRole("checkbox", { name: /Rename zoe_example/ })).not.toBeChecked();
+  await page.getByRole("checkbox", { name: /Rename zoe_example/ }).check();
+  await page.getByTestId("apply-ticked").click();
   await expect.poll(() => fs.existsSync(clean)).toBe(true);
   await page.getByTestId("tab-quality").click();
   await page.getByTestId("run").click();
+  await page.getByTestId("question-yes").click();
   await expect(page.getByText("LUFS").first()).toBeVisible({ timeout: 60_000 });
 
   await page.getByTestId("nav-history").click();

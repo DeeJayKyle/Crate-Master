@@ -2,7 +2,8 @@
 // for them, the rules that tell them apart, and the artists whose country nobody knows yet.
 import { useMemo, useState } from "react";
 import { ChevronRight, Eye, Globe, ListMusic, Plus, SlidersHorizontal, RotateCcw, Search, X } from "lucide-react";
-import { PageHead } from "./pages";
+import { askFirst } from "./ask";
+import { PageHead, usePersisted } from "./pages";
 import { RunResults } from "./results";
 import { runTask, useStore } from "./store";
 import { ask, useEngine } from "./tracks";
@@ -41,12 +42,16 @@ function Add({ placeholder, onAdd, list, label, testId }: { placeholder: string;
   );
 }
 
+type Part = "countries" | "rules" | "names";
+const PARTS: [Part, string][] = [["countries", "Countries"], ["rules", "Rules"], ["names", "Other names"]];
+
 export function GenresPage() {
   const { data, setData } = useEngine<World>("genre_world", {});
   const [q, setQ] = useState("");
   const [region, setRegion] = useState("");
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [alias, setAlias] = useState("");
+  const [part, setPart] = usePersisted<Part>("cm.genres.part", "countries");
   const set = async (change: Partial<World> & { reset?: boolean }) => {
     const d = await ask<World>("genre_world", { set: change });
     if (d) setData(d);
@@ -58,7 +63,7 @@ export function GenresPage() {
       .filter(([c, g]) => (!region || data.regions[c] === region) && (!w || c.toLowerCase().includes(w) || g.some((x) => x.toLowerCase().includes(w))))
       .sort((a, b) => a[0].localeCompare(b[0]));
   }, [data, q, region]);
-  if (!data) return <PageHead icon={<Globe size={22} />} title="Global genres & countries" sub="Reading…" />;
+  if (!data) return <PageHead icon={<Globe size={22} />} title="Genres & countries" sub="Reading…" />;
   const tree = (country: string, genres: string[] | null) => {
     const next = { ...data.tree };
     if (genres) next[country] = genres;
@@ -69,9 +74,18 @@ export function GenresPage() {
   const grouping = GROUPING.find((g) => g[0] === data.grouping)!;
   return (
     <>
-      <PageHead icon={<Globe size={22} />} title="Global genres & countries" sub="Tags only get genres from this list, with the artist's country in front: Ugandan Dancehall, Naija Afrobeat, UK Drill." />
+      <PageHead icon={<Globe size={22} />} title="Genres & countries" sub="Tags only get genres from this list, with the artist's country in front: Ugandan Dancehall, Naija Afrobeat, UK Drill." />
+      <div className="segmented" role="tablist" aria-label="Genres & countries" style={{ marginBottom: 16 }}>
+        {PARTS.map(([v, label]) => (
+          <button key={v} role="tab" aria-selected={part === v} className={part === v ? "on" : ""} onClick={() => setPart(v)} data-testid={`genres-${v}`}>
+            {label}
+          </button>
+        ))}
+      </div>
 
-      <div className="card">
+      {part === "countries" && (
+      <>
+      <div className="card" style={{ marginTop: 0 }}>
         <div className="option">
           <div className="option-text">
             <div className="option-title">Genre crates in Serato</div>
@@ -145,7 +159,7 @@ export function GenresPage() {
                       </span>
                     ))}
                     <Add label="Add subgenre" placeholder={`${word} House`} onAdd={(g) => !list.some((x) => x.toLowerCase() === g.toLowerCase()) && tree(country, [...list, g])} testId="subgenre-add" />
-                    <button className="btn ghost sm" onClick={() => tree(country, null)}>
+                    <button className="btn ghost sm" onClick={async () => (await askFirst({ title: `Remove ${country} and its ${list.length} genre(s)?`, yes: "Remove", danger: true, body: "New tags won't use them any more. Songs that have them keep them. “Reset” brings the built-in countries back." })) && tree(country, null)}>
                       Remove {country}
                     </button>
                   </div>
@@ -157,8 +171,12 @@ export function GenresPage() {
         </div>
       </div>
 
-      <Rules />
+      </>
+      )}
 
+      {part === "rules" && <Rules />}
+
+      {part === "names" && (
       <div className="grid grid-2">
         <div className="card" style={{ marginTop: 0 }} data-testid="aliases">
           <div className="card-title">Other names</div>
@@ -195,6 +213,7 @@ export function GenresPage() {
           </div>
         </div>
       </div>
+      )}
       <datalist id="all-genres">
         {[...new Set([...data.bases, ...genres])].map((g) => (
           <option key={g} value={g} />

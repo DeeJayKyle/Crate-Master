@@ -72,11 +72,11 @@ def test_drop_a_folder_from_outside(downloads, lib, offline, reports):  # noqa: 
     running = [d["title"] for k, d in reports if k == "autopilot_stage" and d["status"] == "running"]
     assert running == list(cm.STAGES) and running[0] == "Clean names"
     assert tree(downloads) == before                       # the download is untouched
-    assert [f.name for f in lib.glob("*.mp3")] == ["DJ Someone - Big Tune (Extended Mix).mp3"]
+    assert [f.name for f in lib.glob("*.mp3")] == ["DJ Someone - Big Tune (Extended Mix, Clean).mp3"]
     f = next(lib.glob("*.mp3"))
     mf = mediafile.MediaFile(str(f))
     assert (mf.artist, mf.title, mf.genre, mf.year) == \
-        ("DJ Someone", "Big Tune (Extended Mix)", "House", 2020)
+        ("DJ Someone", "Big Tune (Extended Mix, Clean)", "House", 2020)
     assert mf.rg_track_gain is None and not mf.lufs         # loudness is a feature of its own
     assert cm.read_serato_cues(f)
     assert mf.comments.startswith("[E") and "LUFS]" not in mf.comments
@@ -125,7 +125,7 @@ def test_a_dropped_crate_is_renamed_in_place_and_serato_follows(lib, offline, tm
     before = tree(outside, crate_dir().parent)
 
     cm.run_autopilot([str(crate)])
-    clean = outside / "Some Artist - Some Song.mp3"
+    clean = outside / "Some Artist - Some Song (Dirty).mp3"
     assert clean.is_file() and not messy.exists()           # renamed where it was, not copied
     assert not list(lib.glob("Some*"))
     assert cm.parse_serato_crate(crate.read_bytes()) == [rel(clean)]
@@ -367,7 +367,7 @@ def test_regional_genres_land_in_the_users_list(monkeypatch):
 @pytest.mark.parametrize("name,want", [
     ("Artist - Title (Extended Mix)", ("Artist", "Title", "Extended Mix")),
     ("Blur - Song 22", ("Blur", "Song 22", "")),            # a clean name isn't "cleaned"
-    ("124 - 8A - Artist - Title [Dirty]", ("Artist", "Title", "")),
+    ("124 - 8A - Artist - Title [Dirty]", ("Artist", "Title", "Dirty")),
     ("artist_-_title_(djpool.com)", ("Artist", "Title", "")),
 ])
 def test_known_names(tmp_path, name, want):

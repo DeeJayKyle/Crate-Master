@@ -1,5 +1,6 @@
 """Shared base: paths, API keys, settings, console output, progress and small helpers."""
 
+import base64
 import json
 import math
 import os
@@ -59,6 +60,51 @@ load_dotenv(_SCRIPT_DIR / ".env", override=False, encoding="utf-8")
 BUNDLED_ENV_NAME = "cratemate_defaults.env"
 
 
+_PROTECTED = "dpapi:"
+
+
+def _dpapi(data: bytes, lock: bool) -> bytes:
+    """Windows' own protection for secrets: only this Windows user on this PC can read them."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_char))]
+
+    crypt, kernel = ctypes.WinDLL("crypt32", use_last_error=True), ctypes.WinDLL("kernel32")
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    keep = ctypes.create_string_buffer(data, len(data))
+    given, made = Blob(len(data), ctypes.cast(keep, ctypes.POINTER(ctypes.c_char))), Blob()
+    call = crypt.CryptProtectData if lock else crypt.CryptUnprotectData
+    if not call(ctypes.byref(given), None, None, None, None, 1, ctypes.byref(made)):  # 1: never ask anything
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return ctypes.string_at(made.data, made.size)
+    finally:
+        kernel.LocalFree(made.data)
+
+
+def _protect(value: str) -> str:
+    """How a key is kept in the .env file: unreadable for others on Windows, as it is elsewhere
+    (there the file itself is private)."""
+    if not IS_WINDOWS or not value or value.startswith(_PROTECTED):
+        return value
+    try:
+        return _PROTECTED + base64.b64encode(_dpapi(value.encode(), True)).decode()
+    except OSError:
+        return value
+
+
+def _unprotect(value: str) -> str:
+    """The key itself; "" when it was protected by another user or PC."""
+    if not value.startswith(_PROTECTED):
+        return value
+    try:
+        return _dpapi(base64.b64decode(value[len(_PROTECTED):]), False).decode()
+    except (OSError, ValueError, AttributeError, ImportError):
+        return ""
+
+
 def _load_builtin_keys() -> dict[str, str]:
     path = Path(getattr(sys, "_MEIPASS", _SCRIPT_DIR)) / BUNDLED_ENV_NAME
     if not path.is_file():
@@ -70,6 +116,9 @@ def _load_builtin_keys() -> dict[str, str]:
         return {}
 
 
+for _k, _v in list(os.environ.items()):
+    if _v.startswith(_PROTECTED):
+        os.environ[_k] = _unprotect(_v)
 BUILTIN_KEYS = _load_builtin_keys()
 for _k, _v in BUILTIN_KEYS.items():
     os.environ.setdefault(_k, _v)
@@ -240,9 +289,14 @@ def get_library_dir() -> Path:
     return Path(config.get("library_dir", str(DEFAULT_LIBRARY_DIR)))
 
 
+def library_path(path: str | Path) -> Path:
+    """What was typed or pasted as a full path."""
+    return Path(os.path.expanduser(_clean_path_input(str(path)))).resolve()
+
+
 def set_library_dir(path: str | Path) -> Path:
     """Save a new library directory to persistent config. Returns the resolved Path."""
-    path = Path(os.path.expanduser(_clean_path_input(str(path)))).resolve()
+    path = library_path(path)
     config = load_config()
     config["library_dir"] = str(path)
     save_config(config)
@@ -451,7 +505,7 @@ C_GRAY = "\033[38;5;244m"
 C_BLUE = "\033[38;5;69m"
 C_BLUE_LT = "\033[38;5;111m"
 
-VERSION = "v3.6.1"
+VERSION = "v3.7.0"
 
 # ── SPLASH LOGO ────────────────────────────────────────────────────────────
 
@@ -822,7 +876,7 @@ def _read_env_file() -> dict[str, str]:
                     v = v.strip()
                     if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
                         v = v[1:-1]
-                    env.setdefault(k.strip(), v)  # primary wins
+                    env.setdefault(k.strip(), _unprotect(v))  # primary wins
         except (OSError, UnicodeDecodeError):
             pass
     return env
@@ -832,7 +886,7 @@ def _write_env_file(env: dict[str, str]) -> None:
     """Write a dict to the config-dir .env (the primary config location)."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     env_path = CONFIG_DIR / ".env"
-    lines = [f"{k}={v}" for k, v in env.items()]
+    lines = [f"{k}={_protect(v) if k in _API_KEY_NAMES else v}" for k, v in env.items()]
     env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     if not IS_WINDOWS:
         try:
@@ -868,6 +922,16 @@ def _save_api_keys(updates: dict[str, str]) -> None:
     for k, v in updates.items():
         # Removing your own key falls back to the built-in one, if any.
         _set_runtime_key(k, v or BUILTIN_KEYS.get(k, ""))
+
+
+def protect_saved_keys() -> None:
+    """Keys that versions before 3.7 left readable in the .env file."""
+    try:
+        text = (CONFIG_DIR / ".env").read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return
+    if IS_WINDOWS and re.search(rf"^\s*({'|'.join(_API_KEY_NAMES)})\s*=\s*(?!{_PROTECTED})\S", text, re.M):
+        _save_api_keys({})
 
 
 def _abort_active_progress() -> None:

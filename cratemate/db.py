@@ -10,9 +10,10 @@ from pathlib import Path
 from .core import (
     CONFIG_DIR, C_RED, C_RESET, C_YELLOW, NO_GENRE_SQL, TRASH_DIRNAME, _clean_path_input,
     _end_progress, _is_junk_file, _is_within, _library_filename, _path_key, _report, _safe_rename,
-    _start_progress, get_library_dir, load_config, parse_library_filename, save_config,
+    _start_progress, get_library_dir, load_config, no_genre, parse_library_filename, save_config,
 )
 from .media import MUSIC_EXTENSIONS, VIDEO_EXTENSIONS, open_media
+from .names import track_versions
 from .undo import _save_undo, tag_snapshot
 
 
@@ -209,7 +210,7 @@ CREATE TABLE IF NOT EXISTS tracks(
   artist TEXT, title TEXT, mix TEXT, album TEXT, genre TEXT, year INT, bpm REAL, key TEXT,
   camelot TEXT, comment TEXT, duration REAL, bitrate INT, has_art INT, cues TEXT, color TEXT,
   energy INT, intro INT, vocal TEXT, added INT, missing INT DEFAULT 0, error TEXT, search TEXT,
-  country TEXT, decade TEXT, heard_mood TEXT, shape TEXT, outro INT, drop_sec REAL, mood_tag TEXT, tagged INT);
+  country TEXT, decade TEXT, heard_mood TEXT, shape TEXT, outro INT, drop_sec REAL, mood_tag TEXT, tagged INT, versions TEXT);
 CREATE INDEX IF NOT EXISTS tracks_pkey ON tracks(pkey);
 CREATE TABLE IF NOT EXISTS user(path TEXT PRIMARY KEY, rating INT DEFAULT 0,
   labels TEXT DEFAULT '[]', mood TEXT DEFAULT '');
@@ -234,15 +235,25 @@ def _patiently(work, seconds: float = 30.0):
             time.sleep(0.05)
 
 
+def _versions(name: str, title: str | None) -> str:
+    """",Dirty,Intro," or "": with the commas one of them is easy to look for."""
+    found = track_versions(Path(name).stem, title or "")
+    return f",{','.join(found)}," if found else ""
+
+
 def _prepare_db(con) -> None:
     """Make library.db, or bring one from an older version up to date."""
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(_DB_SCHEMA)
-    if {"country", "shape", "mood_tag", "tagged"} <= {r[1] for r in con.execute("PRAGMA table_info(tracks)")}:
+    if {"country", "shape", "mood_tag", "tagged", "versions"} <= {r[1] for r in con.execute("PRAGMA table_info(tracks)")}:
         return
     with con:
         con.execute("BEGIN IMMEDIATE")  # another copy of the app may be doing the same
         have = {r[1] for r in con.execute("PRAGMA table_info(tracks)")}
+        if "versions" not in have:  # a list from before 3.7
+            con.execute("ALTER TABLE tracks ADD COLUMN versions TEXT")
+            con.executemany("UPDATE tracks SET versions=? WHERE path=?", [
+                (_versions(name, title), p) for p, name, title in con.execute("SELECT path,name,title FROM tracks").fetchall()])
         if "tagged" not in have:  # a list from before 3.5
             con.execute("ALTER TABLE tracks ADD COLUMN tagged INT")
         if "mood_tag" not in have:  # a list from before 3.4
@@ -381,6 +392,7 @@ def _read_track(path: Path, folder: Path, serato: dict | None = None) -> dict:
             row["color"] = f"#{color}" if color and color != "FFFFFF" else ""
         except Exception:  # noqa: BLE001 — odd Serato data is not an error of the track
             pass
+    row["versions"] = _versions(path.name, row["title"])
     row.update(_live_fields(path, row, serato))
     row["search"] = " ".join(str(row[k] or "") for k in (
         "artist", "title", "album", "genre", "country", "name", "comment")).lower()
@@ -586,7 +598,7 @@ ISSUES = {
                     "lower(substr(name,-4)) IN ('.mp3','.m4a','.ogg','opus')"),
     "no_bpm": ("No BPM", "Analyse them in Serato.", "bpm IS NULL"),
     "no_key": ("No key", "Analyse them in Serato.", "coalesce(camelot,'')=''"),
-    "no_cues": ("No hot cues", "Fix all now sets them.",
+    "no_cues": ("No hot cues", "Auto-Cue sets them.",
                 "cues='[]' AND lower(substr(name,-4)) IN ('.mp3','flac')"),
     "not_tagged": ("Not tagged by CrateMate yet", "Songs it has tagged carry a mark and are skipped the next time.",
                    "error='' AND coalesce(tagged,0)=0"),
@@ -615,6 +627,10 @@ def _track_where(f: dict) -> tuple[str, list]:
             v = v if isinstance(v, list) else [v]
             where.append(f"coalesce({col},'') COLLATE NOCASE IN ({','.join('?' * len(v))})")
             args += [str(x) for x in v]
+    if f.get("version"):
+        v = f["version"] if isinstance(f["version"], list) else [f["version"]]
+        where.append("(" + " OR ".join("instr(coalesce(versions,''),?)>0" for _ in v) + ")")
+        args += [f",{x}," for x in v]
     if isinstance(f.get("paths"), list):
         where.append("pkey IN (SELECT value FROM json_each(?))")
         args.append(json.dumps([_path_key(str(p)) for p in f["paths"]]))
@@ -637,6 +653,7 @@ _TRACK_SELECT = ("SELECT t.*, coalesce(u.rating,0) rating, coalesce(u.labels,'[]
 def _track_dict(r) -> dict:
     d = {k: r[k] for k in r.keys() if k not in ("search", "pkey", "mtime", "heard_mood", "mood_tag")}
     d["cues"], d["labels"] = json.loads(d["cues"] or "[]"), json.loads(d["labels"] or "[]")
+    d["versions"] = [v for v in (d.get("versions") or "").split(",") if v]
     d["shape"] = json.loads(d["shape"]) if d["shape"] else None
     return d
 
@@ -670,6 +687,12 @@ def library_facets() -> dict:
         out["label"] = [[r[0], r[1]] for r in con.execute(
             f"SELECT value, count(*) n FROM ({_TRACK_SELECT}), json_each(labels) "
             f"WHERE missing=0 GROUP BY value ORDER BY n DESC")]
+        out["genre"] = [g for g in out["genre"] if not no_genre(g[0])]  # "Other" says nothing
+        have: dict[str, int] = {}
+        for (v,) in con.execute("SELECT versions FROM tracks WHERE missing=0 AND coalesce(versions,'')<>''"):
+            for x in v.strip(",").split(","):
+                have[x] = have.get(x, 0) + 1
+        out["version"] = sorted(([k, n] for k, n in have.items()), key=lambda x: -x[1])
         out["total"] = con.execute("SELECT count(*) FROM tracks WHERE missing=0").fetchone()[0]
     out["scanned"] = LIBRARY_DB.exists() and out["total"] > 0
     out["folders"] = [{"path": str(f), "online": f.is_dir()} for f in music_folders()]

@@ -25,12 +25,13 @@ import { Need, ToolDef } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
 import { SectionColorsCard } from "./autocue";
+import { askFirst } from "./ask";
 import { DropHere, StageUndo } from "./autopilot";
-import { pageOfTask, pageById } from "./nav";
+import { FixIssue, MusicFoldersCard } from "./library";
+import { pageById } from "./nav";
 import { GenresPage } from "./genres";
-import { MusicFoldersCard } from "./library";
 import { ask, useEngine } from "./tracks";
-import { pickFolder } from "./engine";
+import { isTauri, pickFiles, pickFolder } from "./engine";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
 
 export type Nav = (page: string) => void;
@@ -110,6 +111,51 @@ function DjayCard() {
   );
 }
 
+interface Checked {
+  file: string;
+  cues: { slot: number; name: string; color: string; sec: number }[];
+  loops: { slot: number }[];
+  notes: string[];
+}
+
+/** What Serato will find in one file: read from the file itself. */
+function CheckFile() {
+  const [path, setPath] = useState("");
+  const [got, setGot] = useState<Checked | null>(null);
+  const look = async (file: string) => file.trim() && setGot(await ask<Checked>("check_cues", { path: file.trim() }));
+  return (
+    <div className="card" style={{ marginTop: 16 }} data-testid="check-file">
+      <div className="card-title">Can't see the cues in Serato?</div>
+      <div className="card-sub">Choose a song to see which cues are really in its file.</div>
+      <div className="path-field">
+        <input className="input mono" aria-label="Song to check" placeholder="C:\Users\you\Music\Song.mp3" value={path} onChange={(e) => setPath(e.target.value)} onKeyDown={(e) => e.key === "Enter" && look(path)} data-testid="check-file-path" />
+        {isTauri && (
+          <button className="btn" onClick={async () => { const f = (await pickFiles("Song to check"))?.[0]; if (f) { setPath(f); look(f); } }}>
+            <FolderOpen size={15} /> Browse…
+          </button>
+        )}
+        <button className="btn" disabled={!path.trim()} onClick={() => look(path)} data-testid="check-file-go">
+          <Search size={15} /> Check this file
+        </button>
+      </div>
+      {got && (
+        <div style={{ marginTop: 12 }} data-testid="check-file-result">
+          <strong>{got.file}</strong>: {got.cues.length} cue(s), {got.loops.length} loop(s)
+          <div className="small" style={{ marginTop: 6 }}>
+            {got.cues.map((c) => (
+              <span key={c.slot} style={{ marginRight: 12, display: "inline-block" }}>
+                <i style={{ display: "inline-block", width: 8, height: 8, borderRadius: 4, background: c.color, marginRight: 4 }} />
+                {c.slot}. {c.name || "Cue"} <span className="muted">{Math.floor(c.sec / 60)}:{String(Math.floor(c.sec % 60)).padStart(2, "0")}</span>
+              </span>
+            ))}
+          </div>
+          {got.notes.map((n) => <p key={n} className="small muted" style={{ marginBottom: 0 }}>{n}</p>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
   const app = useStore((s) => s.app);
   const task = useStore((s) => s.task);
@@ -143,7 +189,20 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
     if (runningTid) resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [runningTid]);
 
-  const start = (dry: boolean) => {
+  const free = useEngine<{ free: number }>("disk_free", tool.space ? {} : null, [run?.status]).data?.free;
+  const start = async (dry: boolean) => {
+    // A preview of just now has shown it all; without one, say what is about to happen.
+    const seen = run?.options.dry_run && run.status === "done";
+    if (!dry && tool.ask && !seen && !(await askFirst({
+      title: `${tool.title}: your whole library?`,
+      yes: tool.action,
+      body: (
+        <>
+          <p style={{ marginTop: 0 }}>{(app?.track_count ?? 0).toLocaleString()} songs in <span className="mono">{app?.library_dir}</span>.</p>
+          <p style={{ marginBottom: 0 }}>{tool.ask} You can undo it from History.</p>
+        </>
+      ),
+    }))) return;
     const options: Record<string, unknown> = { dry_run: dry };
     for (const o of tool.options ?? []) {
       options[o.key] = !!(opts[o.key] ?? o.default) && missing(o.needs, app).length === 0;
@@ -245,9 +304,10 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
             {busy && !mine && <span className="small muted">Waiting for “{task?.title}” to finish…</span>}
           </div>
           {tool.preview && <div className="field-help">Preview shows exactly what would change without touching any files.</div>}
+          {tool.space && !!free && <div className="field-help" data-testid="disk-free">{formatBytes(free)} free on your library's drive.</div>}
         </div>
 
-        <div className="card">
+        <div className="card how">
           <div className="card-title">How it works</div>
           <ol className="steps">
             {tool.steps.map((s) => (
@@ -297,6 +357,7 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
           </Empty>
         )}
       </div>
+      {tool.id === "djay" && <CheckFile />}
     </div>
   );
 }
@@ -317,11 +378,8 @@ export function RunStatus({ run }: { run: Run }) {
 
 export function Dashboard({ nav }: { nav: Nav }) {
   const app = useStore((s) => s.app);
-  const runs = useStore((s) => s.runs);
   const task = useStore((s) => s.task);
-  const recent = Object.values(runs)
-    .sort((a, b) => b.startedAt - a.startedAt)
-    .slice(0, 5);
+  const recent = app?.history.slice(0, 5) ?? [];
   const keys = app?.keys;
 
   const checklist: { ok: boolean; title: string; help: string; go: string; action: string }[] = [
@@ -336,6 +394,8 @@ export function Dashboard({ nav }: { nav: Nav }) {
 
   return (
     <div className="page">
+      <h1 className="sr-only">Home</h1>
+      {app && app.track_count === 0 && <FirstSteps nav={nav} />}
       <DropHere />
       <div className="grid grid-3" style={{ margin: "16px 0" }}>
         <Stat label="Tracks in library" value={app ? app.track_count.toLocaleString() : "…"} tone="accent" go={() => nav("library")} testId="stat-tracks" icon={<Music2 size={14} />} />
@@ -368,6 +428,7 @@ export function Dashboard({ nav }: { nav: Nav }) {
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontWeight: 600 }}>{i.title}</div>
                 </div>
+                <FixIssue id={i.id} nav={nav} />
                 <button
                   className="btn ghost sm"
                   onClick={() => {
@@ -381,29 +442,33 @@ export function Dashboard({ nav }: { nav: Nav }) {
               </div>
             ))
           ) : (
-            <p className="small muted">{health.total ? "Nothing is missing. Your library is in good shape." : "Your library is empty. Drop some music to start."}</p>
+            <p className="small muted">{health.total ? "Nothing is missing. Your library is in good shape." : app?.track_count ? "Scan your library once (Library → Tracks) to see what is missing." : "Your library is empty. Drop some music to start."}</p>
           )}
         </div>
         <div>
           <div className="card">
             <div className="card-title">Recent activity</div>
-            {recent.length === 0 ? (
-              <div className="small muted">Nothing yet this session.</div>
-            ) : (
-              recent.map((r) => (
-                <div key={r.tid} className="checklist-item">
-                  <div className={`check ${r.status === "done" ? "ok" : "todo"}`}>
-                    {r.status === "running" ? <Loader2 size={13} className="spin" /> : <CheckCircle2 size={14} />}
-                  </div>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontWeight: 600 }}>
-                      <a href={`#/${pageOfTask(r.name) ?? "dashboard"}`}>{r.title}</a>
-                      {r.options.dry_run ? <span className="muted"> · preview</span> : null}
-                    </div>
-                    <div className="small muted">{r.status === "done" ? `Finished in ${formatSeconds(r.seconds ?? 0)}` : r.status}</div>
-                  </div>
+            {task && (
+              <div className="checklist-item">
+                <div className="check todo"><Loader2 size={13} className="spin" /></div>
+                <div style={{ flex: 1, fontWeight: 600 }}>{task.title}</div>
+                <span className="small muted">Running</span>
+              </div>
+            )}
+            {!recent.length && !task && <div className="small muted">Nothing yet. What CrateMate changes is listed here and can be undone.</div>}
+            {recent.map((h) => (
+              <div key={h.id} className="checklist-item">
+                <div className="check ok"><CheckCircle2 size={14} /></div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 600 }} className="ellipsis">{h.operation}</div>
+                  <div className="small muted">{h.count.toLocaleString()} change(s) · {h.timestamp}</div>
                 </div>
-              ))
+              </div>
+            ))}
+            {recent.length > 0 && (
+              <button className="btn ghost sm" style={{ marginTop: 8 }} onClick={() => nav("history")}>
+                All of it, and undo <ArrowRight size={13} />
+              </button>
             )}
           </div>
           {doneCount < checklist.length && (
@@ -443,6 +508,43 @@ export function Dashboard({ nav }: { nav: Nav }) {
   );
 }
 
+/** The first time: three things, in order. */
+function FirstSteps({ nav }: { nav: Nav }) {
+  const app = useStore((s) => s.app)!;
+  const [lib, setLib] = useState(app.library_dir);
+  return (
+    <div className="card" style={{ marginBottom: 16 }} data-testid="first-steps">
+      <div className="card-title">Welcome. Three steps and you're set.</div>
+      <ol className="steps">
+        <li>
+          <div style={{ flex: 1 }}>
+            <strong>Where is your music?</strong> <span className="muted">Choose the folder your DJ music is in. Nothing in it changes until you say so.</span>
+            <div className="row" style={{ marginTop: 8 }}>
+              <div style={{ flex: 1 }}>
+                <PathField value={lib} onChange={setLib} placeholder="C:\Users\you\Music\DJ" dialogTitle="Choose your music folder" testId="first-library" />
+              </div>
+              <button className="btn primary" disabled={!lib.trim() || (lib === app.library_dir && app.library_exists)} onClick={() => setLibrary(lib.trim())}>
+                Use this folder
+              </button>
+            </div>
+          </div>
+        </li>
+        <li>
+          <div style={{ flex: 1 }}>
+            <strong>Add a Gemini key</strong> <span className="muted">(optional). It finds more genres and years. YouTube works without one.</span>{" "}
+            {app.keys.GEMINI_API_KEY.set ? <span className="badge green">Done</span> : <button className="btn sm" onClick={() => nav("settings/online")}>Add key</button>}
+          </div>
+        </li>
+        <li>
+          <span>
+            <strong>Drop a few new songs below.</strong> <span className="muted">Autopilot names, tags and cues them, and one click takes it all back.</span>
+          </span>
+        </li>
+      </ol>
+    </div>
+  );
+}
+
 // ── history & trash ─────────────────────────────────────────────────────────
 
 export function HistoryPage() {
@@ -453,6 +555,13 @@ export function HistoryPage() {
     refresh();
   }, []);
   const lastUndo = runs["undo"];
+  const left = useEngine<Record<string, number>>("history_left", {}, [app?.history.length]).data ?? {};
+  const forget = async (h: AppState["history"][number]) => {
+    if (await askFirst({ title: `Forget “${h.operation}”?`, yes: "Forget it", danger: true, body: "It leaves the list and can't be undone any more. Your files stay as they are now." })) {
+      await ask("forget_step", { step: h.id });
+      refresh();
+    }
+  };
   return (
     <div className="page">
       <PageHead
@@ -492,13 +601,20 @@ export function HistoryPage() {
                       <td>
                         <span style={{ fontWeight: 600 }}>{h.operation}</span> {i === 0 && <span className="badge accent">Latest</span>}
                         <StageUndo step={h} />
+                        {!!h.failed && <div className="small" style={{ color: "var(--amber)" }}>{h.failed} change(s) couldn't be undone. Close programs that use the files, then try again.</div>}
+                        {!h.failed && left[h.id] > 0 && <div className="small muted" data-testid="history-left">{left[h.id]} of {h.count} can't be put back: the files aren't there now.</div>}
                       </td>
                       <td className="muted">{h.timestamp}</td>
                       <td className="num">{h.count}</td>
                       <td style={{ textAlign: "right" }}>
                         <button className="btn sm" disabled={!!task} onClick={() => runTask("undo", { step: h.id })} aria-label={`Undo ${h.operation}`} data-testid="undo-step">
-                          <RotateCcw size={13} /> Undo
+                          <RotateCcw size={13} /> {h.failed ? "Try again" : "Undo"}
                         </button>
+                        {(!!h.failed || left[h.id] >= h.count) && (
+                          <button className="btn ghost sm" disabled={!!task} onClick={() => forget(h)} data-testid="forget-step">
+                            Forget
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -521,6 +637,9 @@ export function HistoryPage() {
           <div className="row wrap">
             <button className="btn danger" disabled={!app?.trash.files || !!task} onClick={() => runTask("empty_trash")} data-testid="empty-trash">
               <Trash2 size={15} /> Empty trash
+            </button>
+            <button className="btn" disabled={!app?.trash.files || !!task} onClick={() => runTask("empty_trash", { older_than: 30 })} data-testid="empty-old-trash">
+              Only older than 30 days
             </button>
             <button className="btn" onClick={() => app && openPath(app.library_dir + (app.library_dir.includes("\\") ? "\\" : "/") + ".cratemate-trash")} disabled={!app?.trash.files}>
               <FolderOpen size={15} /> Open
@@ -545,8 +664,7 @@ function KeyRow({ k, state }: { k: (typeof KEYS)[number]; state?: { set: boolean
   const save = async (v: string) => {
     setSaving(true);
     try {
-      await setKey(k.name, v);
-      setValue("");
+      if (await setKey(k.name, v)) setValue("");
     } finally {
       setSaving(false);
     }
@@ -557,7 +675,7 @@ function KeyRow({ k, state }: { k: (typeof KEYS)[number]; state?: { set: boolean
         <div className="option-title">
           {k.label}
           {state?.builtin ? (
-            <span className="badge green" title="Included with this copy of CrateMate">
+            <span className="badge green" title="Came with this private copy of CrateMate">
               Built in
             </span>
           ) : state?.set ? (
@@ -594,7 +712,7 @@ function KeyRow({ k, state }: { k: (typeof KEYS)[number]; state?: { set: boolean
             Save
           </button>
           {state?.set && !state.builtin && (
-            <button className="btn ghost" disabled={saving} onClick={() => save("")} title="Forget this key (the built-in one is used again, if there is one)">
+            <button className="btn ghost" disabled={saving} onClick={() => save("")} title="Forget this key">
               Remove
             </button>
           )}
@@ -607,6 +725,7 @@ function KeyRow({ k, state }: { k: (typeof KEYS)[number]; state?: { set: boolean
 export function SettingsPage({ tab }: { tab: string }) {
   const app = useStore((s) => s.app);
   const task = useStore((s) => s.task);
+  const upkeep = useStore((s) => s.runs[runKey("look_after", { dry_run: true })]);
   const def = pageById(`settings/${tab}`)!;
   const [lib, setLib] = useState(app?.library_dir ?? "");
   useEffect(() => {
@@ -645,7 +764,7 @@ export function SettingsPage({ tab }: { tab: string }) {
           <div className="card-title">Upkeep</div>
           <Option
             title="Fix problems by itself"
-            help="When nothing else runs and Serato is closed: fills in missing genres and years, asks again where Google's limit was reached, repairs damaged files and finds songs your crates lost. What a file already says is never changed. Undo from History."
+            help="When nothing else runs and Serato is closed: fills in missing genres and years, asks again where Google's limit was reached and finds songs your crates lost. A damaged file is replaced by a repaired copy only when nearly all of it still plays, and the original waits in the trash. Tags that are already there are never changed. Undo from History."
             on={!!app?.look_after}
             onChange={setLookAfter}
           />
@@ -653,8 +772,13 @@ export function SettingsPage({ tab }: { tab: string }) {
             <button className="btn" disabled={!!task} onClick={() => runTask("look_after", { dry_run: true })} data-testid="look-after-preview">
               Preview
             </button>
-            <span className="small muted">Lists in the activity log what it would fix now.</span>
+            <span className="small muted">Shows what it would fix now. Nothing is changed.</span>
           </div>
+          {upkeep && (
+            <div style={{ marginTop: 14 }} data-testid="upkeep-results">
+              {upkeep.status === "running" ? <span className="small muted">Looking…</span> : <RunResults run={upkeep} />}
+            </div>
+          )}
         </div>
         <div className="card">
           <div className="card-title">Appearance</div>
@@ -712,9 +836,9 @@ export function SettingsPage({ tab }: { tab: string }) {
 }
 
 const SEARCH_MODES: [SearchSettings["mode"], string, string][] = [
-  ["ultra_fast", "Ultra-Fast", "Searches only for songs Gemini hardly knows. Quickest, and spends the fewest searches."],
-  ["balanced", "Balanced", "Searches when Gemini isn't quite sure. Right for most libraries."],
-  ["strict", "Strict", "Searches unless Gemini is almost certain. Slower, best for rare and regional music."],
+  ["ultra_fast", "Rarely", "Ultra-Fast: searches only for songs Gemini hardly knows. Quickest, and spends the fewest searches."],
+  ["balanced", "Sometimes", "Balanced: searches when Gemini isn't quite sure. Right for most libraries."],
+  ["strict", "Often", "Strict: searches unless Gemini is almost certain. Slower, best for rare and regional music."],
 ];
 
 /** When a Google search is worth its time. */
@@ -725,10 +849,10 @@ function SearchCard() {
   return (
     <div className="card" data-testid="search-mode">
       <div className="card-title">
-        <Search size={16} /> Search AI trigger mode
+        <Search size={16} /> How often to search Google
       </div>
       <div className="card-sub">Gemini tags 30 songs at once from what it knows. A song is searched on Google when Gemini is less sure than this, doesn't know the year, or disagrees with YouTube about it.</div>
-      <div className="segmented" role="radiogroup" aria-label="Search AI trigger mode">
+      <div className="segmented" role="radiogroup" aria-label="How often to search Google">
         {SEARCH_MODES.map(([mode, label]) => (
           <button key={mode} role="radio" aria-checked={s.mode === mode} className={s.mode === mode ? "on" : ""} disabled={s.locked} onClick={async () => (await ask("set_search", { mode })) && refresh()} data-testid={`search-${mode}`}>
             {label} ({s.modes[mode].toFixed(2)})

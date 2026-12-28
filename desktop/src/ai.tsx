@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, AudioLines, Bot, Disc3, Library, ListFilter, Loader2, Send, Sparkles } from "lucide-react";
 import { NeedScan } from "./library";
+import { EVERY_PAGE } from "./nav";
 import { Nav, PageHead } from "./pages";
 import { browse, runTask, useStore } from "./store";
 import { ask, Field, Filters, Track, TrackTable, useEngine } from "./tracks";
@@ -136,6 +137,8 @@ type Action =
   | { type: "crate"; label: string; name: string; paths: string[]; tracks: string[] }
   | { type: "smart"; label: string; crate: { name: string }; count: number }
   | { type: "open"; label: string; page: string };
+/** So that it never suggests a page that isn't there. */
+const PAGE_HELP = Object.fromEntries(EVERY_PAGE.map((p) => [p.id, `${p.title}: ${p.short}`]));
 interface Msg {
   role: "user" | "assistant";
   text: string;
@@ -163,7 +166,7 @@ export function AssistantPage({ nav }: { nav: Nav }) {
     setMsgs(next);
     setText("");
     setBusy(true);
-    const r = await ask<{ reply: string; actions: Action[] }>("chat", { messages: next.map(({ role, text }) => ({ role, text })) });
+    const r = await ask<{ reply: string; actions: Action[] }>("chat", { messages: next.map(({ role, text }) => ({ role, text })), pages: PAGE_HELP });
     setBusy(false);
     if (r) setMsgs([...next, { role: "assistant", text: r.reply, actions: r.actions }]);
     else {

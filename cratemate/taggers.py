@@ -2,6 +2,7 @@
 a song is in waterfall.py."""
 
 import json
+import os
 import re
 import shutil
 import threading
@@ -17,7 +18,7 @@ from .core import (
     load_config, no_genre, parse_library_filename, save_config,
 )
 from .media import open_media
-from .names import safe_component
+from .names import version_label, safe_component
 from .undo import UndoLog, _save_undo, tag_snapshot
 from .db import (
     _catalog_cache, _catalog_cache_get, _catalog_cache_put,
@@ -683,6 +684,23 @@ def gemini_post(prompt, config: dict, timeout: float = 60, **more):
     return resp
 
 
+def check_gemini_key(key: str) -> bool:
+    """Whether Google accepts this key. False: it couldn't be asked. Raises ValueError when it
+    says no. Nothing but the key is sent, and no quota is used."""
+    if re.search(r"\s", key) or len(key) < 20:
+        raise ValueError("That doesn't look like a Gemini key. Copy all of it, without spaces.")
+    if os.environ.get("CRATEMATE_OFFLINE"):
+        return False
+    try:
+        r = requests.get("https://generativelanguage.googleapis.com/v1beta/models", params={"pageSize": 1},
+                         headers={"x-goog-api-key": key}, timeout=10)
+    except requests.RequestException:
+        return False
+    if r.status_code in (400, 401, 403):
+        raise ValueError("Google doesn't accept this key. Copy it again from aistudio.google.com/apikey.")
+    return r.ok
+
+
 def _report_gemini_error(e: "requests.exceptions.HTTPError") -> bool:
     """Explain a Gemini API error in plain terms. Returns True when retrying
     further batches is pointless (bad model name, key, or permissions)."""
@@ -742,6 +760,10 @@ def gemini_fix_names(filenames):
                     artist = (entry.get("artist") or "").strip()
                     title = (entry.get("title") or "").strip()
                     mix = (entry.get("mix") or "").strip()
+                    # Clean, Dirty and Intro have to stay in the name, whatever Gemini thinks of them.
+                    there = f"{title} {mix}".lower()
+                    lost = [w for w in version_label(Path(filepath).stem).split() if w.lower() not in there]
+                    mix = " ".join([mix, *lost]).strip()
                     if title:  # Must have at least a title
                         results[str(filepath)] = (artist, title, mix)
 

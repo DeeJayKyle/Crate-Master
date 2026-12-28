@@ -154,3 +154,44 @@ def test_comment_has_the_loudness_and_replaces_the_old_block():
     assert cm.merge_energy_comment(once, block.replace("-8", "-12")) == \
         f"my note {block.replace('-8', '-12')} more"
     assert len(re.findall("LUFS", once)) == 1
+
+
+# ── versions of different length ──
+
+@pytest.fixture
+def edits(tmp_path):
+    wav = write(tmp_path / "long.wav", tune(11))
+    short = write(tmp_path / "short.wav", tune(11)[:, : 24 * SR])
+    return wav, short
+
+
+def test_a_radio_edit_is_no_duplicate_of_the_extended_mix(edits, tmp_path):
+    music = tmp_path / "Library"
+    music.mkdir()
+    convert(edits[0], music / "Kato - Night (Extended Mix).mp3")
+    convert(edits[1], music / "Kato - Night (Radio Edit).mp3")
+    convert(edits[0], music / "Kato - Night (Original Mix).mp3", "-b:a", "64k")
+    convert(edits[1], music / "Kato - Night (Radio Mix).mp3", "-b:a", "64k")
+    cm.remove_duplicates(music)
+    assert names(music) == {"Kato - Night (Extended Mix).mp3", "Kato - Night (Radio Edit).mp3"}
+
+
+def test_clean_up_only_takes_the_same_song(edits, tmp_path):
+    music, down = tmp_path / "Library", tmp_path / "Downloads"
+    music.mkdir(), down.mkdir()
+    convert(edits[1], music / "Kato - Night (Radio Edit).mp3")
+    convert(edits[1], down / "Kato - Night (Radio Edit).flac")
+    convert(edits[0], down / "Kato - Night (Extended Mix).mp3")
+    convert(edits[1], down / "Kato - Night (Dirty).mp3", "-b:a", "96k")
+    cm.clean_source_folder(down, music)
+    assert names(down) == {"Kato - Night (Extended Mix).mp3", "Kato - Night (Dirty).mp3"}
+
+
+def test_a_song_with_a_low_sample_rate_stops_nothing(edits, tmp_path):
+    music = tmp_path / "Library"
+    music.mkdir()
+    convert(edits[0], music / "Kato - Night.mp3", "-ar", "22050")
+    convert(edits[0], music / "x - Kato - Night.mp3", "-ar", "22050")
+    convert(edits[0], music / "Kato - Night (Original Mix).mp3", "-b:a", "320k")
+    cm.remove_duplicates(music)
+    assert "Kato - Night (Original Mix).mp3" in names(music)

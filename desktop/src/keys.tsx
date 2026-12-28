@@ -8,7 +8,7 @@ import { isFullScreen, setFullScreen, toggleFullScreen } from "./window";
 const SHORTCUTS: [string, [string, string][]][] = [
   ["Go to", [
     ["Ctrl K  or  /", "Find a track, page or action"],
-    ["Ctrl 1 … 5", "The sections, from Home to Assistant"],
+    ["Ctrl 1 … 6", "The sections, from Home to Assistant"],
     ["Ctrl Tab", "Next tab (with Shift: the one before)"],
     ["Alt ←  Alt →", "Back and forward (also the mouse's side buttons)"],
     ["Ctrl L", "Browse library"],
@@ -97,7 +97,7 @@ export function useShortcuts(page: string, nav: (p: string) => void, open: (hub:
       else if (e.key === "Tab") {
         const tabs = tabsOf(page);
         if (tabs.length > 1) nav(tabs[(tabs.indexOf(page) + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length]);
-      } else if (/^[1-5]$/.test(e.key) && !e.shiftKey) open(HUBS[Number(e.key) - 1].id);
+      } else if (/^[1-6]$/.test(e.key) && !e.shiftKey) open(HUBS[Number(e.key) - 1].id);
       else if (k === "l") nav("library");
       else if (k === "h") nav("history");
       else if (e.key === ",") open(FOOT[1].id);

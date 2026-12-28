@@ -228,15 +228,17 @@ def _home_key(f: Path) -> str:
     return "home:" + _audio_fingerprint(f)
 
 
-def _stage_names(drop: dict, names: dict, library: Path, dry_run: bool, made: dict | None = None) -> list[Path]:
+def _stage_names(drop: dict, names: dict, library: Path, dry_run: bool, made: dict | None = None,
+                 skip=()) -> list[Path]:
     """Stage 1: copy new files into the library and rename the others where
     they are. Returns the files to go on with; ``names`` gets their new paths.
-    ``made``: {path key: copy} from before the run was interrupted."""
-    files = [*drop["stay"], *drop["copy"]]
+    ``made``: {path key: copy} from before the run was interrupted. ``skip``: files that keep their name."""
+    keep = {_path_key(str(s)) for s in skip}
+    files = [f for f in (*drop["stay"], *drop["copy"]) if _path_key(str(f)) not in keep]
     names.update(known_names(files))
     copying = set(drop["copy"])
     undo: list[dict] = UndoLog("Clean names")
-    out: list[Path] = []
+    out: dict[Path, None] = {}  # in order, and quick to look in: libraries have 15,000 songs and more
     plan: list[dict] = []
     copied = renamed = already = 0
     progress = _start_progress(len(files), "Cleaning names")
@@ -280,14 +282,13 @@ def _stage_names(drop: dict, names: dict, library: Path, dry_run: bool, made: di
                 _report("autopilot_file", file=f.name, how="failed", error=str(e))
                 progress.update(i)
                 if f not in copying:
-                    out.append(f)
+                    out[f] = None
                 continue
             if how:
                 print(f"  {f.name}\n    {C_GREEN}{how}{C_RESET} → {to.name}")
-                plan.append({"old": f.name, "new": to.name, "how": how})
+                plan.append({"old": f.name, "new": to.name, "how": how, "path": str(f)})
             here = f if dry_run and how != "exists" else to
-            if here not in out:
-                out.append(here)
+            out[here] = None
             if how == "exists":
                 names[str(here)] = library_names(here)
             else:
@@ -301,18 +302,18 @@ def _stage_names(drop: dict, names: dict, library: Path, dry_run: bool, made: di
     _report("rename_plan", dry_run=dry_run, conflicts=0, unchanged=len(files) - len(plan),
             renames=plan)
     print(f"\n  {copied} copied, {renamed} renamed, {already} already in the library")
-    return out
+    return list(out)
 
 
-def clean_names(library: str | Path | None = None, dry_run: bool = False) -> int:
+def clean_names(library: str | Path | None = None, dry_run: bool = False, skip=()) -> int:
     """The names of the whole library as "Artist - Title (Mix)", and nothing else. Returns how many
-    files are named."""
+    files are named. ``skip``: files that stay as they are."""
     library = Path(library) if library else get_library_dir()
     files = _music_files(library)
     if not files:
         print(f"  No music files found in {library}")
         return 0
-    return len(_stage_names({"stay": files, "copy": []}, {}, library, dry_run))
+    return len(_stage_names({"stay": files, "copy": []}, {}, library, dry_run, skip=skip))
 
 
 def _new_moves(since: int, batch: dict) -> dict[str, Path]:

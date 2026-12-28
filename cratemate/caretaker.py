@@ -152,7 +152,7 @@ def repair_file(f: Path, session: Path, undo: list) -> str:
         for done, how in ways:
             r = _run("ffmpeg", "-y", "-err_detect", "ignore_err", "-i", f, "-map", "0:a:0", "-map_metadata", "0",
                      *how, tmp)
-            if r.returncode == 0 and tmp.is_file() and _plays(tmp, max(5.0, whole * 0.5)):
+            if r.returncode == 0 and tmp.is_file() and _plays(tmp, max(5.0, whole * 0.97)):  # never half a song
                 kept = session / f.name
                 n = 1
                 while kept.exists():
@@ -181,6 +181,7 @@ def repair_files(files: list[Path], dry_run: bool = False) -> int:
                 continue
             if dry_run:
                 print(f"  Would try to repair {f.name}")
+                _report("repaired", file=f.name, path=str(f), how="damaged: would be repaired, the original kept in the trash")
                 continue
             session = session or _new_trash_session(library if _is_within(f, library) else f.parent)
             try:
@@ -215,7 +216,7 @@ def leave_alone(actions: list[dict]) -> None:
 
 def look_after(dry_run: bool = False) -> dict:
     """Fix what can be fixed without asking: damaged files, empty tags, songs missing
-    from Serato's crates. What a file already says is never changed. Everything it did
+    from Serato's crates. Tags that are filled in already are never changed. Everything it did
     lately is one step in History."""
     todo = problems()
     tags = list(dict.fromkeys([*todo["again"], *todo["tags"]]))

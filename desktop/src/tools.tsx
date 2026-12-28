@@ -34,6 +34,10 @@ export interface ToolDef {
   options?: ToolOption[];
   preview: boolean;
   action: string;
+  /** Works on the whole library without asking anything itself: this is what the question says. */
+  ask?: string;
+  /** Writes new files next to the old ones: the page says how much room there is. */
+  space?: boolean;
   steps: string[];
   safety?: string;
 }
@@ -50,6 +54,7 @@ export const TOOLS: ToolDef[] = [
     needs: ["library"],
     preview: true,
     action: "Clean names",
+    ask: "Files whose name isn't “Artist - Title (Mix)” yet are renamed. Preview lists them first, and you can untick any.",
     steps: ["Reads each name and its tags.", "Takes out track numbers, website names and quality notes.", "Keeps remix and version names."],
   },
   {
@@ -60,9 +65,12 @@ export const TOOLS: ToolDef[] = [
     description: "Looks up genre, mood and year online. A song CrateMate has tagged carries a mark inside the file and is skipped the next time, unless something is missing or its genre says “Other”.",
     icon: Tags,
     needs: ["library"],
-    options: [{ key: "everything", title: "Also songs already tagged", help: "Off: only songs without CrateMate's mark, or with something missing. On: all of them are looked up again." }],
+    options: [{ key: "everything", title: "Also songs already tagged", help: "Off: only songs without CrateMate's mark, or with something missing. On: all of them are looked up again." },
+      { key: "no_genre", title: "Only songs without a genre", help: "Leaves the others out this time." },
+      { key: "unsure", title: "Only songs that weren't settled", help: "Those listed under “Tags to look up again” on the Autopilot page." }],
     preview: true,
     action: "Fix tags",
+    ask: "Genre, mood and year are looked up online and written into the files. Preview shows each change first.",
     steps: ["Skips the songs it tagged before.", "Asks YouTube, then Gemini, then Google Search, only as far as needed.", "Writes the tags and marks the song."],
   },
   {
@@ -75,7 +83,8 @@ export const TOOLS: ToolDef[] = [
     needs: ["library"],
     preview: true,
     action: "Find & remove",
-    steps: ["Compares names, then the sound itself.", "Shows you each group before anything moves.", "Puts the kept copy in the crates and playlists of the others."],
+    options: [{ key: "sound", title: "Compare the sound too", help: "Finds the same recording under another name. The first time it listens to every song; after that only to new ones.", default: true }],
+    steps: ["Compares names, then the sound itself.", "Clean, Dirty, Intro and Extended versions are never copies of each other.", "Shows you each group before anything moves.", "Puts the kept copy in the crates and playlists of the others."],
     safety: "You confirm before anything moves, and it can be undone.",
   },
   {
@@ -88,6 +97,7 @@ export const TOOLS: ToolDef[] = [
     needs: ["library", "ffmpeg"],
     preview: true,
     action: "Check & write",
+    ask: "Every song is listened to once and its loudness is written as a ReplayGain tag. The sound and your cues stay as they are.",
     steps: ["Looks for the cut-off a low bitrate leaves behind.", "Measures how loud the song is.", "Writes the loudness tags. Music and cues stay as they are."],
   },
   {
@@ -124,7 +134,7 @@ export const TOOLS: ToolDef[] = [
   {
     id: "clean-source",
     task: "clean_source",
-    title: "Clean up source folder",
+    title: "Clean up downloads",
     short: "Free space by trashing downloads that are already in your library.",
     description:
       "Finds tracks in a downloads folder that are already in your library — same artist, title and version — and moves them to the CrateMate trash. Different remixes are never matched.",
@@ -148,6 +158,8 @@ export const TOOLS: ToolDef[] = [
       { key: "cued", title: "Also convert FLACs that have Serato cues", help: "Off: they stay FLAC, because an MP3 can't take the cue points along." }],
     preview: true,
     action: "Convert FLACs",
+    ask: "Each FLAC becomes a 320 kbps MP3, and the FLAC goes to the trash unless you keep it.",
+    space: true,
     steps: ["Finds FLAC files that don't have an MP3 yet.", "Encodes 320 kbps CBR with FFmpeg and checks the output.", "Moves the FLAC to the trash (unless you keep it)."],
   },
   {
@@ -161,6 +173,8 @@ export const TOOLS: ToolDef[] = [
     options: [{ key: "keep", title: "Keep the original videos", help: "Leave each one next to its MP4 instead of moving it to the trash." }],
     preview: true,
     action: "Make MP4s",
+    ask: "Each MKV and WebM becomes an MP4, and the original goes to the trash unless you keep it.",
+    space: true,
     steps: ["Copies picture and sound as they are when an MP4 can hold them.", "Converts them otherwise (VP9, AV1, Opus…). That takes a while for long videos.", "Checks the MP4, then moves the original to the trash (unless you keep it)."],
     safety: "Everything can be undone from History.",
   },

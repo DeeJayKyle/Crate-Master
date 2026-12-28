@@ -188,6 +188,10 @@ test("crate manager: create, fill, arrange, move, rename, delete, restore a back
   const rows = page.getByTestId("track-row");
   await expect(rows).toHaveCount(4);
 
+  await page.getByTestId("crate-check").click();
+  await expect(page.getByTestId("crate-ready")).toContainText("0 of 4 songs are ready");
+  await page.getByRole("button", { name: "Close the check" }).click();
+
   // Drag the last song to the top; the crate file follows.
   const last = await rows.nth(3).locator(".vt-title").innerText().then((t) => t.split("\n")[0]);
   await drag(page, rows.nth(3).locator(".vt-title"), rows.nth(0), 0.2);
@@ -239,7 +243,8 @@ test("crate manager: create, fill, arrange, move, rename, delete, restore a back
 
 test("folders to crates, a command, missing songs, and back to a folder", async ({ page }) => {
   await studio(page);
-  await page.getByTestId("open-f2c").click();
+  await page.getByTestId("studio-more").click();
+  await page.getByRole("menuitem", { name: "Folder → crates" }).click();
   await page.getByTestId("f2c-folder").fill(lib);
   await page.getByTestId("f2c-preview").click();
   await expect(page.getByTestId("plan-tree")).toContainText("Techno");
@@ -279,7 +284,8 @@ test("folders to crates, a command, missing songs, and back to a folder", async 
   await page.getByRole("button", { name: "Close", exact: true }).click();
   await expect(page.getByTestId("drive")).toContainText("All found");
 
-  await page.getByTestId("open-c2f").click();
+  await page.getByTestId("studio-more").click();
+  await page.getByRole("menuitem", { name: "Crate → folder" }).click();
   await page.getByTestId("c2f-out").fill(path.join(root, "Stick"));
   await page.getByTestId("c2f-preview").click();
   await expect(page.getByTestId("c2f-plan")).toContainText("2 file(s)");
@@ -296,6 +302,8 @@ test("song list shows what is there and what is missing", async ({ page }) => {
   const m = page.getByTestId("song-matches");
   await expect(m).toContainText("1 of 2");
   await expect(m.getByRole("button", { name: "Beatport" })).toHaveCount(1);
+  await page.getByTestId("songs-csv").click();
+  await toast(page, "Saved as CSV");
   await open(page, "playlists");
   await page.getByTestId("playlist-link").fill("https://example.com/list");
   await page.getByTestId("playlist-preview").click();

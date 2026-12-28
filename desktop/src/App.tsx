@@ -27,6 +27,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { engine } from "./engine";
+import { QuestionDialog, useTrap } from "./dialogs";
 import { CleanPlan, DedupPlan, RenamePlan } from "./results";
 import { answerConfirm, cancelTask, clearLogs, continueTask, dismissToast, formatBytes, getState, openPath, runKey, runTask, setQuitAsk, showAutopilot, stopAndQuit, useStore } from "./store";
 import { AutopilotPage, AutopilotWindow, DropOverlay, PauseButton } from "./autopilot";
@@ -416,11 +417,12 @@ function ConfirmDialog() {
   const confirm = useStore((s) => s.confirm);
   const task = useStore((s) => s.task);
   const runs = useStore((s) => s.runs);
-  const okRef = useRef<HTMLButtonElement>(null);
+  const noRef = useRef<HTMLButtonElement>(null);
+  const box = useTrap<HTMLDivElement>(!!confirm);
 
   useEffect(() => {
     if (!confirm) return;
-    okRef.current?.focus();
+    noRef.current?.focus(); // Enter by mistake changes nothing
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && answerConfirm(false);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -446,6 +448,7 @@ function ConfirmDialog() {
         <div className="group-title">
           {plan.data.operation} <span className="muted small">· {plan.data.timestamp}</span>
         </div>
+        {plan.data.only_copies > 0 && <Callout>{plan.data.only_copies} song(s) exist only here now, because the files they came from are gone. They go to the CrateMate trash instead of being deleted.</Callout>}
         {plan.data.alone && <div className="small muted">Only this is undone. What you did since stays.</div>}
         {plan.data.lost > 0 && <Callout>{plan.data.lost} song(s) it added were changed since. They are removed with those changes.</Callout>}
         {(plan.data.actions as string[]).slice(0, 10).map((a, i) => (
@@ -472,8 +475,23 @@ function ConfirmDialog() {
           ? `${plan.data.renames.length} file(s)`
           : "";
 
+  const files = (n: number, what: string) => `${n.toLocaleString()} ${what}${n === 1 ? "" : "s"}`;
+  // Say what happens to how much, not just "Undo?".
+  const title =
+    plan?.kind === "undo_plan"
+      ? `Undo “${plan.data.operation}” (${files(plan.data.count, "change")})?`
+      : plan?.kind === "dedup_plan"
+        ? `Move ${files((plan.data.groups as any[]).reduce((a, g) => a + g.remove.length, 0), "duplicate")} to the trash?`
+        : plan?.kind === "clean_plan"
+          ? `Move ${files(plan.data.matches.length, "download")} to the trash?`
+          : plan?.kind === "rename_plan"
+            ? `Rename ${files(plan.data.renames.length, "file")}?`
+            : plan?.kind === "trash_plan"
+              ? `Permanently delete ${files(plan.data.files, "file")}${plan.data.older_than ? ` older than ${plan.data.older_than} days` : ""}?`
+              : confirm.text;
+
   return (
-    <div className="overlay" role="dialog" aria-modal aria-labelledby="confirm-title" data-testid="confirm">
+    <div className="overlay" role="dialog" aria-modal aria-labelledby="confirm-title" data-testid="confirm" ref={box}>
       <div className="modal">
         <div className="modal-head">
           <div className="modal-icon" style={permanent ? { background: "var(--red-soft)", color: "var(--red)" } : undefined}>
@@ -481,7 +499,7 @@ function ConfirmDialog() {
           </div>
           <div>
             <div style={{ fontWeight: 700, fontSize: 17 }} id="confirm-title">
-              {confirm.text}
+              {title}
             </div>
             <div className="small muted">
               {task?.title}
@@ -492,10 +510,10 @@ function ConfirmDialog() {
         {body && <div className="modal-body">{body}</div>}
         <div className="modal-foot">
           {!permanent && destructive && <span className="small muted" style={{ marginRight: "auto", alignSelf: "center" }}>You can reverse this from History.</span>}
-          <button className="btn" onClick={() => answerConfirm(false)} data-testid="confirm-no">
+          <button ref={noRef} className="btn" onClick={() => answerConfirm(false)} data-testid="confirm-no">
             Cancel
           </button>
-          <button ref={okRef} className={`btn ${permanent ? "danger" : "primary"}`} onClick={() => answerConfirm(true)} data-testid="confirm-yes">
+          <button className={`btn ${permanent ? "danger" : "primary"}`} onClick={() => answerConfirm(true)} data-testid="confirm-yes">
             {permanent ? "Delete permanently" : /undo/i.test(confirm.text) ? "Undo" : "Continue"}
           </button>
         </div>
@@ -507,9 +525,10 @@ function ConfirmDialog() {
 function QuitDialog() {
   const ask = useStore((s) => s.quitAsk);
   const task = useStore((s) => s.task);
+  const box = useTrap<HTMLDivElement>(!!ask);
   if (!ask) return null;
   return (
-    <div className="overlay" role="dialog" aria-modal>
+    <div className="overlay" role="dialog" aria-modal aria-label="Quit CrateMate" ref={box}>
       <div className="modal">
         <div className="modal-head">
           <div className="modal-icon">
@@ -545,6 +564,11 @@ function Toasts() {
             <div style={{ flex: 1, minWidth: 0 }}>
               <div className="toast-title">{t.title}</div>
               {t.body && <div className="toast-body">{t.body}</div>}
+              {t.page && (
+                <a className="link small" href={`#/${t.page}`} onClick={() => dismissToast(t.id)}>
+                  Open
+                </a>
+              )}
             </div>
             <button className="btn ghost sm icon" onClick={() => dismissToast(t.id)} aria-label="Dismiss">
               <X size={14} />
@@ -665,6 +689,7 @@ export default function App() {
       <AutopilotWindow nav={nav} />
       <ConfirmDialog />
       <QuitDialog />
+      <QuestionDialog />
       <DropOverlay />
       <ShortcutsDialog />
       <MenuHost />

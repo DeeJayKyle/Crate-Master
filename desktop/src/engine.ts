@@ -142,6 +142,13 @@ const MUSIC = "mp3 m4a flac wav aiff aif aac wma ogg oga opus wv ape mp2 mpc dsf
 /** Kinds that can't hold tags: CrateMate keeps them (KEPT_ASIDE there). */
 export const KEPT_ASIDE = /\.(mpe?g|m2v|vob|m?ts|m2ts|flv|ogv|aac|ac3|tta)$/i;
 
+export async function pickFile(title: string, name: string, extensions: string[]): Promise<string | null> {
+  if (!isTauri) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const res = await open({ directory: false, multiple: false, title, filters: [{ name, extensions }] });
+  return typeof res === "string" ? res : null;
+}
+
 export async function pickFiles(title: string): Promise<string[] | null> {
   if (!isTauri) return null;
   const { open } = await import("@tauri-apps/plugin-dialog");

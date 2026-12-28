@@ -4,6 +4,7 @@ import base64
 import contextlib
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -75,9 +76,25 @@ def _dir_size(path: Path) -> tuple[int, int]:
     return len(files), sum(f.stat().st_size for f in files)
 
 
-def empty_trash(library_dir: Path, dry_run: bool = False) -> None:
-    """Permanently delete everything CrateMate has moved to its trash."""
-    roots = [r for r in _trash_roots(library_dir) if r.is_dir()]
+def trash_age(session: Path) -> float:
+    """Days since a folder of the trash was made. Its name says when; its date may have been copied."""
+    m = re.search(r"(\d{8})(?:-(\d{6}))?", session.name)
+    try:
+        made = time.mktime(time.strptime(m[1] + (m[2] or "235959"), "%Y%m%d%H%M%S"))
+    except (TypeError, ValueError, OverflowError):
+        made = session.stat().st_mtime
+    return (time.time() - made) / 86400
+
+
+def empty_trash(library_dir: Path, dry_run: bool = False, older_than: int = 0) -> None:
+    """Permanently delete what CrateMate has moved to its trash. ``older_than``: only what
+    has been there for more than this many days."""
+    whole = [r for r in _trash_roots(library_dir) if r.is_dir()]
+    roots = whole if not older_than else [
+        d for r in whole for d in sorted(r.iterdir()) if d.is_dir() and trash_age(d) > older_than]
+    if older_than and not roots:
+        print(f"  {C_DIM}Nothing in the trash is older than {older_than} days.{C_RESET}")
+        return
     if not roots:
         print(f"  {C_DIM}Trash is empty.{C_RESET}")
         return
@@ -94,7 +111,7 @@ def empty_trash(library_dir: Path, dry_run: bool = False) -> None:
         return
     print(f"\n  {total_files} file(s), {_fmt_size(total_bytes)} in the trash.")
     _report("trash_plan", files=total_files, bytes=total_bytes,
-            roots=[str(r) for r in roots])
+            roots=[str(r) for r in roots], older_than=older_than)
     if dry_run:
         print(f"  {C_DIM}DRY RUN — nothing deleted{C_RESET}")
         return
@@ -107,8 +124,11 @@ def empty_trash(library_dir: Path, dry_run: bool = False) -> None:
         shutil.rmtree(r, onerror=lambda *a: None)
         if r.exists():
             failed += 1
+    for r in whole if older_than else ():
+        if not any(r.iterdir()):
+            r.rmdir()
     config = load_config()
-    config["trash_dirs"] = [str(r) for r in roots if r.exists()]
+    config["trash_dirs"] = [str(r) for r in whole if r.exists()]
     save_config(config)
     _forget_undo_into(roots)
     if failed:
@@ -127,6 +147,18 @@ def _forget_undo_into(roots: list[Path]) -> None:
     kept = [e for e in history
             if not any(a.get("type") == "move" and in_roots(a.get("dest", ""))
                        for a in e.get("actions", []))]
+    # Repaired files stand on their own: only the ones whose damaged original is gone go.
+    from .undo_alone import _keep, _names_of
+    trimmed = False
+    for e in kept:
+        acts = e.get("actions", [])
+        here = [i for i, a in enumerate(acts) if not (a.get("type") == "replace" and in_roots(a.get("kept", "")))]
+        if len(here) != len(acts):
+            _keep(e, acts, _names_of(e), here)
+            trimmed = True
+    kept = [e for e in kept if e.get("actions")]
+    if trimmed and len(kept) == len(history):
+        _write_history(kept)
     if len(kept) != len(history):
         _write_history(kept)
         print(f"  {C_DIM}{len(history) - len(kept)} undo step(s) that needed those "
@@ -148,7 +180,9 @@ def _fmt_size(n: int) -> str:
 #   auto_cues       : {"path", ["tags"], ["serato"], ["comments"]} → all that one save changed
 
 UNDO_FILE = CONFIG_DIR / "undo_log.json"
-UNDO_HISTORY_MAX = 20
+UNDO_HISTORY_MAX = 200
+UNDO_ALWAYS = 20          # this many are kept however big they are
+UNDO_ACTIONS_MAX = 50_000  # older ones only while all steps together stay below this
 _TAG_FIELDS = ("artist", "title", "album", "albumartist", "year", "genre")
 
 
@@ -190,7 +224,13 @@ def _write_history(history: list[dict]) -> None:
     if not history:
         UNDO_FILE.unlink(missing_ok=True)
         return
-    _write_atomic(UNDO_FILE, (json.dumps({"history": history[-UNDO_HISTORY_MAX:]},
+    keep = size = 0
+    for e in reversed(history[-UNDO_HISTORY_MAX:]):
+        size += len(e.get("actions", []))
+        if keep >= UNDO_ALWAYS and size > UNDO_ACTIONS_MAX:
+            break
+        keep += 1
+    _write_atomic(UNDO_FILE, (json.dumps({"history": history[-keep:]},
                                          indent=1) + "\n").encode("utf-8"))
 
 
@@ -443,6 +483,9 @@ def _undo_one(a: dict) -> str | None:
     src = Path(a["src"])
     dest = Path(a["dest"])
     if not dest.exists():
+        # A copy that was taken out already is what undoing it is about, unless its drive is away.
+        if t == "copy" and Path(a.get("library") or dest.parent).is_dir():
+            return None
         return f"Not found: {dest.name}"
     if t in ("move", "rename"):
         if src.exists() and not _same_name(src, dest) and not src.samefile(dest):
@@ -456,12 +499,68 @@ def _undo_one(a: dict) -> str | None:
         _remove_if_empty(dest.parent)
         return None
     if t == "copy":
-        dest.unlink()  # the original source file is untouched
+        if src.is_file():
+            dest.unlink()  # the original source file is untouched
+        else:  # this is the only copy left (or its drive isn't connected): never delete it
+            base = next((b for b in (a.get("library"), get_library_dir()) if b and _is_within(dest, b)), dest.parent)
+            base = Path(base)
+            session = base / TRASH_DIRNAME / time.strftime("undone-%Y%m%d")
+            _remember_trash_root(session.parent)
+            move_to_trash(dest, base, session)
         _remove_if_empty(dest.parent)
         for d in a.get("made") or []:  # folders made for it, deepest first
             _remove_if_empty(Path(d))
         return None
     return f"Unknown action type: {t}"
+
+
+def _only_copies(actions) -> int:
+    """How many songs an undo takes out of the library whose original isn't there any more."""
+    return sum(1 for a in actions if a.get("type") == "copy"
+               and not Path(a["src"]).is_file() and Path(a["dest"]).is_file())
+
+
+def _say_only_copies(n: int) -> None:
+    if n:
+        print(f"  {C_YELLOW}The original of {n} song(s) is gone. Their library copies go to the "
+              f"CrateMate trash instead of being deleted.{C_RESET}")
+
+
+def forget_step(step: str) -> bool:
+    """Take a step that can't be undone out of the history. Nothing on disk changes."""
+    history, left = _load_history(), undo_left()
+    kept = [e for e in history if e["id"] != step
+            or not (e.get("failed") or left.get(step, 0) >= len(e.get("actions", ())))]
+    if len(kept) == len(history):
+        return False
+    _write_history(kept)
+    return True
+
+
+def undo_left() -> dict[str, int]:
+    """How many changes of each step can't be taken back now, because the file isn't there: {id: number}.
+    Steps that can be undone completely aren't in it."""
+    there: dict[str, bool] = {}
+    moved: set[str] = set()  # undoing the later step first brings these back
+    out = {}
+    for e in reversed(_load_history()):
+        n = 0
+        for a in e.get("actions", ()):
+            if a.get("type") in ("move", "rename", "replace"):
+                p = a.get("dest") or a.get("kept")
+            elif a.get("type") in ("crate", "serato_db", "playlist", "copy"):
+                continue  # a copy that is gone needs no undoing
+            else:
+                p = a.get("path")
+            if not p or p in moved:
+                continue
+            if p not in there:
+                there[p] = os.path.exists(p)
+            n += not there[p]
+        if n:
+            out[e["id"]] = n
+        moved |= {a["src"] for a in e.get("actions", ()) if a.get("type") in ("move", "rename") and a.get("src")}
+    return out
 
 
 def _remove_if_empty(d: Path) -> None:
@@ -514,7 +613,9 @@ def undo_last_operation(keep_stages: int = 0, yes: bool = False, step: str = "",
     if len(actions) > 10:
         print(f"    {C_DIM}... and {len(actions) - 10} more{C_RESET}")
     print()
-    _report("undo_plan", operation=op, timestamp=ts, count=len(actions),
+    only = _only_copies(actions)
+    _say_only_copies(only)
+    _report("undo_plan", operation=op, timestamp=ts, count=len(actions), only_copies=only,
             actions=[_describe_action(a) for a in list(reversed(actions))[:200]])
 
     if any(a.get("type") in ("crate", "serato_db") for a in actions) and serato_running():
@@ -527,6 +628,7 @@ def undo_last_operation(keep_stages: int = 0, yes: bool = False, step: str = "",
     undone = 0
     errors = 0
     done: list[dict] = []
+    stuck: set[int] = set()
     # Newest first: e.g. a fix-tags rename is reverted before its tags are
     # restored at the original path.
     progress = _start_progress(len(actions), "Reverting actions")
@@ -539,6 +641,7 @@ def undo_last_operation(keep_stages: int = 0, yes: bool = False, step: str = "",
         if err:
             print(f"    {C_RED}{err}{C_RESET}")
             errors += 1
+            stuck.add(keep + len(actions) - i)
         else:
             undone += 1
             done.append(a)
@@ -546,17 +649,22 @@ def undo_last_operation(keep_stages: int = 0, yes: bool = False, step: str = "",
 
     _end_progress(progress)
     _clear_undo()
-    if keep:
-        _write_history([*_load_history(), {**entry, "actions": entry["actions"][:keep],
-                                           "checkpoints": points[:keep_stages], "serato": []}])
+    if keep or stuck:
+        # What stays, and what couldn't be undone now: a drive may be away or a file in use.
+        from .undo_alone import _keep, _names_of
+        left = {k: v for k, v in entry.items() if k != "failed"} | ({"failed": len(stuck)} if stuck else {})
+        _keep(left, entry["actions"], _names_of(entry), [*range(keep), *sorted(stuck)])
+        _write_history([*_load_history(), left])
     exact = not keep and not errors and undo_serato_patches(entry.get("serato") or [])
     _after_changes(done, undo=True, serato=not exact)
     if entry.get("operation") == "Fixed by itself":
         from .caretaker import leave_alone
         leave_alone(done)
     print(f"\n  {C_GREEN}Undone {undone} action(s){C_RESET}" +
-          (f", {C_RED}{errors} error(s){C_RESET}" if errors else ""))
-    remaining = len(history) - (not keep)
+          (f", {C_RED}{errors} error(s){C_RESET}. What couldn't be undone stays in the history, to try again"
+           if errors else ""))
+    _report("undo_done", undone=undone, failed=errors)
+    remaining = len(history) - (not keep and not stuck)
     if remaining:
         print(f"  {C_DIM}{remaining} earlier operation(s) can still be undone.{C_RESET}")
 

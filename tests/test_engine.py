@@ -20,7 +20,7 @@ from test_cratemate import make_mp3  # noqa: E402
 
 class EngineClient:
     def __init__(self, config_dir: Path):
-        env = dict(os.environ, CRATEMATE_CONFIG_DIR=str(config_dir), NO_COLOR="1",
+        env = dict(os.environ, CRATEMATE_CONFIG_DIR=str(config_dir), NO_COLOR="1", CRATEMATE_OFFLINE="1",
                    PYTHONIOENCODING="utf-8")
         for key in ("GEMINI_API_KEY",):
             env.pop(key, None)
@@ -82,7 +82,7 @@ def logs(client):
 def test_ping_and_state(engine, tmp_path):
     assert engine.call("ping")["pong"] is True
     lib = tmp_path / "Library"
-    assert engine.call("set_library_dir", path=str(lib))["library_dir"] == str(lib.resolve())
+    assert engine.call("set_library_dir", path=str(lib), create=True)["library_dir"] == str(lib.resolve())
     make_mp3(lib / "House" / "Artist - Track.mp3")
     state = engine.call("get_state")
     assert state["library_dir"] == str(lib.resolve())
@@ -128,8 +128,11 @@ def test_api_key_is_saved_masked(engine, tmp_path):
     engine.call("set_api_key", name="GEMINI_API_KEY", value="AIzaSyTESTKEY1234567890")
     key = engine.call("get_state")["keys"]["GEMINI_API_KEY"]
     assert key["set"] and "TESTKEY" not in key["masked"]
-    assert "GEMINI_API_KEY=AIzaSyTESTKEY1234567890" in \
-        (tmp_path / "config" / ".env").read_text(encoding="utf-8")
+    saved = (tmp_path / "config" / ".env").read_text(encoding="utf-8")
+    if sys.platform == "win32":  # only this Windows user can read it
+        assert "GEMINI_API_KEY=" in saved and "TESTKEY" not in saved
+    else:
+        assert "GEMINI_API_KEY=AIzaSyTESTKEY1234567890" in saved
     with pytest.raises(RuntimeError):
         engine.call("set_api_key", name="PATH", value="x")
 
@@ -144,9 +147,17 @@ def run_task(engine, task, confirm=None, **options):
         engine.call("confirm_reply", cid=msg["cid"], ok=confirm)
 
 
+def test_a_mistyped_library_folder_is_refused(engine, tmp_path):
+    before = engine.call("get_state")["library_dir"]
+    with pytest.raises(RuntimeError, match="no folder"):
+        engine.call("set_library_dir", path=str(tmp_path / "Musci"))
+    assert not (tmp_path / "Musci").exists()
+    assert engine.call("get_state")["library_dir"] == before
+
+
 def test_dedup_confirm_trash_and_undo(engine, tmp_path):
     lib = tmp_path / "Library"
-    engine.call("set_library_dir", path=str(lib))
+    engine.call("set_library_dir", path=str(lib), create=True)
     keep = make_mp3(lib / "House" / "Artist - Song.mp3")
     dupe = make_mp3(lib / "Artist - Song.mp3")
 
@@ -180,7 +191,7 @@ def test_errors_and_busy(engine, tmp_path):
 
 def test_cancel_while_waiting_for_confirmation(engine, tmp_path):
     lib = tmp_path / "Library"
-    engine.call("set_library_dir", path=str(lib))
+    engine.call("set_library_dir", path=str(lib), create=True)
     make_mp3(lib / "A - B.mp3")
     dupe = make_mp3(lib / "x" / "A - B.mp3")
     engine.call("run_task", task="dedup", options={})

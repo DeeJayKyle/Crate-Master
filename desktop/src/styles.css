@@ -8,8 +8,10 @@
   --border-strong: #3a3e4a;
   --text: #eceef4;
   --text-2: #b4b9c6;
-  --muted: #858c9b;
+  --muted: #8f96a5;
   --accent: #4f7bff;
+  --accent-btn: #3d67e6;
+  --red-btn: #cf3a49;
   --accent-hover: #6a8fff;
   --accent-soft: rgba(79, 123, 255, 0.14);
   --violet: #9b6bff;
@@ -48,16 +50,18 @@
   --border-strong: #cdd2dc;
   --text: #14161b;
   --text-2: #3d4350;
-  --muted: #6a717f;
+  --muted: #5c6371;
   --accent: #3d6bf5;
+  --accent-btn: #3563ea;
+  --red-btn: #c92f3f;
   --accent-hover: #2f5ae0;
   --accent-soft: rgba(61, 107, 245, 0.1);
   --violet: #8455f0;
-  --green: #12925c;
+  --green: #0a7546;
   --green-soft: rgba(18, 146, 92, 0.1);
-  --amber: #b26b00;
+  --amber: #8f5500;
   --amber-soft: rgba(214, 140, 20, 0.12);
-  --red: #d93848;
+  --red: #c42c3c;
   --red-soft: rgba(217, 56, 72, 0.1);
   --shadow: 0 10px 34px rgba(20, 24, 40, 0.14);
   --topbar-bg: rgba(244, 245, 248, 0.85);
@@ -385,12 +389,17 @@ button {
   color: var(--muted);
   font-size: 13px;
 }
-.content a {
+.content a:not(.btn) {
   color: var(--accent-hover);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.content a.btn {
   text-decoration: none;
 }
-.content a:hover {
-  text-decoration: underline;
+.content a:not(.btn):hover {
+  text-decoration-thickness: 2px;
 }
 .checklist-item a {
   color: inherit;
@@ -741,17 +750,17 @@ button.stat:hover {
   cursor: not-allowed;
 }
 .btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-btn);
+  border-color: var(--accent-btn);
   color: white;
   box-shadow: 0 6px 16px rgba(79, 123, 255, 0.28);
 }
 .btn.primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+  filter: brightness(1.08);
 }
 .btn.danger {
-  background: var(--red);
-  border-color: var(--red);
+  background: var(--red-btn);
+  border-color: var(--red-btn);
   color: white;
 }
 .btn.danger:hover:not(:disabled) {
@@ -2295,6 +2304,26 @@ svg.twist {
     height: 220px;
   }
 }
+@media (max-height: 560px) {
+  .content {
+    padding-top: 12px;
+    padding-bottom: 14px;
+  }
+  .tabs button {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  .page-icon {
+    display: none;
+  }
+  .page-title {
+    font-size: 18px;
+  }
+  .topbar {
+    min-height: 0;
+    height: 42px;
+  }
+}
 @media (max-height: 700px) {
   .content .page-sub {
     display: none;
@@ -2313,8 +2342,13 @@ svg.twist {
   cursor: pointer;
   font: inherit;
 }
-.link:hover {
+.link {
   text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.link:hover {
+  text-decoration-thickness: 2px;
 }
 .picker {
   position: relative;
@@ -2729,6 +2763,41 @@ tr.rejected td {
 }
 .ins-track {
   margin-top: 14px;
+}
+.ins-roll {
+  overflow-x: auto;
+}
+.ins-loop {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border: 2px solid var(--accent);
+  border-radius: 4px;
+  pointer-events: none;
+}
+.small-player .ins-wave {
+  height: 48px;
+}
+.small-player {
+  padding: 10px 14px;
+}
+.small-player .ins-track {
+  margin-top: 8px;
+}
+.small-player ~ .card .vt {
+  height: max(320px, calc(100vh - 470px));
+}
+.group.rejected {
+  opacity: 0.6;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .ins-vocals > div {
   position: relative;

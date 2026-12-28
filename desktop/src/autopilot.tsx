@@ -2,6 +2,7 @@
 // The window shows the three stages as they happen and can take it all back.
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Check, Eye, FileMusic, FolderOpen, Loader2, Minus, Pause, Play, RefreshCw, RotateCcw, Square, Undo2, WandSparkles, X } from "lucide-react";
+import { useTrap } from "./dialogs";
 import { isTauri, pickFiles, pickFolder } from "./engine";
 import { Nav, PageHead } from "./pages";
 import { AppState, browse, cancelTask, formatSeconds, pauseTask, Report, Run, runTask, setAutopilot, showAutopilot, startAutopilot, useStore } from "./store";
@@ -84,6 +85,7 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
   const running = run.status === "running";
   const now = useNow(running);
   const box = useRef<HTMLDivElement>(null);
+  const trap = useTrap<HTMLDivElement>();
   const start = find(run.reports, "autopilot_start");
   const summary = find(run.reports, "autopilot_summary");
   const retry = find(run.reports, "autopilot_retry");
@@ -134,7 +136,7 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
   const whole = running ? ((doneStages + (progress ? Math.min(1, progress.current / Math.max(1, progress.total)) : 0)) / stages.length) * 100 : 100;
 
   return (
-    <div className="overlay" role="dialog" aria-modal aria-labelledby="ap-title" data-testid="autopilot">
+    <div className="overlay" role="dialog" aria-modal aria-labelledby="ap-title" ref={trap} data-testid="autopilot">
       <div className="modal ap" tabIndex={-1} ref={box}>
         <div className="ap-head">
           <div className={`ap-mark ${running ? "on" : ""}`}>{undone && !partly ? <Undo2 size={22} /> : !running && run.status === "done" ? <Check size={22} /> : <WandSparkles size={22} />}</div>
@@ -355,7 +357,8 @@ export function AutopilotPage({ nav }: { nav: Nav }) {
   return (
     <div className="page">
       <PageHead icon={<WandSparkles size={22} />} title="Autopilot" sub="Drop music and it comes out ready to play: clean names, tags and cue points. No questions, and each can be undone." />
-      <div className="cols">
+      <DropHere />
+      <div className="cols" style={{ marginTop: 16 }}>
         <div className="card">
           <div className="card-title">What it does</div>
           <ol className="steps">
