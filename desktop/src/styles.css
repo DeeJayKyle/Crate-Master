@@ -944,6 +944,9 @@ button.stat:hover {
   background: var(--green-soft);
   color: var(--green);
 }
+:root[data-theme="light"] .badge.green {
+  color: #086339; /* also on a chosen, blue card */
+}
 .badge.amber {
   background: var(--amber-soft);
   color: var(--amber);

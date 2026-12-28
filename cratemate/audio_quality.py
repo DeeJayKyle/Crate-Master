@@ -1,17 +1,19 @@
 """What the sound says about a file: fake bitrates and sound-alikes."""
 
+import concurrent.futures
 import math
+import os
 import subprocess
 import time
 from pathlib import Path
 
 from . import dsp
 from .core import (
-    C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress, _path_key, _print,
+    C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress, _hold, _path_key, _print,
     _report, _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint, find_audio_files,
 )
 from .media import open_media
-from .db import _TRACK_SELECT, _db, _track_dict, library_query
+from .db import _TRACK_SELECT, _db, _track_dict, library_query, save_catalog_cache
 
 # ── FAKE BITRATE DETECTION ─────────────────────────────────────────────────
 
@@ -298,6 +300,84 @@ def classify_quality(band_ratio: float, cutoff_khz: float,
     return (verdict, confidence, true_bitrate)
 
 
+def spectrum(filepath: Path, np) -> tuple[float, float] | None:
+    """(band ratio, cutoff in kHz) of a file, remembered by its sound: a second look costs nothing."""
+    from .loudness import _keep, _known, reading
+    key, known = _known("spectrum", filepath)
+    if known:
+        return known["ratio"], known["cutoff"]
+    with reading(filepath):
+        seen = detect_spectral_cutoff(filepath, np)
+    if seen is None:
+        return None
+    _keep(key, {"ratio": float(seen[0]), "cutoff": float(seen[1])})
+    return float(seen[0]), float(seen[1])
+
+
+def _judge(files: list[Path], seen, progress, results_ok: list, results_suspect: list, results_fake: list) -> None:
+    """Say of each file whether it is what it claims, as its measurement in ``seen`` comes in."""
+    total = len(files)
+    for i, (filepath, result) in enumerate(zip(files, seen), 1):
+        name = filepath.name
+        is_lossless = filepath.suffix.lower() in LOSSLESS_EXTENSIONS
+
+        # Get claimed bitrate
+        try:
+            mf = open_media(filepath)
+            claimed_bitrate = int(mf.bitrate / 1000) if mf.bitrate else 0
+            # Detect VBR: mediafile doesn't expose this directly, so we
+            # use a heuristic — non-standard bitrates are likely VBR
+            is_vbr = claimed_bitrate not in (128, 160, 192, 224, 256, 320)
+        except Exception:
+            claimed_bitrate = 0
+            is_vbr = False
+
+        if is_lossless:
+            bitrate_label = "lossless"
+        elif claimed_bitrate > 0:
+            bitrate_label = f"{claimed_bitrate}kbps"
+        else:
+            bitrate_label = "???kbps"
+
+        if result is None:
+            _print(f"  {C_DIM}{i:>4}/{total}  {name:<50} {bitrate_label:<10} skipped (too short or unreadable){C_RESET}")
+            _report("bitrate", file=name, path=str(filepath), claimed=bitrate_label,
+                    verdict="SKIPPED")
+            progress.update(i)
+            continue
+
+        band_ratio, cutoff_khz = result
+        verdict, confidence, true_br = classify_quality(
+            band_ratio, cutoff_khz, claimed_bitrate, is_lossless, is_vbr)
+
+        # Format output
+        cutoff_str = f"{cutoff_khz:.1f}kHz"
+        entry = (filepath, bitrate_label, cutoff_str, confidence, verdict, true_br)
+
+        if verdict == "OK":
+            color = C_GREEN
+            verdict_str = f"[{confidence:>2}] OK"
+            results_ok.append(entry)
+        elif verdict == "SUSPECT":
+            color = C_YELLOW
+            verdict_str = f"[{confidence:>2}] SUSPECT"
+            results_suspect.append(entry)
+        else:
+            color = C_RED
+            true_label = f" (true ~{true_br})" if not is_lossless else f" (from ~{true_br})"
+            verdict_str = f"[{confidence:>2}] LIKELY FAKE{true_label}"
+            results_fake.append(entry)
+
+        # Truncate name to fit
+        max_name = 45
+        display_name = name if len(name) <= max_name else name[:max_name - 2] + ".."
+        _print(f"  {color}{i:>4}/{total}  {display_name:<{max_name}}  {bitrate_label:<10} cutoff: {cutoff_str:<9} {verdict_str}{C_RESET}")
+        _report("bitrate", file=name, path=str(filepath), claimed=bitrate_label,
+                cutoff_khz=round(cutoff_khz, 2), confidence=confidence,
+                verdict=verdict, true_bitrate=true_br, lossless=is_lossless)
+        progress.update(i)
+
+
 def analyze_bitrate_quality(library_dir: str | Path,
                             include_lossless: bool = False,
                             target_paths: list[Path] | None = None) -> None:
@@ -354,81 +434,21 @@ def analyze_bitrate_quality(library_dir: str | Path,
     results_ok = []
     results_suspect = []
     results_fake = []
-    skipped = 0
     start_time = time.time()
     progress = _start_progress(total, "Analyzing bitrates")
 
-    for i, filepath in enumerate(files, 1):
-        name = filepath.name
-        suffix = filepath.suffix.lower()
-        is_lossless = suffix in LOSSLESS_EXTENSIONS
+    def look(f: Path) -> tuple[float, float] | None:
+        _hold()
+        return spectrum(f, np)
 
-        # Show what we're about to analyze before the slow FFmpeg+FFT pass
-        # so the bar reflects the file currently in flight, not the last one
-        # that finished.
-        progress.update(i - 1, f"Analyzing {name[:40]}")
-
-        # Get claimed bitrate
-        try:
-            mf = open_media(filepath)
-            claimed_bitrate = int(mf.bitrate / 1000) if mf.bitrate else 0
-            # Detect VBR: mediafile doesn't expose this directly, so we
-            # use a heuristic — non-standard bitrates are likely VBR
-            is_vbr = claimed_bitrate not in (128, 160, 192, 224, 256, 320)
-        except Exception:
-            claimed_bitrate = 0
-            is_vbr = False
-
-        if is_lossless:
-            bitrate_label = "lossless"
-        elif claimed_bitrate > 0:
-            bitrate_label = f"{claimed_bitrate}kbps"
-        else:
-            bitrate_label = "???kbps"
-
-        # Run spectral analysis
-        result = detect_spectral_cutoff(filepath, np)
-
-        if result is None:
-            _print(f"  {C_DIM}{i:>4}/{total}  {name:<50} {bitrate_label:<10} skipped (too short or unreadable){C_RESET}")
-            _report("bitrate", file=name, path=str(filepath), claimed=bitrate_label,
-                    verdict="SKIPPED")
-            skipped += 1
-            progress.update(i)
-            continue
-
-        band_ratio, cutoff_khz, _ = result
-        verdict, confidence, true_br = classify_quality(
-            band_ratio, cutoff_khz, claimed_bitrate, is_lossless, is_vbr)
-
-        # Format output
-        cutoff_str = f"{cutoff_khz:.1f}kHz"
-        entry = (filepath, bitrate_label, cutoff_str, confidence, verdict, true_br)
-
-        if verdict == "OK":
-            color = C_GREEN
-            verdict_str = f"[{confidence:>2}] OK"
-            results_ok.append(entry)
-        elif verdict == "SUSPECT":
-            color = C_YELLOW
-            verdict_str = f"[{confidence:>2}] SUSPECT"
-            results_suspect.append(entry)
-        else:
-            color = C_RED
-            true_label = f" (true ~{true_br})" if not is_lossless else f" (from ~{true_br})"
-            verdict_str = f"[{confidence:>2}] LIKELY FAKE{true_label}"
-            results_fake.append(entry)
-
-        # Truncate name to fit
-        max_name = 45
-        display_name = name if len(name) <= max_name else name[:max_name - 2] + ".."
-        _print(f"  {color}{i:>4}/{total}  {display_name:<{max_name}}  {bitrate_label:<10} cutoff: {cutoff_str:<9} {verdict_str}{C_RESET}")
-        _report("bitrate", file=name, path=str(filepath), claimed=bitrate_label,
-                cutoff_khz=round(cutoff_khz, 2), confidence=confidence,
-                verdict=verdict, true_bitrate=true_br, lossless=is_lossless)
-        progress.update(i)
-
-    _end_progress(progress)
+    pool = concurrent.futures.ThreadPoolExecutor(max(1, min(8, os.cpu_count() or 2)))
+    try:
+        _judge(files, pool.map(look, files), progress, results_ok, results_suspect, results_fake)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+        _end_progress(progress)
+        save_catalog_cache()
+    skipped = total - len(results_ok) - len(results_suspect) - len(results_fake)
     elapsed = time.time() - start_time
     _report("bitrate_summary", ok=len(results_ok), suspect=len(results_suspect),
             fake=len(results_fake), skipped=skipped, seconds=round(elapsed, 1))

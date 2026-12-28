@@ -20,7 +20,7 @@ from .media import open_media
 from .undo import UndoLog, _save_undo, tag_snapshot
 from .db import _music_files, catalog, save_catalog_cache
 from .audio_quality import (
-    CUTOFF_TO_BITRATE, LOSSLESS_EXTENSIONS, _check_numpy, classify_quality, detect_spectral_cutoff,
+    CUTOFF_TO_BITRATE, LOSSLESS_EXTENSIONS, _check_numpy, classify_quality, spectrum,
 )
 
 REPLAYGAIN_LUFS = -18.0        # what ReplayGain 2 players aim for
@@ -122,12 +122,11 @@ def true_quality(filepath: str | Path) -> dict:
         return {"kbps": 0, "claimed": 0, "verdict": "UNREADABLE", "lossless": lossless,
                 "cutoff_khz": 0}
     np = _check_numpy()
-    with reading(filepath):
-        seen = detect_spectral_cutoff(filepath, np) if np is not None else None
+    seen = spectrum(filepath, np) if np is not None else None
     if seen is None:  # too short to tell: take its word
         return {"kbps": 1411 if lossless else claimed, "claimed": claimed, "verdict": "UNKNOWN",
                 "lossless": lossless, "cutoff_khz": 0}
-    ratio, cutoff, _ = seen
+    ratio, cutoff = seen
     vbr = claimed not in (128, 160, 192, 224, 256, 320)
     verdict, _, _ = classify_quality(ratio, cutoff, claimed, lossless, vbr)
     kbps = 1411 if lossless else claimed

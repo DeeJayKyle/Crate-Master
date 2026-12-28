@@ -4,6 +4,7 @@ import csv
 import json
 import shutil
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
@@ -236,3 +237,20 @@ def test_undone_import_uses_the_trash_of_its_own_library(tmp_path):
     assert [p.name for p in (lib / cm.TRASH_DIRNAME).rglob("*.mp3")] == [song.name] and not song.parent.exists()
     assert cm._undo_one(a) is None  # taken out already: nothing left to do
     assert "Not found" in cm._undo_one({**a, "library": str(tmp_path / "unplugged")})
+
+
+def test_sound_quality_remembers_what_it_measured(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("numpy")
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs FFmpeg")
+    for i in range(3):
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"anoisesrc=d=20:seed={i}:r=44100", "-b:a", "128k",
+                        str(tmp_path / f"song {i}.mp3")], check=True)
+    q = sys.modules["cratemate.audio_quality"]
+    real, seen = q.detect_spectral_cutoff, []
+    monkeypatch.setattr(q, "detect_spectral_cutoff", lambda f, np: seen.append(f) or real(f, np))
+    said = []
+    for _ in range(2):
+        cm.analyze_bitrate_quality(tmp_path)
+        said.append([x for x in capsys.readouterr().out.splitlines() if "cutoff" in x and "/3" in x])
+    assert len(seen) == 3 and len(said[0]) == 3 and said[0] == said[1]
