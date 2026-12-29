@@ -3,14 +3,16 @@ private address on this computer that only the app knows."""
 
 import base64
 import secrets
+import sqlite3
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .core import _SUBPROCESS_FLAGS, _tool_path
+from .core import CONFIG_DIR, _SUBPROCESS_FLAGS, _tool_path
 from .media import MUSIC_EXTENSIONS, open_media
 
 BARS = 1600
@@ -74,12 +76,57 @@ def covers(paths: list) -> dict[str, str]:
     def one(p: str) -> str:
         try:
             s = _music(p).stat()
-            return _cover(p, s.st_size, s.st_mtime_ns)
+            return _cover(p, s.st_size, s.st_mtime_ns), f"{s.st_size}:{s.st_mtime_ns}"
         except (OSError, ValueError, subprocess.SubprocessError):
-            return ""
+            return "", ""
     paths = [str(p) for p in paths[:60]]
-    with ThreadPoolExecutor(3) as pool:
-        return dict(zip(paths, pool.map(one, paths)))
+    have = _kept_covers(paths)
+    todo = [p for p in paths if p not in have]
+    if todo:
+        with ThreadPoolExecutor(3) as pool:
+            fresh = dict(zip(todo, pool.map(one, todo)))
+        _keep_covers({p: c for p, c in fresh.items() if c[1]})
+        have.update({p: c[0] for p, c in fresh.items()})
+    return have
+
+
+# covers.db: the small covers, so a big library shows them at once the next time. It can be
+# deleted at any time.
+_COVERS_MAX = 30000
+
+
+def _covers_db():
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(CONFIG_DIR / "covers.db", timeout=5)
+    con.execute("CREATE TABLE IF NOT EXISTS covers(path TEXT PRIMARY KEY, stamp TEXT, data TEXT)")
+    return con
+
+
+def _kept_covers(paths: list[str]) -> dict[str, str]:
+    """Those read before, unless the file has changed since."""
+    try:
+        with closing(_covers_db()) as con:
+            rows = con.execute(f"SELECT path, stamp, data FROM covers WHERE path IN ({','.join('?' * len(paths))})", paths).fetchall()
+    except sqlite3.Error:
+        return {}
+    out = {}
+    for p, stamp, data in rows:
+        try:
+            s = Path(p).stat()
+        except OSError:
+            continue
+        if stamp == f"{s.st_size}:{s.st_mtime_ns}":
+            out[p] = data
+    return out
+
+
+def _keep_covers(new: dict[str, tuple[str, str]]) -> None:
+    try:
+        with closing(_covers_db()) as con, con:
+            con.executemany("INSERT OR REPLACE INTO covers VALUES(?,?,?)", [(p, stamp, data) for p, (data, stamp) in new.items()])
+            con.execute("DELETE FROM covers WHERE rowid <= (SELECT max(rowid) FROM covers) - ?", (_COVERS_MAX,))
+    except sqlite3.Error:
+        pass  # they are read from the songs again
 
 
 def _as_mp3(path: Path) -> bytes:

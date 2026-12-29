@@ -8,7 +8,7 @@ import { engine } from "./engine";
 import { usePersisted } from "./pages";
 import { Cover } from "./cover";
 import { runTask, toast, useStore } from "./store";
-import { Track, useEngine } from "./tracks";
+import { shortTitle, Track, useEngine } from "./tracks";
 
 interface Wave {
   duration: number;
@@ -489,6 +489,9 @@ interface Next {
   energy: number | null;
   score: number;
   why: string[];
+  /** It doesn't quite fit: shown because little else does. */
+  close: boolean;
+  versions?: string[];
 }
 
 /** What mixes well after this track, with the reasons. */
@@ -502,14 +505,15 @@ function NextTracks({ path, onPlay }: { path: string; onPlay: (path: string) => 
         <span>What to play next</span>
       </button>
       {open && error && <div className="small muted">{error}</div>}
-      {open && data && !data.length && <div className="small muted">Nothing fits by key and tempo, or this song has neither yet.</div>}
+      {open && data && !data.length && <div className="small muted">Nothing to compare with yet: this song or the others have no key or BPM. Analyse them in Serato first.</div>}
+      {open && !!data?.length && data.every((t) => t.close) && <div className="small muted" style={{ margin: "4px 0" }} data-testid="next-close">Nothing fits by key and tempo. These come closest.</div>}
       {open && !!data?.length && (
         <div className="next-list">
           {data.map((t) => (
-            <button key={t.path} title={t.why.join(", ")} onClick={() => onPlay(t.path)} data-testid="next-track">
+            <button key={t.path} className={t.close ? "close" : ""} title={t.why.join(", ")} onClick={() => onPlay(t.path)} data-testid="next-track">
               <b>{t.score}%</b>
               <span className="ellipsis">
-                <strong>{t.title}</strong> <span className="muted">{t.artist}</span>
+                <strong>{shortTitle(t)}</strong> <span className="muted">{t.artist}</span>
               </span>
               <small className="muted ellipsis">{t.why.join(", ")}</small>
               <span className="muted num">

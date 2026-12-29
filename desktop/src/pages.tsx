@@ -30,6 +30,7 @@ import { DropHere, StageUndo } from "./autopilot";
 import { FixIssue, MusicFoldersCard } from "./library";
 import { pageById } from "./nav";
 import { GenresPage } from "./genres";
+import { ReportButton, SeratoTest } from "./support";
 import { ask, useEngine } from "./tracks";
 import { isTauri, pickFiles, pickFolder } from "./engine";
 import { Callout, Empty, Option, PathField, Stat } from "./ui";
@@ -358,6 +359,7 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
         )}
       </div>
       {tool.id === "djay" && <CheckFile />}
+      {tool.id === "djay" && <SeratoTest />}
     </div>
   );
 }
@@ -817,6 +819,7 @@ export function SettingsPage({ tab }: { tab: string }) {
             <button className="btn ghost" onClick={() => openUrl("https://github.com/DeeJayKyle/Crate-Master")}>
               Project page <ArrowRight size={14} />
             </button>
+            <ReportButton />
           </div>
         </div>
         <div className="card" style={{ marginTop: 0 }} data-testid="privacy">

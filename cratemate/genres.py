@@ -586,6 +586,21 @@ def _vocabulary() -> dict:
     return v
 
 
+# "SA Amapiano": in front of a genre these letters mean a country. As the code of a country
+# on its own, SA is Saudi Arabia, but nobody writes its music that way.
+_SHORT = {"SA": "South Africa", "S.A.": "South Africa", "ZA": "South Africa", "UG": "Uganda", "KE": "Kenya", "TZ": "Tanzania",
+          "RW": "Rwanda", "NG": "Nigeria", "GH": "Ghana", "ZM": "Zambia", "ZW": "Zimbabwe"}
+_SHORT_RX = re.compile(r"^(" + "|".join(re.escape(k) for k in _SHORT) + r")[\s\-]+(?=\w)")
+
+
+def _spelled_out(genre: str, v: dict) -> str:
+    """"SA House" → "South African House". A genre the user named so stays."""
+    m = _SHORT_RX.match(genre)
+    if not m or any(_key(genre) in v[k] for k in ("whole", "bases", "names")):
+        return genre
+    return f"{country_word(_SHORT[m[1]])} {genre[m.end():]}"
+
+
 def format_country_genre(country: str, base_genre: str) -> str:
     """"Uganda" + "Reggae" → "Ugandan Reggae". A style named after its home keeps its
     name there ("Amapiano"), and abroad says where it is from ("Ugandan Amapiano")."""
@@ -615,6 +630,7 @@ def split_country_genre(genre: str) -> tuple[str, str]:
     v, g = _vocabulary(), re.sub(r"\s+", " ", str(genre or "")).strip()
     if not g:
         return "", ""
+    g = _spelled_out(g, v)
     if _HOME.get(g):
         return _HOME[g], g
     m = _PREFIX.match(_plain(g))
@@ -647,7 +663,7 @@ def normalize_country_genre(raw: str, country: str = "", words=()) -> dict:
     artist is from, when known; ``words``: titles, tags and channels that may say."""
     v = _vocabulary()
     raw = re.sub(r"\s+", " ", str(raw or "")).strip()
-    raw = v["names"].get(_key(raw), raw)
+    raw = _spelled_out(v["names"].get(_key(raw), raw), v)
     told = country_named(country)
     if no_genre(raw):
         return {"country": told or country_from_words(words), "base": "", "genre": ""}

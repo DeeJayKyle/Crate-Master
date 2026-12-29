@@ -35,6 +35,7 @@ import { Callout } from "./ui";
 import { Dashboard, HistoryPage, SettingsPage, ToolPage, usePersisted } from "./pages";
 import { AutoCuePage } from "./autocue";
 import { toolById } from "./tools";
+import { ReportButton } from "./support";
 import { AssistantPage, SimilarPage } from "./ai";
 import { BackupsPage } from "./crates";
 import { CratesPage } from "./studio";
@@ -627,6 +628,7 @@ function EngineDown() {
       <button className="btn sm" onClick={() => engine.restart()}>
         Restart engine
       </button>
+      <ReportButton small />
     </div>
   );
 }

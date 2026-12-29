@@ -1,7 +1,7 @@
 // Crate Studio: every drive's crates in one tree, the songs of the chosen crate, and
 // everything that makes, fills, fixes or rearranges crates. Smart crates live here too.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownUp, AudioLines, ChevronRight, Copy, DatabaseZap, Disc3, Ellipsis, Eraser, Eye, FolderInput, FolderOpen, FolderOutput, HardDrive, HeartPulse, Layers, ListChecks, ListFilter, Loader2, Merge, PencilLine, Plus, RefreshCw, Search, Terminal, Trash2, X } from "lucide-react";
+import { ArrowDownUp, AudioLines, ChevronRight, Copy, DatabaseZap, Disc3, Ellipsis, Eraser, Eye, FolderInput, FolderOpen, FolderOutput, HardDrive, HeartPulse, Layers, ListChecks, ListFilter, ListMusic, Loader2, Merge, PencilLine, Plus, RefreshCw, Search, Terminal, Trash2, X } from "lucide-react";
 import { Axes, BLANK, Crate, CrateToFolder, describeRules, Drive, FixMissing, FolderToCrates, Organize, PlanTree, Smart, SmartBuilder, Studio, useOutcome } from "./cratedialogs";
 import { CrateName, NoSerato, WaitingForSerato } from "./crates";
 import { startDrag, Target } from "./drag";
@@ -9,6 +9,7 @@ import { EditDialog } from "./library";
 import { Entry, openMenu } from "./menu";
 import { Nav, PageHead, usePersisted } from "./pages";
 import { browse, getState, openPath, runTask, useStore, many } from "./store";
+import { SetBuilder } from "./sets";
 import { ask, ColumnsButton, Track, TrackList, TrackSource, useEngine } from "./tracks";
 import { Callout, Empty } from "./ui";
 
@@ -76,7 +77,7 @@ const countIn = (n: Node): number => (n.crate || n.smart ? 1 : 0) + n.kids.reduc
 /** What was open, for coming back from another page. */
 let kept = { drive: "", key: "" };
 
-type Dialog = "" | "new" | "rename" | "fix" | "from-folder" | "to-folder" | "organize" | "smart";
+type Dialog = "" | "new" | "rename" | "fix" | "from-folder" | "to-folder" | "organize" | "smart" | "set";
 
 export function CratesPage({ nav }: { nav: Nav }) {
   const task = useStore((s) => s.task);
@@ -264,6 +265,9 @@ export function CratesPage({ nav }: { nav: Nav }) {
         <button className="btn" onClick={() => build(BLANK)} title="A crate that fills itself by rules" data-testid="open-smart">
           <ListFilter size={15} /> New smart crate
         </button>
+        <button className="btn" onClick={() => setDialog("set")} title="An order to play from a crate, by key, tempo and energy" data-testid="open-set">
+          <ListMusic size={15} /> Build a set
+        </button>
         <button className="btn" onClick={() => setDialog("organize")} title="Crates by genre, country, decade and more, filled from your tags" data-testid="open-organize">
           <Layers size={15} /> Organize library
         </button>
@@ -375,6 +379,17 @@ export function CratesPage({ nav }: { nav: Nav }) {
       {dialog === "fix" && data && <FixMissing studio={data} crate={crate} onClose={() => setDialog("")} />}
       {dialog === "from-folder" && <FolderToCrates crate={crate?.auto ? null : crate} onClose={() => setDialog("")} />}
       {dialog === "to-folder" && <CrateToFolder crates={crates} crate={crate} onClose={() => setDialog("")} />}
+      {dialog === "set" && (
+        <SetBuilder
+          crates={crates}
+          crate={crate}
+          onClose={() => setDialog("")}
+          onSaved={(n) => {
+            setDialog("");
+            go(n.replace(/\s*(?:›|\/)\s*/g, " › ").toLowerCase());
+          }}
+        />
+      )}
       {dialog === "organize" && data && <Organize axes={data.axes} onAxes={(axes: Axes) => setData({ ...data, axes })} nav={nav} onClose={() => setDialog("")} />}
       {dialog === "smart" && (
         <SmartBuilder
