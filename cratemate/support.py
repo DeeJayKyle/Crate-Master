@@ -24,9 +24,9 @@ def note_error(where: str, text: str) -> None:
     path = CONFIG_DIR / "errors.log"
     try:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        old = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+        old = path.read_bytes() if path.is_file() else b""
         new = f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {where}\n{str(text).strip()[-3000:]}\n\n"
-        path.write_text((old + new)[-_LOG_MAX:], encoding="utf-8")
+        path.write_bytes((old + new.encode("utf-8", "replace"))[-_LOG_MAX:])  # bytes: Windows makes line ends longer
     except OSError:
         pass  # a full disk must not turn one error into two
 
