@@ -12,6 +12,7 @@ import mediafile
 
 from .safety import alone, reading
 from .core import (
+    _many,
     _hold,
     C_DIM, C_GREEN, C_RESET, C_YELLOW, FORMAT_RANK, _SUBPROCESS_FLAGS, _end_progress, _report,
     _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint,
@@ -182,7 +183,7 @@ def tag_loudness(targets: list[str | Path], dry_run: bool = False, quality: bool
     if not files:
         print("  No audio files found")
         return {"files": 0, "written": 0, "failed": 0, "fake": 0}
-    print(f"\n  Measuring loudness of {len(files)} track(s)")
+    print(f"\n  Measuring loudness of {_many(len(files), 'song')}")
     undo: list[dict] = UndoLog("Loudness tags")
     failed = fake = 0
 
@@ -224,7 +225,7 @@ def tag_loudness(targets: list[str | Path], dry_run: bool = False, quality: bool
         save_catalog_cache()
         if undo:
             _save_undo("Loudness tags", undo)
-    print(f"\n  {C_GREEN}Loudness tags written to {len(undo)} track(s){C_RESET}"
+    print(f"\n  {C_GREEN}Loudness tags written to {_many(len(undo), 'song')}{C_RESET}"
           + (f", {failed} skipped" if failed else ""))
     return {"files": len(files), "written": len(undo), "failed": failed, "fake": fake}
 

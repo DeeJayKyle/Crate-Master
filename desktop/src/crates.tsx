@@ -3,7 +3,7 @@ import { Archive, DatabaseBackup, Disc3, FolderOpen, Package, RotateCcw } from "
 import { isTauri, pickFile } from "./engine";
 import { PageHead } from "./pages";
 import { RunResults } from "./results";
-import { formatBytes, openPath, refresh, runTask, useStore } from "./store";
+import { formatBytes, openPath, refresh, runTask, useStore, many } from "./store";
 import { ask, Field, Modal, useEngine } from "./tracks";
 import { Callout, Empty, Option, PathField } from "./ui";
 
@@ -12,7 +12,7 @@ export function WaitingForSerato() {
   if (!waiting) return null;
   return (
     <Callout tone="info">
-      {waiting} change(s) are waiting for Serato. Close Serato DJ and they're written within a few seconds.
+      {many(waiting, "change")} waiting. Close Serato DJ and it's done within a few seconds.
     </Callout>
   );
 }
@@ -125,7 +125,7 @@ export function BackupsPage() {
   const when = (s: string) => s.replace(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d).*/, "$1-$2-$3 $4:$5");
   return (
     <div className="page">
-      <PageHead icon={<DatabaseBackup size={22} />} title="Backups" sub="CrateMate saves your crates and Serato's library before every change it makes there. The newest 20 are kept, and every Gig Snapshot." />
+      <PageHead icon={<DatabaseBackup size={22} />} title="Backups" sub="Your crates are saved before every change. The newest 20 are kept, and every Gig Snapshot." />
       <LibraryBackup />
       <WaitingForSerato />
       {data?.running && <Callout>Serato DJ is open. Close it to restore a backup.</Callout>}
@@ -180,7 +180,7 @@ export function BackupsPage() {
                       <th>When</th>
                       <th>Made for</th>
                       <th>Holds</th>
-                      <th />
+                      <th><span className="sr-only">Restore</span></th>
                     </tr>
                   </thead>
                   <tbody data-testid="backups">
@@ -189,7 +189,7 @@ export function BackupsPage() {
                         <td>{when(b.at)}</td>
                         <td>{b.gig ? <span className="badge accent">Gig Snapshot</span> : b.reason || "Backup"}</td>
                         <td className="muted">
-                          {b.crates} crate(s){b.database ? " and Serato's library" : ""} · {formatBytes(b.size)}
+                          {many(b.crates, "crate")}{b.database ? " and Serato's library" : ""} · {formatBytes(b.size)}
                         </td>
                         <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                           {b.gig && b.path && (

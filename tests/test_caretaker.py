@@ -148,7 +148,7 @@ def test_gemini_decides_between_unclear_names(lost, monkeypatch):  # noqa: F811
     assert cm.repair_missing_crate_tracks(dry_run=True)["missing"] == 1 and not asked   # no key
     monkeypatch.setattr(cm.core, "GEMINI_API_KEY", "key")
     got = cm.repair_missing_crate_tracks(relink=True)
-    assert got["relinked"] == 1 and "Gemini" in got["rows"][0]["how"]
+    assert got["relinked"] == 1 and "online" in got["rows"][0]["how"]
     assert tracks(lost.sd / "Subcrates" / "Set.crate") == ["Music/Burna Boy - Last Last.mp3"]
 
     # A song of another length is never offered, however alike the names are.

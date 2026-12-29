@@ -5,7 +5,7 @@ import { ChevronRight, Eye, Globe, ListMusic, Plus, SlidersHorizontal, RotateCcw
 import { askFirst } from "./ask";
 import { PageHead, usePersisted } from "./pages";
 import { RunResults } from "./results";
-import { runTask, useStore } from "./store";
+import { runTask, useStore, many } from "./store";
 import { ask, useEngine } from "./tracks";
 
 interface World {
@@ -74,7 +74,7 @@ export function GenresPage() {
   const grouping = GROUPING.find((g) => g[0] === data.grouping)!;
   return (
     <>
-      <PageHead icon={<Globe size={22} />} title="Genres & countries" sub="Tags only get genres from this list, with the artist's country in front: Ugandan Dancehall, Naija Afrobeat, UK Drill." />
+      <PageHead icon={<Globe size={22} />} title="Genres & countries" sub="Songs only get genres from this list, with the country in front: Ugandan Dancehall, Naija Afrobeat, UK Drill." />
       <div className="segmented" role="tablist" aria-label="Genres & countries" style={{ marginBottom: 16 }}>
         {PARTS.map(([v, label]) => (
           <button key={v} role="tab" aria-selected={part === v} className={part === v ? "on" : ""} onClick={() => setPart(v)} data-testid={`genres-${v}`}>
@@ -159,7 +159,7 @@ export function GenresPage() {
                       </span>
                     ))}
                     <Add label="Add subgenre" placeholder={`${word} House`} onAdd={(g) => !list.some((x) => x.toLowerCase() === g.toLowerCase()) && tree(country, [...list, g])} testId="subgenre-add" />
-                    <button className="btn ghost sm" onClick={async () => (await askFirst({ title: `Remove ${country} and its ${list.length} genre(s)?`, yes: "Remove", danger: true, body: "New tags won't use them any more. Songs that have them keep them. “Reset” brings the built-in countries back." })) && tree(country, null)}>
+                    <button className="btn ghost sm" onClick={async () => (await askFirst({ title: `Remove ${country} and its ${many(list.length, "genre")}?`, yes: "Remove", danger: true, body: "New tags won't use them any more. Songs that have them keep them. “Reset” brings the built-in countries back." })) && tree(country, null)}>
                       Remove {country}
                     </button>
                   </div>
@@ -249,7 +249,7 @@ function Unknown({ world }: { world: World }) {
       {shown.map((a) => (
         <div className="checklist-item" key={a.artist}>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <strong>{a.artist}</strong> <span className="small muted">{a.paths.length} song(s) · {a.genres.join(", ")}</span>
+            <strong>{a.artist}</strong> <span className="small muted">{many(a.paths.length, "song")} · {a.genres.join(", ")}</span>
           </div>
           <select className="input sm" value="" aria-label={`Country of ${a.artist}`} disabled={!!task} onChange={(e) => link(e.target.value, a.paths)} data-testid="artist-country">
             <option value="">Choose a country…</option>
@@ -342,7 +342,7 @@ function Rules() {
           </button>
         )}
       </div>
-      <div className="card-sub">Gemini gets the rules that fit a song: by a keyword in its name or video tags, by its artist, or by the artist's country.</div>
+      <div className="card-sub">Words and artists that give a genre away. They're used when a song is looked up online.</div>
       <div className="row wrap" style={{ marginBottom: 12 }}>
         <div className="search">
           <Search size={15} />

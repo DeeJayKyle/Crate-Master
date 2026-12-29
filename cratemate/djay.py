@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .core import (
+    _many,
     C_DIM, C_GREEN, C_RESET, C_YELLOW, CONFIG_DIR, _clean_path_input, _end_progress,
     _hold, _path_key, _report, _start_progress, get_library_dir, load_config, save_config,
 )
@@ -400,7 +401,7 @@ def link_djay(dry_run: bool = False, replace: bool = False, auto: bool = False, 
     changed = _changed_at(db)
     got, files, done = read_djay_library(db), _Files(), _done()
     songs = got["songs"]
-    print(f"\n  djay Pro: cues for {sum(bool(s['cues'] or s['loops']) for s in songs)} song(s)  {C_DIM}{db}{C_RESET}")
+    print(f"\n  djay Pro: cues for {_many(sum(bool(s['cues'] or s['loops']) for s in songs), 'song')}  {C_DIM}{db}{C_RESET}")
     count = dict.fromkeys(("written", "same", "kept", "tags", "missing", "no_place", "failed", "video"), 0)
     undo: list[dict] = UndoLog("djay Pro link")
     finished, made, crate_error = False, [], ""
@@ -456,13 +457,13 @@ def link_djay(dry_run: bool = False, replace: bool = False, auto: bool = False, 
     left_out = sum(s["left_out"] for s in songs)
     result = {**count, "left_out": left_out, "crates": len(made)}
     _report("djay_done", **{**result, "crates": made}, crate_error=crate_error, empty=got["empty"] if crates else [], dry_run=dry_run)
-    print(f"\n  {C_GREEN}{'Would write' if dry_run else 'Wrote'} the cues of {count['written']} file(s){C_RESET}, "
+    print(f"\n  {C_GREEN}{'Would write' if dry_run else 'Wrote'} the cues of {_many(count['written'], 'file')}{C_RESET}, "
           f"{count['same']} had them already, {count['kept']} kept their own")
-    for n, text in ((count["tags"], "got a missing BPM or key"), (count["missing"], "song(s) whose file wasn't found"),
-                    (count["no_place"], "file(s) of a type that can't hold cues"),
-                    (count["video"], "MKV or WebM video(s): Serato can't open those. --convert-videos makes MP4s of them"),
-                    (count["failed"], "failed"), (left_out, "loop(s) or cues after the 8th left out"),
-                    (len(made), "crate(s) filled")):
+    for n, text in ((count["tags"], "got a missing BPM or key"), (count["missing"], "without a file on this PC"),
+                    (count["no_place"], "of a file type that can't hold cues"),
+                    (count["video"], "in MKV or WebM: Serato can't open those. --convert-videos makes MP4s of them"),
+                    (count["failed"], "failed"), (left_out, "loops or cues after the 8th left out"),
+                    (len(made), "crates filled")):
         if n:
             print(f"  {n} {text}")
     if crate_error:

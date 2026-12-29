@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from .core import (
+    _many,
     CONFIG_DIR, C_RED, C_RESET, C_YELLOW, NO_GENRE_SQL, TRASH_DIRNAME, _clean_path_input,
     _end_progress, _is_junk_file, _is_within, _library_filename, _path_key, _report, _safe_rename,
     _start_progress, get_library_dir, load_config, no_genre, parse_library_filename, save_config,
@@ -535,7 +536,7 @@ def scan_library(quiet: bool = False) -> dict:
     result = {"total": total, "new": new, "changed": changed, "moved": moved,
               "missing": len(gone), "offline": offline}
     if not quiet:
-        print(f"  {total} track(s): {new} new, {changed} changed, {moved} moved, "
+        print(f"  {_many(total, 'song')}: {new} new, {changed} changed, {moved} moved, "
               f"{len(gone)} missing" + (f" · not connected: {', '.join(offline)}" if offline else ""))
     _report("library_scan", **result)
     return result
@@ -834,8 +835,8 @@ def edit_tags(changes: dict[str, dict], dry_run: bool = False, rename: bool = Fa
         _save_undo(operation, undo)
     more = sum(same_artist_doubts(*t, but=changes) for t in taught)
     if more:
-        print(f"  {more} other song(s) by the same artist had that genre too: see “Check these tags”")
-    print(f"  {'Would change' if dry_run else 'Changed'} {done} file(s)")
+        print(f"  {_many(more, 'other song')} by the same artist had that genre too: see “Check these tags”")
+    print(f"  {'Would change' if dry_run else 'Changed'} {_many(done, 'file')}")
     return done
 
 

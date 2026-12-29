@@ -13,6 +13,7 @@ import unicodedata
 from pathlib import Path
 
 from .core import (
+    _many,
     AUDIO_EXTENSIONS, CONFIG_DIR, C_GREEN, C_RESET, C_YELLOW, IS_WINDOWS, TRASH_DIRNAME,
     _clean_path_input, _confirm, _path_key, _report,
     get_library_dir, load_config, save_config,
@@ -1092,7 +1093,7 @@ def flush_serato_queue(quiet: bool = False) -> dict:
             return {"waiting": waiting}
         if serato_running():
             if not quiet:
-                print(f"  {C_YELLOW}Serato DJ is open: {waiting} change(s) will reach it "
+                print(f"  {C_YELLOW}Serato DJ is open: {_many(waiting, 'change')} will reach it "
                       f"after you close it.{C_RESET}")
                 _report("serato_follow", waiting=waiting, crates=0, tracks=0)
             return {"waiting": waiting}
@@ -1149,8 +1150,7 @@ def flush_serato_queue(quiet: bool = False) -> dict:
         q["links"], q["tags"] = [], {}
         _save_serato_queue(q)
         if (crates or tracks) and not quiet:
-            print(f"  {C_GREEN}Serato updated: {crates} crate(s), {tracks} library "
-                  f"track(s){C_RESET}")
+            print(f"  {C_GREEN}Serato updated: {_many(crates, 'crate')}, {_many(tracks, 'song')}{C_RESET}")
         _report("serato_follow", waiting=0, crates=crates, tracks=tracks)
         return {"waiting": 0, "crates": crates, "tracks": tracks, "patches": patches}
 
@@ -1235,7 +1235,7 @@ def restore_serato_backup(name: str) -> dict:
 def _put_back(name: str, sources: list[Path], files: dict[Path, bytes]) -> dict:
     if serato_running():
         raise ValueError("Close Serato DJ first.")
-    if not _confirm(f"  {C_YELLOW}Type YES to restore {len(files)} Serato file(s) from "
+    if not _confirm(f"  {C_YELLOW}Type YES to restore {_many(len(files), 'Serato file')} from "
                     f"{name}: {C_RESET}"):
         return {"restored": 0}
     with _SERATO_LOCK:
@@ -1244,7 +1244,7 @@ def _put_back(name: str, sources: list[Path], files: dict[Path, bytes]) -> dict:
         for path, data in files.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             _write_atomic(path, data)
-    print(f"  {C_GREEN}Restored {len(files)} Serato file(s){C_RESET}")
+    print(f"  {C_GREEN}Restored {_many(len(files), 'Serato file')}{C_RESET}")
     return {"restored": len(files)}
 
 

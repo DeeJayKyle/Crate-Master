@@ -29,7 +29,7 @@ import {
 import { engine } from "./engine";
 import { QuestionDialog, useTrap } from "./dialogs";
 import { CleanPlan, DedupPlan, RenamePlan } from "./results";
-import { answerConfirm, cancelTask, clearLogs, continueTask, dismissToast, formatBytes, getState, openPath, runKey, runTask, setQuitAsk, showAutopilot, stopAndQuit, useStore } from "./store";
+import { answerConfirm, cancelTask, clearLogs, continueTask, dismissToast, formatBytes, getState, openPath, runKey, runTask, setQuitAsk, showAutopilot, stopAndQuit, useStore, many } from "./store";
 import { AutopilotPage, AutopilotWindow, DropOverlay, PauseButton } from "./autopilot";
 import { Callout } from "./ui";
 import { Dashboard, HistoryPage, SettingsPage, ToolPage, usePersisted } from "./pages";
@@ -95,7 +95,7 @@ function useMarks() {
 function Marks({ busy, fresh }: { busy: boolean; fresh: number }) {
   return (
     <>
-      {fresh > 0 && <span className="nav-count" title={`${fresh} new download(s)`}>{fresh}</span>}
+      {fresh > 0 && <span className="nav-count" title={`${many(fresh, "new download")}`}>{fresh}</span>}
       {busy && <span className="nav-dot" title="Running" />}
     </>
   );
@@ -103,7 +103,7 @@ function Marks({ busy, fresh }: { busy: boolean; fresh: number }) {
 
 function Logo() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="white" aria-hidden>
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
       {[3, 7, 11, 15, 19].map((x, i) => {
         const h = [8, 14, 20, 12, 6][i];
         return <rect key={x} x={x} y={12 - h / 2} width="2.6" height={h} rx="1.3" />;
@@ -263,7 +263,7 @@ function TopBar({ page, nav }: { page: string; nav: (p: string) => void }) {
   }, [page, walk]);
   const library = (e: React.MouseEvent<HTMLElement>) =>
     openMenu(e.currentTarget, [
-      { label: "Browse tracks", icon: LibraryIcon, hint: "Ctrl L", go: () => nav("library") },
+      { label: "Browse songs", icon: LibraryIcon, hint: "Ctrl L", go: () => nav("library") },
       { label: "Open in Explorer", icon: FolderOpen, go: () => app && openPath(app.library_dir, true) },
       { label: "Look for new and changed files", icon: RefreshCw, disabled: !!task, go: () => runTask("scan") },
       { label: "Check library health", icon: HeartPulse, go: () => nav("health") },
@@ -286,7 +286,7 @@ function TopBar({ page, nav }: { page: string; nav: (p: string) => void }) {
           {app ? shortPath(app.library_dir) : "Loading…"}
         </span>
         <span className="count" data-testid="library-count">
-          {app ? `${app.track_count.toLocaleString()} tracks` : "…"}
+          {app ? `${app.track_count.toLocaleString()} songs` : "…"}
         </span>
         <ChevronDown size={14} color="var(--muted)" style={{ flex: "none" }} />
       </button>
@@ -450,9 +450,9 @@ function ConfirmDialog() {
         <div className="group-title">
           {plan.data.operation} <span className="muted small">· {plan.data.timestamp}</span>
         </div>
-        {plan.data.only_copies > 0 && <Callout>{plan.data.only_copies} song(s) exist only here now, because the files they came from are gone. They go to the CrateMate trash instead of being deleted.</Callout>}
+        {plan.data.only_copies > 0 && <Callout>{many(plan.data.only_copies, "song")} left without an original, because the downloads are gone. The library copy goes to the CrateMate trash instead of being deleted.</Callout>}
         {plan.data.alone && <div className="small muted">Only this is undone. What you did since stays.</div>}
-        {plan.data.lost > 0 && <Callout>{plan.data.lost} song(s) it added were changed since. They are removed with those changes.</Callout>}
+        {plan.data.lost > 0 && <Callout>{many(plan.data.lost, "song")} it added changed since then and will be removed with those changes.</Callout>}
         {(plan.data.actions as string[]).slice(0, 10).map((a, i) => (
           <div className="file-line small" key={i}>
             <RefreshCw size={12} color="var(--muted)" /> {a}
@@ -464,17 +464,17 @@ function ConfirmDialog() {
   else if (plan?.kind === "trash_plan")
     body = (
       <p style={{ margin: 0 }}>
-        {plan.data.files} file(s), <strong>{formatBytes(plan.data.bytes)}</strong> will be deleted for good. Undo can no longer bring them back.
+        {many(plan.data.files, "file")}, <strong>{formatBytes(plan.data.bytes)}</strong> will be deleted for good. Undo can no longer bring them back.
       </p>
     );
 
   const summary =
     plan?.kind === "dedup_plan"
-      ? `${plan.data.groups.length} group(s) · ${formatBytes(plan.data.bytes)} freed`
+      ? `${many(plan.data.groups.length, "group")} · ${formatBytes(plan.data.bytes)} freed`
       : plan?.kind === "clean_plan"
-        ? `${plan.data.matches.length} file(s) · ${formatBytes(plan.data.bytes)}`
+        ? `${many(plan.data.matches.length, "file")} · ${formatBytes(plan.data.bytes)}`
         : plan?.kind === "rename_plan"
-          ? `${plan.data.renames.length} file(s)`
+          ? `${many(plan.data.renames.length, "file")}`
           : "";
 
   const files = (n: number, what: string) => `${n.toLocaleString()} ${what}${n === 1 ? "" : "s"}`;
@@ -594,7 +594,7 @@ function UpdateBanner() {
       <Download size={17} />
       <div style={{ flex: 1, minWidth: 240 }}>
         <strong>CrateMate {u.version} is available.</strong>{" "}
-        {u.status === "downloading" ? `Downloading… ${pct}%` : u.status === "installing" ? "Installing — CrateMate will restart." : "Your library and settings are kept."}
+        {u.status === "downloading" ? `Downloading… ${pct}%` : u.status === "installing" ? "Installing. CrateMate will restart." : "Your library and settings are kept."}
         {notes && u.notes && <div className="update-notes selectable">{u.notes}</div>}
       </div>
       {!busy && u.notes && (
@@ -622,7 +622,7 @@ function EngineDown() {
     <div className="callout error" style={{ margin: "16px 28px 0" }}>
       <XCircle size={17} />
       <div>
-        The CrateMate engine stopped ({err}). Your files are safe — restart it to continue.
+        The CrateMate engine stopped ({err}). Your files are safe. Restart it to go on.
       </div>
       <button className="btn sm" onClick={() => engine.restart()}>
         Restart engine

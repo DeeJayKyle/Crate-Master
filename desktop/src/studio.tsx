@@ -1,14 +1,14 @@
 // Crate Studio: every drive's crates in one tree, the songs of the chosen crate, and
 // everything that makes, fills, fixes or rearranges crates. Smart crates live here too.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownUp, AudioLines, ChevronRight, Copy, DatabaseZap, Disc3, Ellipsis, Eraser, Eye, FolderInput, FolderOpen, FolderOutput, HardDrive, HeartPulse, Layers, ListChecks, ListFilter, Loader2, Merge, PencilLine, Plus, RefreshCw, Search, Sparkles, Terminal, Trash2, WandSparkles, X } from "lucide-react";
+import { ArrowDownUp, AudioLines, ChevronRight, Copy, DatabaseZap, Disc3, Ellipsis, Eraser, Eye, FolderInput, FolderOpen, FolderOutput, HardDrive, HeartPulse, Layers, ListChecks, ListFilter, Loader2, Merge, PencilLine, Plus, RefreshCw, Search, Terminal, Trash2, X } from "lucide-react";
 import { Axes, BLANK, Crate, CrateToFolder, describeRules, Drive, FixMissing, FolderToCrates, Organize, PlanTree, Smart, SmartBuilder, Studio, useOutcome } from "./cratedialogs";
 import { CrateName, NoSerato, WaitingForSerato } from "./crates";
 import { startDrag, Target } from "./drag";
 import { EditDialog } from "./library";
 import { Entry, openMenu } from "./menu";
 import { Nav, PageHead, usePersisted } from "./pages";
-import { browse, getState, openPath, runTask, useStore } from "./store";
+import { browse, getState, openPath, runTask, useStore, many } from "./store";
 import { ask, ColumnsButton, Track, TrackList, TrackSource, useEngine } from "./tracks";
 import { Callout, Empty } from "./ui";
 
@@ -252,7 +252,7 @@ export function CratesPage({ nav }: { nav: Nav }) {
 
   return (
     <div className="page wide studio">
-      <PageHead icon={<Disc3 size={22} />} title="Crate Studio" sub="Every change is backed up first and can be undone. Your music files are never touched." />
+      <PageHead icon={<Disc3 size={22} />} title="Crate Studio" sub="Everything is backed up first and can be undone." />
       <WaitingForSerato />
       {data && data.waiting.length > 0 && <Callout tone="info">Waiting until Serato DJ is closed: {data.waiting.join(", ")}.</Callout>}
       {data && <Drives data={data} at={place} onPick={(d) => (setDrive(d.serato), setKey(""), (kept = { drive: d.serato, key: "" }))} />}
@@ -262,7 +262,7 @@ export function CratesPage({ nav }: { nav: Nav }) {
           <HeartPulse size={15} /> Scan & fix missing songs
         </button>
         <button className="btn" onClick={() => build(BLANK)} title="A crate that fills itself by rules" data-testid="open-smart">
-          <Sparkles size={15} /> New smart crate
+          <ListFilter size={15} /> New smart crate
         </button>
         <button className="btn" onClick={() => setDialog("organize")} title="Crates by genre, country, decade and more, filled from your tags" data-testid="open-organize">
           <Layers size={15} /> Organize library
@@ -316,7 +316,7 @@ export function CratesPage({ nav }: { nav: Nav }) {
                           ? [{ label: "New crate…", icon: Plus, go: () => (go(""), setDialog("new")) }]
                           : id === "smart"
                             ? [
-                                { label: "New smart crate…", icon: Sparkles, go: () => build(BLANK) },
+                                { label: "New smart crate…", icon: ListFilter, go: () => build(BLANK) },
                                 { label: "Update all now", icon: RefreshCw, disabled: !!task || !n, go: () => runTask("smart_crates") },
                               ]
                             : [{ label: "Organize library…", icon: Layers, go: () => setDialog("organize") }];
@@ -398,7 +398,7 @@ export function CratesPage({ nav }: { nav: Nav }) {
 
 /** How many of a crate's own songs are missing; a dot when only crates inside it miss some. */
 function Missing({ own, inside }: { own: number; inside: number }) {
-  if (own) return <span className="badge red" title={`${own} song(s) can't be found`}>{own}</span>;
+  if (own) return <span className="badge red" title={`${many(own, "song")} missing`}>{own}</span>;
   return inside ? <span className="miss-dot" role="img" aria-label="Missing songs inside" title="Songs are missing in a crate inside" /> : null;
 }
 
@@ -472,9 +472,9 @@ function CommandBar({ examples }: { examples: string[] }) {
             ))}
           </ol>
           <PlanTree rows={data.rows} max={300} />
-          {data.left_out > 0 && <div className="small muted">{data.left_out} track(s) have no value for this yet and stay where they are.</div>}
+          {data.left_out > 0 && <div className="small muted">{many(data.left_out, "song")} without a value for this yet. Left where they are.</div>}
           <div className="row" style={{ marginTop: 12 }}>
-            {data.by === "gemini" && <span className="badge accent">Read by Gemini</span>}
+            {data.by === "gemini" && <span className="badge amber">Check this before you apply</span>}
             <span className="spacer" />
             {preview ? (
               <>
@@ -482,7 +482,7 @@ function CommandBar({ examples }: { examples: string[] }) {
                   Drop it
                 </button>
                 <button className="btn primary" disabled={!!task || !data.changed} onClick={() => runTask("crate_reorganize_command", { command: said, plan: data.plan })} data-testid="command-apply">
-                  Apply to {data.changed} crate(s)
+                  Apply to {many(data.changed, "crate")}
                 </button>
               </>
             ) : (
@@ -503,7 +503,7 @@ function SmartHead({ s, build }: { s: Smart; build: (s: Smart) => void }) {
   const task = useStore((x) => x.task);
   return (
     <div className="smart-head">
-      <WandSparkles size={15} />
+      <ListFilter size={15} />
       <span className="small" style={{ flex: 1 }}>
         {describeRules(s)}
       </span>
@@ -602,7 +602,7 @@ function CrateTracks({ crate, crates, smart, nav, dialog, build, all, onDelete }
       {smart && <SmartHead s={smart} build={build} />}
       {crate.auto === "axis" && (
         <div className="smart-head">
-          <WandSparkles size={15} />
+          <ListFilter size={15} />
           <span className="small" style={{ flex: 1 }}>
             CrateMate fills this crate from your tags and keeps it up to date.
           </span>

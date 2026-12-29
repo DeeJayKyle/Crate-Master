@@ -195,7 +195,7 @@ TASKS = {
         _library(o), bool(o.get("dry_run")), keep_original=bool(o.get("keep"))), "Convert videos to MP4"),
     "ai_genres": (lambda o: cm.ai_genre_tag(
         _library(o), bool(o.get("dry_run")), organize=bool(o.get("organize"))),
-        "AI genre tagging"),
+        "Genre tagging"),
     "clean_names": (lambda o: cm.clean_names(_library(o), bool(o.get("dry_run")), o.get("skip") or ()), "Clean names"),
     "batch_rename": (lambda o: cm.batch_rename_library(_library(o), bool(o.get("dry_run"))),
                      "Batch rename"),
@@ -483,6 +483,9 @@ class Engine:
 
     def m_waveform(self, p):
         return cm.waveform(str(p.get("path") or ""))
+
+    def m_covers(self, p):
+        return cm.covers(list(p.get("paths") or []))
 
     def m_play_url(self, p):
         return {"url": cm.play_url(str(p.get("path") or ""))}

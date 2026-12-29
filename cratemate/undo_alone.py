@@ -11,6 +11,7 @@ back to when it is undone itself:
 from pathlib import Path
 
 from .core import (
+    _many,
     C_BOLD, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, TRASH_DIRNAME, _confirm, _end_progress, _path_key,
     _report, _start_progress,
 )
@@ -149,7 +150,7 @@ def undo_alone(history: list[dict], entry: dict, stage: str = "", yes: bool = Fa
     op = f"{entry.get('operation', '?')}{f': only {stage}' if stage else ''}"
 
     print(f"\n  Undo: {C_BOLD}{op}{C_RESET}  {C_DIM}({entry.get('timestamp', '')}){C_RESET}")
-    print(f"  {len(mine)} action(s) to reverse. What was done since stays.\n")
+    print(f"  {_many(len(mine), 'action')} to reverse. What was done since stays.\n")
     said = [_describe_action(actions[i]) for i in reversed(mine)]
     for line in said[:10]:
         print(f"    {C_DIM}{line}{C_RESET}")
@@ -158,7 +159,7 @@ def undo_alone(history: list[dict], entry: dict, stage: str = "", yes: bool = Fa
     lost = 0 if stage else sum(
         1 for i in mine if actions[i].get("type") == "copy" and next(_touching(actions[i]["dest"], newer), None))
     if lost:
-        print(f"  {C_YELLOW}{lost} song(s) it added were changed since. They are removed with those changes.{C_RESET}")
+        print(f"  {C_YELLOW}{_many(lost, 'song')} it added changed since then: removed with those changes.{C_RESET}")
     only = 0 if stage else _only_copies([{**actions[i], "dest": _where(actions[i]["dest"], newer)}
                                          for i in mine if actions[i].get("type") == "copy"])
     _say_only_copies(only)
@@ -202,8 +203,8 @@ def undo_alone(history: list[dict], entry: dict, stage: str = "", yes: bool = Fa
     if entry.get("operation") == "Fixed by itself":
         from .caretaker import leave_alone
         leave_alone(changed)
-    print(f"\n  {C_GREEN}Undone {len(mine) - len(failed)} action(s){C_RESET}"
-          + (f", {C_RED}{len(failed)} error(s){C_RESET}" if failed else ""))
+    print(f"\n  {C_GREEN}Undone {_many(len(mine) - len(failed), 'action')}{C_RESET}"
+          + (f", {C_RED}{_many(len(failed), 'error')}{C_RESET}" if failed else ""))
     _report("undo_done", undone=len(mine) - len(failed), failed=len(failed))
 
 

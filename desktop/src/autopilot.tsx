@@ -1,7 +1,7 @@
 // Autopilot: drop music, get it named, tagged and cued.
 // The window shows the three stages as they happen and can take it all back.
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Check, Eye, FileMusic, FolderOpen, Loader2, Minus, Pause, Play, RefreshCw, RotateCcw, Square, Undo2, WandSparkles, X } from "lucide-react";
+import { AlertTriangle, Check, Eye, FileMusic, FolderOpen, Loader2, Minus, Pause, Play, RefreshCw, RotateCcw, Square, Undo2, SlidersVertical, X } from "lucide-react";
 import { useTrap } from "./dialogs";
 import { isTauri, pickFiles, pickFolder } from "./engine";
 import { Nav, PageHead } from "./pages";
@@ -32,11 +32,11 @@ interface Failed {
 export const STAGES: [string, string][] = [
   ["Clean names", "Tidy “Artist - Title (Mix)” names; new music is copied into your library"],
   ["Tagging", "Looks up genre, mood and year. Songs it tagged before are skipped"],
-  ["Auto-cue", "Listens to each song on this PC, then sets cue points and the energy comment"],
+  ["Auto-cue", "Listens to each song on this PC, then sets the cue points"],
 ];
 
 const n = (x: number, one: string) => `${x.toLocaleString()} ${x === 1 ? one : one + "s"}`;
-const pace = (r: number) => (r >= 10 ? Math.round(r) : r >= 1 ? r.toFixed(1) : r.toFixed(2)) + " tracks/s";
+const pace = (r: number) => (r >= 10 ? Math.round(r) : r >= 1 ? r.toFixed(1) : r.toFixed(2)) + " songs/s";
 
 function lastRun(runs: Record<string, Run>): Run | undefined {
   return [runs["autopilot"], runs["autopilot:preview"], runs["watch_import"]].filter((r) => r?.reports.length).sort((a, b) => b.startedAt - a.startedAt)[0];
@@ -139,14 +139,14 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
     <div className="overlay" role="dialog" aria-modal aria-labelledby="ap-title" ref={trap} data-testid="autopilot">
       <div className="modal ap" tabIndex={-1} ref={box}>
         <div className="ap-head">
-          <div className={`ap-mark ${running ? "on" : ""}`}>{undone && !partly ? <Undo2 size={22} /> : !running && run.status === "done" ? <Check size={22} /> : <WandSparkles size={22} />}</div>
+          <div className={`ap-mark ${running ? "on" : ""}`}>{undone && !partly ? <Undo2 size={22} /> : !running && run.status === "done" ? <Check size={22} /> : <SlidersVertical size={22} />}</div>
           <div style={{ minWidth: 0, flex: 1 }}>
             <div className="ap-title" id="ap-title" data-testid="autopilot-title">
               {head}
             </div>
             <div className="small muted ellipsis">
               {label}
-              {start && ` · ${n(start.tracks, "track")}`}
+              {start && ` · ${n(start.tracks, "song")}`}
               {start?.copy > 0 && ` · ${start.copy} new`}
               {start?.stay > 0 && ` · ${start.stay} already in place`}
             </div>
@@ -208,7 +208,7 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
           </ol>
           {summary && !(undone && !partly) && (
             <div className="ap-sums" data-testid="autopilot-summary">
-              <Sum v={summary.tracks} t="tracks" />
+              <Sum v={summary.tracks} t="songs" />
               <Sum v={summary.healed} t="found by searching" />
               <Sum v={summary.done} t="tagged before" />
               <Sum v={summary.failed} t="still missing tags" tone={summary.failed ? "amber" : ""} />
@@ -252,7 +252,7 @@ function Live({ run, nav }: { run: Run; nav: Nav }) {
                   }}
                   data-testid="autopilot-show"
                 >
-                  <FileMusic size={15} /> Show the tracks
+                  <FileMusic size={15} /> Show the songs
                 </button>
               )}
               {preview && run.status === "done" && (
@@ -307,7 +307,7 @@ export function DropHere() {
   return (
     <div className="ap-drop" data-testid="drop-here">
       <div className="ap-mark">
-        <WandSparkles size={24} />
+        <SlidersVertical size={24} />
       </div>
       <div className="ap-title">Drop music anywhere</div>
       <p>
@@ -356,7 +356,7 @@ export function AutopilotPage({ nav }: { nav: Nav }) {
   const last = app?.history.find((h) => h.operation.startsWith("Autopilot: "));
   return (
     <div className="page">
-      <PageHead icon={<WandSparkles size={22} />} title="Autopilot" sub="Drop music and it comes out ready to play: clean names, tags and cue points. No questions, and each can be undone." />
+      <PageHead icon={<SlidersVertical size={22} />} title="Autopilot" sub="Drop your downloads. Get them back named, tagged and cued." />
       <DropHere />
       <div className="cols" style={{ marginTop: 16 }}>
         <div className="card">
@@ -390,7 +390,7 @@ export function AutopilotPage({ nav }: { nav: Nav }) {
               <div className="card-title" style={{ margin: 0 }}>
                 Tags to look up again
               </div>
-              <div className="small muted">No source knew these, or Google's limit was reached. They are tried again by themselves when nothing else runs.</div>
+              <div className="small muted">Nobody knew these, or Google's limit was reached. CrateMate tries again by itself.</div>
             </div>
             <span className="spacer" />
             <button className="btn primary" disabled={!!task} onClick={() => runTask("retry_failed")} data-testid="retry-failed">
@@ -444,7 +444,7 @@ export function DropOverlay() {
   return (
     <div className={`drop-overlay ${field ? "field" : ""}`} data-testid="drop-overlay">
       <div className="drop-card">
-        {field ? <FolderOpen size={34} /> : <WandSparkles size={34} />}
+        {field ? <FolderOpen size={34} /> : <SlidersVertical size={34} />}
         <div style={{ fontWeight: 700, fontSize: 17 }}>{field ? `Drop to use with ${field}` : preview ? "Drop for an Autopilot preview" : "Drop to start Autopilot"}</div>
         <div className="small muted">{field ? "Only fills in this field" : task ? `Starts after “${task.title}”` : "Folders, songs, playlists and Serato crates"}</div>
       </div>

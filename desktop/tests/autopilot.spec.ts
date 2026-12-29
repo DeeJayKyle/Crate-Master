@@ -79,7 +79,7 @@ test("preview changes nothing until you say so; the track player checks the cues
   await expect(page.getByTestId("autopilot-title")).toHaveText("Done. Ready to play.", { timeout: 90_000 });
 
   await page.getByTestId("autopilot-show").click();
-  await expect(page.getByTestId("library-total")).toHaveText("1 track(s)");
+  await expect(page.getByTestId("library-total")).toHaveText("1 song");
   await page.getByTestId("track-row").click();
   await expect(page.getByTestId("ins-pad-1")).toContainText("Mix-In");
   await expect(page.getByTestId("ins-section").filter({ hasText: "Drop" }).first()).toBeVisible();

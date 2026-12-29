@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Copy, Download, Eye, Link, ListChecks, Loader2, Play, RefreshCw, Search } from "lucide-react";
 import { NeedScan } from "./library";
 import { PageHead, usePersisted } from "./pages";
-import { openUrl, refresh, Run, runTask, toast, useStore } from "./store";
+import { openUrl, refresh, Run, runTask, toast, useStore, many } from "./store";
 import { ask, Field, useEngine } from "./tracks";
 import { Callout, Option, PathField, Stat } from "./ui";
 
@@ -27,7 +27,7 @@ export function SongMatches({ run }: { run: Run }) {
     const text = (d.songs as Song[]).filter((s) => s.status === "missing").map((s) => `${s.artist} - ${s.title}`).join("\n");
     try {
       await navigator.clipboard.writeText(text);
-      toast({ tone: "success", title: "Copied", body: `${missing} missing song(s), one on each line.` });
+      toast({ tone: "success", title: "Copied", body: `${many(missing, "missing song")}, one on each line.` });
     } catch {
       toast({ tone: "error", title: "Couldn't copy", body: "Use Save as CSV instead." });
     }
@@ -84,7 +84,7 @@ export function SongMatches({ run }: { run: Run }) {
                   <span className="muted"> · {s.artist}</span>
                 </td>
                 <td>
-                  <span className={`badge ${s.status === "have" ? "green" : s.status === "unclear" ? "amber" : ""}`} title={s.by ? `Decided by ${s.by}` : undefined}>
+                  <span className={`badge ${s.status === "have" ? "green" : s.status === "unclear" ? "amber" : ""}`} title={s.by ? `Checked with ${s.by.replace("Gemini", "Google")}` : undefined}>
                     {s.status === "have" ? "Have it" : s.status === "unclear" ? "Unclear" : "Missing"}
                   </span>
                 </td>
@@ -108,7 +108,7 @@ export function SongMatches({ run }: { run: Run }) {
 
 function GeminiOption({ on, set }: { on: boolean; set: (v: boolean) => void }) {
   const key = useStore((s) => s.app?.keys.GEMINI_API_KEY.set);
-  return <Option title="Let Gemini decide unclear matches" help={key ? "Sends the song names and the closest file names." : "Needs a Gemini API key in Settings."} on={on && !!key} disabled={!key} onChange={set} />;
+  return <Option title="Look up unclear matches online" help={key ? "Sends the song and file names to Google." : "Needs a Google key in Settings."} on={on && !!key} disabled={!key} onChange={set} />;
 }
 
 function Working({ names }: { names: string[] }) {
@@ -127,7 +127,7 @@ export function SongsPage() {
   };
   return (
     <div className="page">
-      <PageHead icon={<ListChecks size={22} />} title="Compare a song list" sub="Paste a chart, a wish list or a set's tracklist, or open a CSV from Exportify, Rekordbox or Excel. You see which songs you have and where to get the rest." />
+      <PageHead icon={<ListChecks size={22} />} title="Compare a song list" sub="Paste a chart or tracklist. See what you own and where to get the rest." />
       <NeedScan facets={facets.data} />
       <div className="card">
         <textarea className="input mono" rows={9} placeholder={"Artist - Title\nArtist - Title (Remix)"} value={text} onChange={(e) => setText(e.target.value)} aria-label="Song list" data-testid="songs-text" />
@@ -171,7 +171,7 @@ export function PlaylistsPage() {
   const spotify = /spotify/i.test(link);
   return (
     <div className="page">
-      <PageHead icon={<Link size={22} />} title="Playlist links" sub="Paste a playlist and CrateMate makes a Serato crate of the songs you own, then adds the others once you get them. Only the song list is read; no music is downloaded." />
+      <PageHead icon={<Link size={22} />} title="Playlist links" sub="Turn a Spotify or YouTube playlist into a Serato crate of the songs you own. No music is downloaded." />
       <NeedScan facets={facets.data} />
       <div className="card">
         <Field label="Playlist, album or DJ mix link">
@@ -288,7 +288,7 @@ export function WatchPage() {
   };
   return (
     <div className="page">
-      <PageHead icon={<Eye size={22} />} title="Watch folders" sub="CrateMate keeps an eye on your download folders while it's open. New songs are copied into your library and go through Autopilot by themselves: clean names, tags and cue points. Your downloads stay where they are." />
+      <PageHead icon={<Eye size={22} />} title="Watch folders" sub="New downloads get named, tagged and cued by themselves. The originals stay where they are." />
       <div className="cols">
         <div className="card">
           <label className="field-label">Folders to watch</label>

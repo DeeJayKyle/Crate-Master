@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from .core import (
+    _many,
     C_DIM, C_GREEN, C_RESET, C_YELLOW, _end_progress, _is_within, _report, _start_progress,
     _hold, get_library_dir,
 )
@@ -135,7 +136,7 @@ def backup_library(file: str | Path = "") -> Path:
     finally:
         _end_progress(progress)
         tmp.unlink(missing_ok=True)
-    print(f"  {C_GREEN}{kept} song(s) in {out}{C_RESET}" + (f", {skipped} couldn't be read" if skipped else ""))
+    print(f"  {C_GREEN}{_many(kept, 'song')} in {out}{C_RESET}" + (f", {skipped} couldn't be read" if skipped else ""))
     _report("library_backup", file=str(out), songs=kept, skipped=skipped, bytes=out.stat().st_size)
     return out
 
@@ -202,7 +203,7 @@ def restore_library(file: str | Path, dry_run: bool = False, overwrite: bool = F
         _end_progress(progress)
         if undo:
             _save_undo("Restore library backup", undo)
-    print(f"  {C_GREEN}{'Would restore' if dry_run else 'Restored'} {count['restored']} song(s){C_RESET}"
+    print(f"  {C_GREEN}{'Would restore' if dry_run else 'Restored'} {_many(count['restored'], 'song')}{C_RESET}"
           f"  {C_DIM}{count['same']} need nothing, {count['missing']} not found, {count['failed']} failed{C_RESET}")
     _report("library_restore", dry_run=dry_run, **count)
     return count

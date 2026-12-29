@@ -81,5 +81,5 @@ test("the player gets small, zooms, and problems lead to their tool", async ({ p
   await open(page, "djay");
   await page.getByTestId("check-file-path").fill(path.join(lib, "Artist - Song.mp3"));
   await page.getByTestId("check-file-go").click();
-  await expect(page.getByTestId("check-file-result")).toContainText("0 cue(s)");
+  await expect(page.getByTestId("check-file-result")).toContainText("0 cues");
 });

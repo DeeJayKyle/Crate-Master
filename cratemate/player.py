@@ -5,12 +5,13 @@ import base64
 import secrets
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .core import _SUBPROCESS_FLAGS, _tool_path
-from .media import MUSIC_EXTENSIONS
+from .media import MUSIC_EXTENSIONS, open_media
 
 BARS = 1600
 # What the app's web view can play itself; the rest is turned into WAV first.
@@ -51,6 +52,34 @@ def waveform(path: str | Path) -> dict:
     path = _music(path)
     s = path.stat()
     return _waveform(str(path), s.st_size, s.st_mtime_ns)
+
+
+@lru_cache(maxsize=3000)
+def _cover(path: str, _size: int, _mtime: int) -> str:
+    try:
+        art = open_media(path).art
+    except Exception:  # noqa: BLE001 — a file whose tags can't be read has no cover to show
+        return ""
+    if not art:
+        return ""
+    small = subprocess.run(
+        [_tool_path("ffmpeg"), "-v", "error", "-i", "pipe:0", "-frames:v", "1",
+         "-vf", "scale=112:112:force_original_aspect_ratio=increase,crop=112:112", "-q:v", "4",
+         "-f", "mjpeg", "pipe:1"], input=bytes(art), capture_output=True, timeout=20, **_SUBPROCESS_FLAGS).stdout
+    return "data:image/jpeg;base64," + base64.b64encode(small).decode() if small else ""
+
+
+def covers(paths: list) -> dict[str, str]:
+    """{path: its cover, small, as an address the app can show}. "" without one."""
+    def one(p: str) -> str:
+        try:
+            s = _music(p).stat()
+            return _cover(p, s.st_size, s.st_mtime_ns)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return ""
+    paths = [str(p) for p in paths[:60]]
+    with ThreadPoolExecutor(3) as pool:
+        return dict(zip(paths, pool.map(one, paths)))
 
 
 def _as_mp3(path: Path) -> bytes:

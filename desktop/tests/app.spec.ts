@@ -22,7 +22,7 @@ async function open(page: Page, hash = "dashboard") {
 
 test("dashboard shows the library", async ({ page }) => {
   await open(page);
-  await expect(page.getByTestId("library-count")).toHaveText("4 tracks");
+  await expect(page.getByTestId("library-count")).toHaveText("4 songs");
   await expect(page.getByTestId("stat-tracks")).toContainText("4");
   await page.getByTestId("expand-library").click();
   await page.getByTestId("sub-health").click();
@@ -63,9 +63,9 @@ test("clean up downloads: preview, confirm, undo", async ({ page }) => {
   await expect.poll(() => countMp3(old)).toBe(1);
 });
 
-test("settings: API key unlocks AI tools", async ({ page }) => {
+test("settings: a Google key unlocks the lookups", async ({ page }) => {
   await open(page, "assistant");
-  await expect(page.locator(".callout")).toContainText("Gemini API key");
+  await expect(page.locator(".callout")).toContainText("Google key");
 
   await page.locator(".callout").getByRole("button", { name: "Open settings" }).click();
   const row = page.getByTestId("key-GEMINI_API_KEY");

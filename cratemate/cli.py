@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import core
 from .core import (
+    _many,
     BUILTIN_KEYS, CONFIG_DIR, CONFIG_FILE, C_BLUE, C_BOLD, C_CYAN, C_DIM, C_GREEN, C_MAGENTA,
     C_PEACH, C_RED, C_RESET, C_WHITE, C_YELLOW, DEFAULT_LIBRARY_DIR,
     GEMINI_API_KEY, IS_FROZEN,
@@ -304,10 +305,10 @@ def _update_api_key(env_key: str, label: str) -> None:
 
 
 def _search_menu() -> None:
-    """When Gemini's own answer isn't enough and Google is searched."""
+    """How sure a tag must be before Google is searched for it."""
     now = get_search_settings()
-    names = {"ultra_fast": "Ultra-Fast", "balanced": "Balanced", "strict": "Strict"}
-    print("\n    A song is searched on Google when Gemini is less sure of it than this:")
+    names = {"ultra_fast": "Rarely", "balanced": "Sometimes", "strict": "Often"}
+    print("\n    How hard should CrateMate look? A song is searched on Google below this:")
     for i, (mode, limit) in enumerate(now["modes"].items(), 1):
         mark = f" {C_GREEN}(now){C_RESET}" if mode == now["mode"] else ""
         print(f"    {C_GREEN}{i}{C_RESET}  {names[mode]} ({limit:.2f}){mark}")
@@ -365,10 +366,10 @@ def settings_menu(library_dir: Path) -> Path:
         print(f"  {C_BOLD}Settings{C_RESET}")
         print(f"  {C_DIM}{'─' * 40}{C_RESET}")
         print(f"  {C_GREEN}1{C_RESET}  Library path     {C_DIM}{library_dir}{C_RESET}")
-        print(f"  {C_GREEN}2{C_RESET}  Gemini API Key   {C_DIM}{_mask_key(GEMINI_API_KEY)}{C_RESET}")
+        print(f"  {C_GREEN}2{C_RESET}  Google key       {C_DIM}{_mask_key(GEMINI_API_KEY)}{C_RESET}")
         print(f"  {C_DIM}{'─' * 40}{C_RESET}")
         print(f"  {C_GREEN}3{C_RESET}  Genre rules      {C_DIM}keywords and artists that tell a genre{C_RESET}")
-        print(f"  {C_GREEN}4{C_RESET}  Search AI        {C_DIM}when Google is searched: below {get_search_settings()['threshold']:.2f}{C_RESET}")
+        print(f"  {C_GREEN}4{C_RESET}  Google search    {C_DIM}searched for tags below {get_search_settings()['threshold']:.2f}{C_RESET}")
         print(f"  {C_DIM}{'─' * 40}{C_RESET}")
         print(f"  {C_GREEN}5{C_RESET}  Preview progress bar")
         print(f"  {C_GREEN}6{C_RESET}  Open config folder  {C_DIM}{CONFIG_DIR}{C_RESET}")
@@ -394,7 +395,7 @@ def settings_menu(library_dir: Path) -> Path:
             else:
                 print(f"    {C_DIM}Unchanged.{C_RESET}")
         elif choice == "2":
-            _update_api_key("GEMINI_API_KEY", "Gemini Key")
+            _update_api_key("GEMINI_API_KEY", "Google key")
         elif choice == "3":
             _rules_menu()
         elif choice == "4":
@@ -416,7 +417,7 @@ def show_history() -> list[dict]:
     steps = _load_history()[::-1]
     for n, e in enumerate(steps, 1):
         print(f"  {C_GREEN}{n:>2}{C_RESET}  {e.get('operation')}  {C_DIM}{e.get('timestamp', '')} · "
-              f"{len(e.get('actions', []))} change(s){C_RESET}")
+              f"{_many(len(e.get('actions', [])), 'change')}{C_RESET}")
         stages = list(dict.fromkeys(p["stage"] for p in e.get("checkpoints") or ()))
         if len(stages) > 1:
             print(f"      {C_DIM}stages: {', '.join(stages)}{C_RESET}")
@@ -464,10 +465,10 @@ def show_menu():
     print(f"  {C_GREEN}3{C_RESET}  Fix tags: genre, year and mood")
     print(f"  {C_GREEN}4{C_RESET}  Remove duplicates")
     print(f"  {C_GREEN}5{C_RESET}  Convert FLACs to MP3")
-    print(f"  {C_GREEN}6{C_RESET}  Batch rename files {C_MAGENTA}(Gemini){C_RESET}")
+    print(f"  {C_GREEN}6{C_RESET}  Fix messy file names {C_MAGENTA}(needs a Google key){C_RESET}")
     print()
-    print(f"  {C_DIM}AI & Analysis{C_RESET}")
-    print(f"  {C_GREEN}7{C_RESET}  AI genre tagging {C_MAGENTA}(Gemini){C_RESET}")
+    print(f"  {C_DIM}Analysis{C_RESET}")
+    print(f"  {C_GREEN}7{C_RESET}  Tag genres {C_MAGENTA}(needs a Google key){C_RESET}")
     print(f"  {C_GREEN}8{C_RESET}  Detect fake bitrates {C_RED}(experimental){C_RESET}")
     print(f"  {C_GREEN}9{C_RESET}  Auto-detect song parts, energy tags & Serato crates")
     print(f" {C_GREEN}10{C_RESET}  Library health")
@@ -511,7 +512,7 @@ def _menu_import(library_dir: Path) -> None:
         return
     gemini = False
     if GEMINI_API_KEY:
-        gemini = _ask_yes_no("Use Gemini AI for filename parsing?")
+        gemini = _ask_yes_no("Have Google sort out messy file names first?")
     conv = False
     if check_ffmpeg():
         conv = _ask_yes_no("Convert FLACs to 320kbps MP3?")
@@ -543,7 +544,7 @@ def _menu_convert(library_dir: Path) -> None:
 def _menu_needs_gemini() -> bool:
     if GEMINI_API_KEY:
         return True
-    print(f"  {C_RED}Gemini API key not set — add it in Settings (s).{C_RESET}")
+    print(f"  {C_RED}This needs a Google key. Add it in Settings (s).{C_RESET}")
     return False
 
 
@@ -567,7 +568,7 @@ def _menu_detect_fakes(library_dir: Path) -> None:
                     f"(L)ibrary / (f)iles: {C_RESET}").strip().lower()
     targets = None
     if scope in ("f", "files"):
-        path_input = _prompt(f"  {C_YELLOW}Enter file or folder path(s), comma-separated: {C_RESET}").strip()
+        path_input = _prompt(f"  {C_YELLOW}Enter file or folder (more than one: put commas between): {C_RESET}").strip()
         if not path_input:
             print(f"  {C_DIM}No path entered.{C_RESET}")
             return
@@ -671,9 +672,9 @@ def interactive_menu():
 def _check_api_keys() -> None:
     """Explain which optional lookups are unavailable because keys are missing."""
     if not GEMINI_API_KEY:
-        print(f"  {C_DIM}Note: Gemini key not set — YouTube Music and YouTube still provide "
-              f"tags; Google Search (AI) and the AI tools are skipped.{C_RESET}")
-        print(f"  {C_DIM}      Add them in Settings (s) or {CONFIG_DIR / '.env'}{C_RESET}")
+        print(f"  {C_DIM}No Google key yet: tags come from YouTube only, and the "
+              f"tools that need Google are skipped.{C_RESET}")
+        print(f"  {C_DIM}      Add one in Settings (s) or {CONFIG_DIR / '.env'}{C_RESET}")
         print()
 
 
@@ -691,9 +692,9 @@ def _first_run_setup() -> None:
     print(f"     {C_GREEN}✓ {library_path}{C_RESET}\n")
 
     # 2. Gemini
-    print(f"  {C_BOLD}2. Gemini API key{C_RESET} (optional: Google Search (AI) tags, "
-          f"AI filename fixing, genre tagging)")
-    print(f"     {C_DIM}Get yours at: https://aistudio.google.com/apikey{C_RESET}")
+    print(f"  {C_BOLD}2. Google key{C_RESET} (optional: more genres and years, "
+          f"and fixing messy file names)")
+    print(f"     {C_DIM}Get a free Gemini API key at https://aistudio.google.com/apikey{C_RESET}")
     gemini = _prompt(f"     {C_CYAN}Key (enter to skip): {C_RESET}").strip()
 
     updates = {"GEMINI_API_KEY": gemini} if gemini else {}
@@ -733,10 +734,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-y", "--yes", action="store_true",
                         help="Don't ask for confirmation before deleting/renaming (for scripts)")
     parser.add_argument("--gemini", action="store_true",
-                        help="Use Gemini AI to fix messy filenames before processing")
+                        help="Have Google sort out messy file names first (sends the names)")
     parser.add_argument("--fix-tags", action="store_true",
                         help="Update genre and year from YouTube Music, YouTube and "
-                             "Google Search (AI): two of them must agree")
+                             "Google Search: two of them must agree")
     parser.add_argument("--everything", action="store_true",
                         help="With --fix-tags: also songs CrateMate has tagged before")
     parser.add_argument("--remove-dupes", action="store_true",
@@ -754,13 +755,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mp3", action="store_true",
                         help="Convert FLAC files to MP3 during import (use with a folder argument)")
     parser.add_argument("--ai-genres", action="store_true",
-                        help="Classify library tracks by genre using Gemini AI and update tags")
+                        help="Look up the genre of your songs online and write it to their tags")
     parser.add_argument("--organize", action="store_true",
                         help="Move files into genre subfolders (use with --ai-genres)")
     parser.add_argument("--clean-names", action="store_true",
                         help="Name the library's files \"Artist - Title (Mix)\", as Autopilot does")
     parser.add_argument("--batch-rename", action="store_true",
-                        help="Re-parse library filenames using Gemini AI and rename files")
+                        help="Have Google sort out messy file names, then rename the files (sends the names)")
     parser.add_argument("--detect-fakes", nargs="*", metavar="PATH",
                         help="Detect fake bitrates via spectral analysis. Pass file/folder paths, "
                              "or omit to scan entire library")
@@ -840,7 +841,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--import-new", action="store_true",
                         help="Run Autopilot on new songs in the watch folders")
     parser.add_argument("--moods", action="store_true",
-                        help="Find each track's mood with Gemini (text only: no sound is sent)")
+                        help="Look up each song's mood online (names and tags are sent, never sound)")
     parser.add_argument("--similar", metavar="TRACK", help="Tracks that sound like this one")
     parser.add_argument("--undo", nargs="?", type=int, const=1, metavar="N",
                         help="Undo the most recent operation, or only the N-th of --history")
@@ -879,7 +880,7 @@ def _print_crates() -> None:
     for d in tree["drives"]:
         db = d["db"]
         print(f"  {C_BOLD}{d['drive']}{C_RESET}  "
-              f"{d['tracks']} track(s), {d['missing']} missing, "
+              f"{_many(d['tracks'], 'song')}, {d['missing']} missing, "
               f"{'in step' if db['exists'] and not db['unlisted'] and not db['stale'] else 'library file needs an update'}")
         for c in (c for c in tree["crates"] if c["serato"] == d["serato"]):
             depth = c["name"].count(" › ")
@@ -983,7 +984,7 @@ def _library_action(args) -> None:
     """The library, crate and new-music commands."""
     if args.serato_backups:
         for b in list_serato_backups():
-            print(f"  {b['file']}  {b['crates']} crate(s)  {C_DIM}{b['reason']}{C_RESET}")
+            print(f"  {b['file']}  {_many(b['crates'], 'crate')}  {C_DIM}{b['reason']}{C_RESET}")
         return
     if args.restore_serato:
         restore_serato_backup(args.restore_serato)
@@ -1006,7 +1007,7 @@ def _library_action(args) -> None:
     scan_library(quiet=not args.scan)
     if args.health:
         h = library_health()
-        print(f"  {h['total']} track(s), score {h['score']}/100")
+        print(f"  {_many(h['total'], 'song')}, score {h['score']}/100")
         for i in h["issues"]:
             print(f"    {i['count']:>6}  {i['title']}")
         for c in h["crates"]:

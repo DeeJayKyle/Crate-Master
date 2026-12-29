@@ -6,6 +6,7 @@ import { about, clock, Corrected, Cue, Edit, ink, Section, SectionEditor, Track 
 import { SectionJumps, SectionMeter } from "./sections";
 import { engine } from "./engine";
 import { usePersisted } from "./pages";
+import { Cover } from "./cover";
 import { runTask, toast, useStore } from "./store";
 import { Track, useEngine } from "./tracks";
 
@@ -298,11 +299,12 @@ export function Inspector({ track, from, onClose, onTags, onPlay }: { track: Tra
 
   const section = sections.find((s) => s.bar_count > 0 && s.start_bar === open);
   return (
-    <section className={`inspector ${small ? "small-player" : ""}`} aria-label={`Track: ${track.title || track.name}`} data-testid="inspector">
+    <section className={`inspector ${small ? "small-player" : ""}`} aria-label={`Song: ${track.title || track.name}`} data-testid="inspector">
       <div className="row ins-head">
         <button className="btn primary ins-play" onClick={toggle} disabled={state !== "ready"} aria-label={playing ? "Pause" : "Play"} title="Space" data-testid="ins-play" data-playing={playing}>
           {state === "loading" ? <Loader2 size={18} className="spin" /> : playing ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
         </button>
+        <Cover path={track.path} has={!!track.has_art} large />
         <div style={{ minWidth: 0, flex: 1 }}>
           <div className="ins-title ellipsis">{track.title || track.name}</div>
           <div className="small muted ellipsis">
@@ -458,7 +460,7 @@ export function Inspector({ track, from, onClose, onTags, onPlay }: { track: Tra
         )}
         {analysed && <Corrected track={analysed} edit={edit ?? undefined} onEdit={change} />}
         <span className="small muted ellipsis" style={{ flex: 1 }}>
-          {busy && progress ? progress.message : !data ? got.error : !analysed ? failed ? `No sections found: ${failed}` : `Listens to the whole track once${listening?.using === "models" ? ` (${listening.hardware})` : ""}. Nothing is written.` : showing === "file" ? "These cues are stored in the file. Pick “Suggested” to change them." : edit ? "Changed. Save to write the cues to the file and keep your sections." : "Click a section to correct it, or an empty pad to set a cue."}
+          {busy && progress ? progress.message : !data ? got.error : !analysed ? failed ? `No sections found: ${failed}` : `Listens to the whole song once${listening?.using === "models" ? ` (${listening.hardware})` : ""}. Nothing is written.` : showing === "file" ? "These cues are stored in the file. Pick “Suggested” to change them." : edit ? "Changed. Save to write the cues to the file and keep your sections." : "Click a section to correct it, or an empty pad to set a cue."}
         </span>
         {edit && (
           <button className="btn ghost" onClick={() => change(null).then(() => setEdited(null))}>
@@ -497,10 +499,10 @@ function NextTracks({ path, onPlay }: { path: string; onPlay: (path: string) => 
     <div className="next-tracks" data-testid="next-tracks">
       <button className="crate-group" aria-expanded={open} onClick={() => setOpen(!open)}>
         <ChevronRight size={13} className={`twist ${open ? "open" : ""}`} />
-        <span>Compatible next tracks</span>
+        <span>What to play next</span>
       </button>
       {open && error && <div className="small muted">{error}</div>}
-      {open && data && !data.length && <div className="small muted">Nothing in your library fits by key and tempo, or this track has neither yet.</div>}
+      {open && data && !data.length && <div className="small muted">Nothing fits by key and tempo, or this song has neither yet.</div>}
       {open && !!data?.length && (
         <div className="next-list">
           {data.map((t) => (

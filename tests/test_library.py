@@ -645,7 +645,7 @@ def test_assistant_only_suggests(lib, monkeypatch):
 def test_command_line(lib, capsys, tmp_path):
     lib.crate("Set", lib.c, lib.a)
     cm.main(["--health"])
-    assert "4 track(s)" in capsys.readouterr().out
+    assert "4 songs" in capsys.readouterr().out
     before = lib.tracks("Set")
     cm.main(["--sort-crate", "set", "--by", "bpm", "--dry-run"])
     assert lib.tracks("Set") == before

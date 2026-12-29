@@ -51,7 +51,7 @@ export interface WaitingTask {
   queued: boolean;
 }
 
-/** Google is searched for a song when Gemini is less sure of it than the threshold. */
+/** Google is searched for a song when the first answer is less sure than the threshold. */
 export interface SearchSettings {
   threshold: number;
   mode: "ultra_fast" | "balanced" | "strict" | "custom";
@@ -348,6 +348,9 @@ export function formatSeconds(s: number) {
   if (s < 60) return `${Math.round(s)}s`;
   return `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
 }
+
+/** "1 song", "12 songs". */
+export const many = (n: number, one: string) => `${n.toLocaleString()} ${n === 1 ? one : one.endsWith("h") ? one + "es" : one + "s"}`;
 
 export function formatBytes(n: number) {
   if (!n) return "0 B";

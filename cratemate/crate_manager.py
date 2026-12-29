@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import core
 from .core import (
+    _many,
     C_DIM, C_GREEN, C_RESET, C_YELLOW, TRASH_DIRNAME, _clean_path_input,
     _end_progress, _is_junk_file, _is_within, _path_key, _report, _start_progress,
     get_library_dir, load_config, no_genre, save_config,
@@ -132,7 +133,7 @@ def organize_library_crates(filters: dict | None = None, dry_run: bool = False) 
     for r in rows:
         if r["state"] != "same":
             print(f"    {r['name']}: {r['before']} → {r['after']}")
-    print(f"  {len(tracks)} track(s) in {len(rows)} crate(s)"
+    print(f"  {_many(len(tracks), 'song')} in {_many(len(rows), 'crate')}"
           + (f", {unknown} without a country" if unknown else ""))
     return result
 
@@ -182,7 +183,7 @@ def refresh_axis_crates() -> int:
     plan = export_serato_crates(members, get_library_dir(), flow=flow, reason=AUTO_REFRESH)
     n = sum(bool(c["added"] or c.get("left")) for c in plan)
     if n:
-        print(f"  {n} crate(s) brought up to date")
+        print(f"  {_many(n, 'crate')} brought up to date")
     return n
 
 
@@ -323,7 +324,7 @@ def _find_music(roots: list[Path]) -> list[Path]:
         left = set(jobs)
         while left:
             _, left = concurrent.futures.wait(left, timeout=0.3)
-            bar.update(len(tops) - len(left), f"Searching {len(tops)} place(s): "
+            bar.update(len(tops) - len(left), f"Searching {_many(len(tops), 'place')}: "
                                               f"{sum(counts.values())} files")
     finally:
         stop.set()
@@ -482,7 +483,7 @@ class _Finder:
             if out[-1][0] is None and core.GEMINI_API_KEY and (files := self.candidates(x)):
                 unsure.append((i, x, files))
         for at in range(0, len(unsure), 40):
-            step(len(missing) - 1, "Gemini compares the names")
+            step(len(missing) - 1, "Comparing the names online")
             some = unsure[at:at + 40]
             for n, k in _same_songs([(x, files) for _, x, files in some]).items():
                 i, _, files = some[n]
@@ -553,7 +554,7 @@ def copy_file(src: Path, dest: Path) -> dict:
 
 
 _HOW = {"name": "same file name", "song": "same artist and title", "similar": "similar name, same length",
-        "sound": "same sound", "gemini": "matched by Gemini, same length"}
+        "sound": "same sound", "gemini": "name matched online, same length"}
 
 
 @after_serato("Fix missing songs")
@@ -655,7 +656,7 @@ def repair_missing_crate_tracks(crates: list[str] | None = None, search_dirs: li
             print(f"    {C_YELLOW}{r['name']}: not found{C_RESET}"
                   + (f" {C_DIM}(maybe {r['maybe']}){C_RESET}" if r["maybe"] else ""))
     if stale:
-        print(f"  {stale} track(s) were there already but marked as missing"
+        print(f"  {_many(stale, 'song')} there already but marked as missing"
               + ("" if dry_run else ": fixed"))
     _report("crate_repair", dry_run=dry_run, relink=relink, stale=stale, rows=rows, **count)
     return {**count, "stale": stale, "rows": rows}
@@ -767,9 +768,9 @@ def folders_to_crates(folder: str | Path, parent: str = "", copy_to_library: boo
         _save_undo("Folder to crates", undo)
         raise
     for c in plan:
-        print(f"    {c['name']}: {c['after'] - c['before']} track(s)"
+        print(f"    {c['name']}: {_many(c['after'] - c['before'], 'song')}"
               + (f" {C_DIM}(new crate){C_RESET}" if c["state"] == "new" else ""))
-    print(f"  {len(plan)} crate(s), {len(songs)} track(s)"
+    print(f"  {_many(len(plan), 'crate')}, {_many(len(songs), 'song')}"
           + (f", {copied} {'to copy' if dry_run else 'copied'}" if copy_to_library else ""))
     _report("crate_tree_plan", rows=plan, dry_run=dry_run, tracks=len(songs), copied=copied,
             serato=str(home))
@@ -835,7 +836,7 @@ def crates_to_folders(crate: str, out: str | Path, subcrates: bool = True, numbe
     if not hardlink and need > shutil.disk_usage(place).free:
         raise ValueError(f"Not enough space on {_drive_root(place)}: this needs {need / 1e9:.1f} GB.")
     for d, tracks in folders.items():
-        print(f"    {d}: {len(tracks)} track(s)")
+        print(f"    {d}: {_many(len(tracks), 'song')}")
     _report("crate_export", out=str(out), dry_run=dry_run, files=len(jobs), bytes=need, missing=gone, too_big=[str(f) for f in big],
             already=there, folders=[{"path": str(d), "tracks": len(t)} for d, t in folders.items()])
     if not dry_run:
@@ -856,7 +857,7 @@ def crates_to_folders(crate: str, out: str | Path, subcrates: bool = True, numbe
         finally:
             _end_progress(bar)
             _save_undo("Crate to folder", undo)
-    print(f"  {len(jobs)} file(s) {'to copy' if dry_run else 'copied'} to {out}"
+    print(f"  {_many(len(jobs), 'file')} {'to copy' if dry_run else 'copied'} to {out}"
           + (f", {there} there already" if there else "")
           + (f", {C_YELLOW}{len(gone)} missing{C_RESET}" if gone else ""))
     return {"files": len(jobs), "missing": gone, "already": there}

@@ -10,6 +10,7 @@ from html import escape, unescape
 from pathlib import Path
 
 from .core import (
+    _many,
     C_YELLOW, C_RESET, TRASH_DIRNAME, _clean_path_input, _is_junk_file,
     _is_within, get_library_dir,
 )
@@ -225,6 +226,6 @@ def resolve_drop(targets) -> dict:
             stay.setdefault(k, f)
     copy = [f for k, f in outside.items() if k not in stay]
     if missing:
-        print(f"  {C_YELLOW}{len(missing)} listed song(s) are not on this computer{C_RESET}")
+        print(f"  {C_YELLOW}{_many(len(missing), 'listed song')} not found on this computer{C_RESET}")
     return {"stay": list(stay.values()), "copy": copy, "playlists": list(dict.fromkeys(playlists)),
             "missing": missing}

@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useState } from "react";
 import { ArrowRight, Disc3, ListChecks } from "lucide-react";
-import { formatBytes, Report, Run, runTask, useStore } from "./store";
+import { formatBytes, Report, Run, runTask, useStore, many } from "./store";
 import { Callout, Empty, Stat } from "./ui";
 
 
@@ -54,11 +54,14 @@ function StatusBadge({ s }: { s: string }) {
   return <span className={`badge ${tone}`}>{label}</span>;
 }
 
+/** Who answered, in words a DJ knows. */
+const who = (source: string) => (source === "Gemini" ? "Google" : source);
+
 function topSource(rows: any[]) {
   const counts: Record<string, number> = {};
   for (const r of rows) for (const c of r.changes) if (c.source) counts[c.source] = (counts[c.source] ?? 0) + 1;
   const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
-  return top ? top[0] : "—";
+  return top ? who(top[0]) : "–";
 }
 
 const changeKey = (path: string, field: string) => `${path}|${field}`;
@@ -89,7 +92,7 @@ function TagResults({ run }: { run: Run }) {
   return (
     <>
       <div className="grid grid-3" style={{ marginBottom: 16 }}>
-        <Stat label={rows[0].dry_run ? "Tracks to update" : "Tracks updated"} value={rows.length} tone="green" />
+        <Stat label={rows[0].dry_run ? "Songs to update" : "Songs updated"} value={rows.length} tone="green" />
         <Stat label="Fields changed" value={total} />
         <Stat label="Tagged by" value={topSource(rows)} foot="Source that answered first most often" />
       </div>
@@ -104,12 +107,12 @@ function TagResults({ run }: { run: Run }) {
               {off.size ? "Tick all" : "Untick all"}
             </button>
             <button className="btn primary sm" disabled={!!task || off.size === total} onClick={apply} data-testid="apply-ticked">
-              Write {total - off.size} change(s)
+              Write {many(total - off.size, "change")}
             </button>
           </div>
         )
       )}
-      <Table head={[...(review ? [""] : []), "Track", "Changes"]} count={rows.length}>
+      <Table head={[...(review ? [""] : []), "Song", "Changes"]} count={rows.length}>
         {rows.slice(0, review ? rows.length : LIMIT).map((d, i) => {
           const keys = d.changes.map((c: any) => changeKey(d.path, c.field));
           return (
@@ -130,7 +133,7 @@ function TagResults({ run }: { run: Run }) {
                     <span className="muted">{c.old || "(empty)"}</span>
                     <ArrowRight size={12} className="arrow" />
                     {c.new}
-                    {c.source && <span className="muted"> · {c.source}</span>}
+                    {c.source && <span className="muted"> · {who(c.source)}</span>}
                   </label>
                 ))}
               </td>
@@ -311,7 +314,7 @@ function ConvertResults({ run }: { run: Run }) {
             </td>
             <td>{d.file}</td>
             <td className="num muted">{formatBytes(d.before)}</td>
-            <td className="num">{d.after ? (d.status === "preview" ? "~" : "") + formatBytes(d.after) : "—"}</td>
+            <td className="num">{d.after ? (d.status === "preview" ? "~" : "") + formatBytes(d.after) : "–"}</td>
           </tr>
         ))}
       </Table>
@@ -326,7 +329,7 @@ STATUS.preview_convert = ["Would convert", "accent"];
 /** A run without results says what that means, not that all is well. */
 const EMPTY: Record<string, [string, string]> = {
   clean_names: ["Every name is clean already", "All files are called “Artist - Title (Mix)”, or CrateMate couldn't tell a better name."],
-  fix_tags: ["No tags were found", "Either every song has its tags, or no source knew the rest. Songs that are still open are listed on the Autopilot page. If you were offline, try again."],
+  fix_tags: ["No tags were found", "Either every song has its tags, or no source knew the rest. The rest is listed on the Autopilot page."],
   dedup: ["No copies found", "No two files are the same version of the same song."],
   clean_source: ["Nothing to clean up", "None of the files in that folder is in your library in the same version."],
   convert_flac: ["No FLAC files to convert", "Your library has none, or each one has its MP3 already."],
@@ -448,8 +451,8 @@ function LoudnessResults({ run }: { run: Run }) {
         {list.slice(0, LIMIT).map((r, i) => (
           <tr key={i}>
             <td>{r.file}</td>
-            <td className="num">{r.lufs == null ? "—" : `${Number(r.lufs).toFixed(1)} LUFS`}</td>
-            <td>{r.error ? <span className="badge red" title={r.error}>Not changed</span> : r.fake ? <span className="badge amber">{r.quality || "Likely fake"}</span> : <span className="muted">{r.quality || "—"}</span>}</td>
+            <td className="num">{r.lufs == null ? "–" : `${Number(r.lufs).toFixed(1)} LUFS`}</td>
+            <td>{r.error ? <span className="badge red" title={r.error}>Not changed</span> : r.fake ? <span className="badge amber">{r.quality || "Likely fake"}</span> : <span className="muted">{r.quality || "–"}</span>}</td>
           </tr>
         ))}
       </Table>
@@ -475,12 +478,12 @@ function DjayResults({ run }: { run: Run }) {
         <Stat label="Had them, or kept their own" value={n("same", "kept")} />
         <Stat label="Couldn't be done" value={n("failed", "missing", "no_place")} tone={n("failed", "missing", "no_place") ? "amber" : undefined} />
       </div>
-      {sum?.left_out > 0 && <div className="small muted" style={{ marginBottom: 10 }}>{sum.left_out} loop(s) or cues after the 8th were left out.</div>}
+      {sum?.left_out > 0 && <div className="small muted" style={{ marginBottom: 10 }}>{many(sum.left_out, "cue")} or loops after the 8th left out.</div>}
       {sum?.video > 0 && <Callout>{sum.video} of these are MKV or WebM videos, which Serato can't open. Tools → Videos to MP4 makes files it can, with the cues.</Callout>}
       {sum?.crate_error && <Callout>No crates yet: {sum.crate_error}</Callout>}
       {sum?.crates?.length > 0 && (
         <div className="small" style={{ marginBottom: 10 }} data-testid="djay-crates">
-          {run.options.dry_run ? "Would fill" : "Filled"} {sum.crates.length} crate(s): {sum.crates.slice(0, 12).map((c: { name: string; added: number }) => `${c.name} (${c.added})`).join(", ")}
+          {run.options.dry_run ? "Would fill" : "Filled"} {many(sum.crates.length, "crate")}: {sum.crates.slice(0, 12).map((c: { name: string; added: number }) => `${c.name} (${c.added})`).join(", ")}
           {sum.crates.length > 12 && " …"}
         </div>
       )}
@@ -510,7 +513,7 @@ function DjayResults({ run }: { run: Run }) {
 
 function Exports({ files }: { files: { kind: string; path: string; tracks: number }[] }) {
   return (
-    <Table head={["For", "Tracks", "File"]}>
+    <Table head={["For", "Songs", "File"]}>
       {files.map((f) => (
         <tr key={f.kind}>
           <td style={{ fontWeight: 600 }}>{f.kind === "rekordbox" ? "rekordbox" : "Traktor"}</td>
@@ -526,22 +529,22 @@ function Exports({ files }: { files: { kind: string; path: string; tracks: numbe
 function SourceStats({ rows, songs, open, openPercent }: { rows: any[]; songs: number; open: number; openPercent: number }) {
   const share = (p: number) => `${p.toFixed(p === 100 || p === 0 ? 0 : 1)}%`;
   return (
-    <div className="card" style={{ marginTop: 16 }} data-testid="source-stats">
+    <div className="card boxed" style={{ marginTop: 16 }} data-testid="source-stats">
       <div className="card-title">Tag sources</div>
-      <div className="card-sub">Each song goes only as far as it has to. This is where {songs === 1 ? "the song was" : `the ${songs.toLocaleString()} songs were`} settled.</div>
-      <Table head={["Tier", "Settled", "", "Asked about", "Requests", "Average answer"]}>
+      <div className="card-sub">Where {songs === 1 ? "the song was" : `the ${songs.toLocaleString()} songs were`} found.</div>
+      <Table head={["Source", "Settled", "", "Asked about", "Requests", "Average answer"]}>
         {rows.map((r) => (
           <tr key={r.source} data-testid="tier">
             <td style={{ fontWeight: 600 }}>
               {r.tier ? `${r.tier}. ` : ""}
-              {r.source}
+              {who(r.source)}
               {r.rescued ? (
                 <div className="muted" style={{ fontWeight: 400, fontSize: 12 }}>
                   found tags for {r.rescued} that nobody else knew
                 </div>
               ) : null}
             </td>
-            <td className="num" title={`${r.won} song(s)`}>
+            <td className="num" title={`${many(r.won, "song")}`}>
               {share(r.percent)}
             </td>
             <td style={{ width: "30%" }}>
@@ -549,9 +552,9 @@ function SourceStats({ rows, songs, open, openPercent }: { rows: any[]; songs: n
                 <div style={{ width: `${r.percent}%` }} />
               </div>
             </td>
-            <td className="muted">{r.asked || "—"}</td>
-            <td className="muted">{r.requests || "—"}</td>
-            <td className="muted">{r.avg_seconds == null ? "—" : `${r.avg_seconds.toFixed(1)} s`}</td>
+            <td className="muted">{r.asked || "–"}</td>
+            <td className="muted">{r.requests || "–"}</td>
+            <td className="muted">{r.avg_seconds == null ? "–" : `${r.avg_seconds.toFixed(1)} s`}</td>
           </tr>
         ))}
         {open > 0 && (
