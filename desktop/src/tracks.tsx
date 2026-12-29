@@ -6,6 +6,7 @@ import { engine } from "./engine";
 import { openMenu } from "./menu";
 import { toast, useStore } from "./store";
 import { clock } from "./autocue";
+import { Cover } from "./cover";
 
 export interface Track {
   path: string;
@@ -34,6 +35,7 @@ export interface Track {
   error: string;
   missing: number;
   exists?: boolean;
+  has_art?: number;
   intro?: number | null;
   outro?: number | null;
   drop_sec?: number | null;
@@ -188,6 +190,7 @@ export function TrackTable(props: {
               {props.extra && <td>{props.extra.cell(t)}</td>}
               <td className="track-cell" title={t.path}>
                 <div className="track-name">
+                  <Cover path={t.path} has={!!t.has_art} />
                   {t.color && <span className="track-color" style={{ background: t.color }} title="Serato colour" />}
                   <span className="ellipsis">
                     <strong>{t.title || t.name}</strong>
@@ -305,7 +308,7 @@ export const COLUMNS: [string, string, string][] = [
   ["mood", "Mood", "minmax(110px, .9fr)"],
   ["rating", "Rating", "92px"],
 ];
-const TITLE = "minmax(170px, 3fr)";
+const TITLE = "minmax(230px, 4fr)";
 const ROW = 46;
 
 /** The columns on screen, the same in every list and remembered. */
@@ -487,7 +490,7 @@ export function TrackList(props: {
   };
   const all = total > 0 && selected.size >= total;
   return (
-    <div className="vt" ref={box} role="table" aria-rowcount={total} aria-label="Tracks" tabIndex={0} onKeyDown={go} data-scroll data-testid="track-list" onContextMenu={(e) => {
+    <div className="vt" ref={box} role="table" aria-rowcount={total} aria-label="Songs" tabIndex={0} onKeyDown={go} data-scroll data-testid="track-list" onContextMenu={(e) => {
         // The menu key: no mouse says which track, so it's the open one.
         const t = e.target === box.current ? list.row(at.current) : undefined;
         if (!t) return;
@@ -553,6 +556,7 @@ export function TrackList(props: {
                 </span>
               )}
               <span role="cell" className="vt-title" title={t.path}>
+                <Cover path={t.path} has={!!t.has_art} />
                 {t.color && <span className="track-color" style={{ background: t.color }} title="Serato colour" />}
                 <strong className="ellipsis">{t.title || t.name}</strong>
                 {t.versions?.map((v) => <span className="badge" key={v} data-testid="version">{v}</span>)}

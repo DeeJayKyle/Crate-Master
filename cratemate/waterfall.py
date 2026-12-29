@@ -331,7 +331,7 @@ class Unanswered(Exception):
 def _send(tier: str, prompt: str, config: dict, timeout: float, **more) -> dict:
     """One request; the first candidate of the answer. Raises Unanswered."""
     if _catalog_state["gemini_disabled"]:
-        raise Unanswered("Gemini refused the key")
+        raise Unanswered("Google refused the key")
     if _limits[tier].resting():
         _catalog_state["quota"] = True
         raise Unanswered(QUOTA)
@@ -353,7 +353,7 @@ def _send(tier: str, prompt: str, config: dict, timeout: float, **more) -> dict:
         _limits[tier].refused(resp)
         raise Unanswered(QUOTA)
     if resp.status_code >= 500:
-        raise Unanswered("Gemini had problems")
+        raise Unanswered("Google had problems")
     if resp.status_code == 400 and tier == "Google Search" and "responseSchema" in config:
         return {"refused": True}
     try:
@@ -362,9 +362,9 @@ def _send(tier: str, prompt: str, config: dict, timeout: float, **more) -> dict:
     except requests.exceptions.HTTPError as e:  # key or model refused: every request would fail
         if not _catalog_state["gemini_disabled"] and _report_gemini_error(e):
             _catalog_state["gemini_disabled"] = True
-        raise Unanswered("Gemini refused the request") from None
+        raise Unanswered("Google refused the request") from None
     except (ValueError, AttributeError, TypeError):
-        raise Unanswered("Gemini's answer couldn't be read") from None
+        raise Unanswered("Google's answer couldn't be read") from None
 
 
 QUOTA = "Google's limit was reached"
@@ -525,7 +525,7 @@ def ask_gemini(songs: list[Song]) -> list[dict]:
     try:
         rows = json.loads(_text_of(cand))
     except ValueError:
-        raise Unanswered("Gemini's answer couldn't be read") from None
+        raise Unanswered("Google's answer couldn't be read") from None
     out: list[dict] = [{} for _ in songs]
     for row in rows if isinstance(rows, list) else ():
         n = row.get("id") if isinstance(row, dict) else None
@@ -591,7 +591,7 @@ class _Batches:
         except Exception as e:  # noqa: BLE001 — each song hears of it
             for _, job, _ in batch:
                 if not job.done():
-                    job.set_exception(e if isinstance(e, Unanswered) else Unanswered(str(e)[:120] or "Gemini failed"))
+                    job.set_exception(e if isinstance(e, Unanswered) else Unanswered(str(e)[:120] or "Google failed"))
 
     def drop(self, owner) -> None:
         """The run was stopped: its songs aren't asked about any more."""

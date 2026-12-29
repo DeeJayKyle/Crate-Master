@@ -1,6 +1,6 @@
 """Generate packaging/cratemate.ico — the app icon used for the Windows .exe.
 
-Brand blue waveform bars on the logo's dark background; drawn as shapes (not
+Amber waveform bars on the logo's dark background; drawn as shapes (not
 text) so it stays legible at 16x16. Run: python packaging/make_icon.py
 """
 import math
@@ -8,8 +8,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-BG = (22, 22, 24, 255)        # logo background
-BLUE = (79, 123, 255, 255)    # logo blue
+BG = (18, 17, 16, 255)        # logo background
+AMBER = (240, 160, 48, 255)   # the app's accent
 OUT = Path(__file__).resolve().parent / "cratemate.ico"
 
 
@@ -29,7 +29,7 @@ def draw(size: int = 256) -> Image.Image:
         x0 = margin + i * width + width * 0.16
         x1 = margin + (i + 1) * width - width * 0.16
         d.rounded_rectangle([x0, mid - h / 2, x1, mid + h / 2],
-                            radius=(x1 - x0) / 2, fill=BLUE)
+                            radius=(x1 - x0) / 2, fill=AMBER)
     return img
 
 

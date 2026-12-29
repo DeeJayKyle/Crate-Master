@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import dsp
 from .core import (
+    _many,
     C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress, _hold, _path_key, _print,
     _report, _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint, find_audio_files,
 )
@@ -566,7 +567,7 @@ def analyze_sound(paths: list[str] | None = None) -> int:
             progress.update(i)
     finally:
         _end_progress(progress)
-    print(f"  Listened to {done} track(s); {len(rows) - len(todo)} were known already")
+    print(f"  Listened to {_many(done, 'song')}; {len(rows) - len(todo)} were known already")
     _report("sound", analyzed=done, total=len(rows))
     return done
 

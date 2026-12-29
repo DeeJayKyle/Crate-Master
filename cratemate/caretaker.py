@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from .core import (
+    _many,
     C_DIM, C_GREEN, C_RESET, C_YELLOW, GEMINI_API_KEY, NO_GENRE_SQL, _end_progress, _is_within, _report,
     _safe_rename, _start_progress, get_library_dir, load_config, save_config,
 )
@@ -223,7 +224,7 @@ def look_after(dry_run: bool = False) -> dict:
     more = len(tags) > AT_ONCE
     tags = tags[:AT_ONCE]
     made = {"repaired": 0, "tagged": 0, "found": 0, "more": more}
-    print(f"\n  To fix: {len(todo['damaged'])} damaged file(s), {len(tags)} with empty tags"
+    print(f"\n  To fix: {_many(len(todo['damaged']), 'damaged file')}, {len(tags)} with empty tags"
           + (", songs missing in Serato" if todo["crates"] else ""))
     last = (_load_history() or [{}])[-1]
     with undo_batch(CARE, last.get("id", "") if last.get("operation") == CARE and not dry_run else "") as batch:
@@ -246,7 +247,7 @@ def look_after(dry_run: bool = False) -> dict:
             if not dry_run:
                 catalog()["care:crates"] = {"t": int(time.time()), "is": _lost_songs()}
         catalog().save()
-    print(f"\n  {C_GREEN}Repaired {made['repaired']} file(s), completed {made['tagged']}, "
-          f"found {made['found']} missing song(s){C_RESET}")
+    print(f"\n  {C_GREEN}Repaired {_many(made['repaired'], 'file')}, completed {made['tagged']}, "
+          f"found {_many(made['found'], 'missing song')}{C_RESET}")
     _report("look_after", dry_run=dry_run, **made)
     return made

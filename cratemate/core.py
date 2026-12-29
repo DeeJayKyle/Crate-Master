@@ -215,6 +215,11 @@ def _report(kind: str, **data) -> None:
         HOOKS.report(kind, data)
 
 
+def _many(n: int, one: str) -> str:
+    """"1 song", "12 songs"."""
+    return f"{n} {one}" if n == 1 else f"{n} {one}{'es' if one.endswith(('s', 'x', 'ch', 'sh')) else 's'}"
+
+
 def _hold() -> float:
     """Wait here while the task is paused."""
     return HOOKS.hold() if HOOKS.hold else 0.0
@@ -505,7 +510,7 @@ C_GRAY = "\033[38;5;244m"
 C_BLUE = "\033[38;5;69m"
 C_BLUE_LT = "\033[38;5;111m"
 
-VERSION = "v3.7.1"
+VERSION = "v3.8.0"
 
 # ── SPLASH LOGO ────────────────────────────────────────────────────────────
 

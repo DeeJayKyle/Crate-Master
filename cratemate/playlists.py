@@ -11,6 +11,7 @@ from pathlib import Path
 
 
 from .core import (
+    _many,
     requests,
     CONFIG_DIR, C_GREEN, C_RESET, C_YELLOW, GEMINI_API_KEY, IS_WINDOWS, _clean_path_input,
     _end_progress, _report, _start_progress, get_library_dir, load_config, parse_library_filename,
@@ -164,7 +165,7 @@ def match_songs(songs: list[tuple[str, str]], use_gemini: bool = False) -> list[
 
 def _gemini_match(unclear: list) -> None:
     """Let Gemini decide which close matches are the same recording."""
-    print(f"  Asking Gemini about {len(unclear)} unclear match(es)...")
+    print(f"  Looking up {_many(len(unclear), 'unclear match')} online...")
     for i in range(0, len(unclear), 40):
         batch = unclear[i:i + 40]
         ask = [{"song": f"{it['artist']} - {it['title']}", "files": [r["name"] for r in near]}
@@ -467,7 +468,7 @@ def _playlist_to_crate(entry: dict, dry_run: bool, use_gemini: bool, crate: bool
             plan = export_serato_crates({entry["crate"]: [Path(x["path"]) for x in have]},
                                         get_library_dir(), dry_run, undo)
             added = sum(c["added"] for c in plan)
-            note = (f"{added} track(s) {'would be added' if dry_run else 'added'} to the Serato "
+            note = (f"{_many(added, 'song')} {'would be added' if dry_run else 'added'} to the Serato "
                     f"crate {entry['crate'].replace('%%', ' › ')}")
         except ValueError as e:
             note = str(e)

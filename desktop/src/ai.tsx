@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, AudioLines, Bot, Disc3, Library, ListFilter, Loader2, Send, Sparkles } from "lucide-react";
+import { ArrowRight, AudioLines, Disc3, Library, ListFilter, Loader2, Search, Send, TextSearch } from "lucide-react";
 import { NeedScan } from "./library";
 import { EVERY_PAGE } from "./nav";
 import { Nav, PageHead } from "./pages";
-import { browse, runTask, useStore } from "./store";
+import { browse, many, runTask, useStore } from "./store";
 import { ask, Field, Filters, Track, TrackTable, useEngine } from "./tracks";
 import { Callout } from "./ui";
 
@@ -18,7 +18,7 @@ function NeedKey({ nav }: { nav: Nav }) {
         </button>
       }
     >
-      This needs a Gemini API key.
+      This needs a Google key. It's free.
     </Callout>
   );
 }
@@ -39,13 +39,13 @@ export function SimilarPage() {
   const score = Object.fromEntries((res.data?.tracks ?? []).map((t) => [t.path, t]));
   return (
     <div className="page wide">
-      <PageHead icon={<AudioLines size={22} />} title="Sound-alikes" sub="Pick a track to find others that sound like it, or a crate to see what else fits in. CrateMate listens on this PC; nothing is sent anywhere." />
+      <PageHead icon={<AudioLines size={22} />} title="Sound-alikes" sub="Pick a song to find others like it, or a crate to see what else fits. Your music stays on this PC." />
       <NeedScan facets={facets.data} />
       {facets.data?.scanned && (
         <div className="card">
           <div className="row wrap" style={{ alignItems: "flex-end" }}>
             <div className="picker">
-              <Field label="A track">
+              <Field label="A song">
                 <input className="input" placeholder="Type a name…" value={q} onChange={(e) => setQ(e.target.value)} data-testid="similar-search" />
               </Field>
               {q.trim() && hits.data && (
@@ -86,7 +86,7 @@ export function SimilarPage() {
               </Field>
             )}
             <span className="spacer" />
-            <button className="btn" disabled={!!task} onClick={() => runTask("sound")} title="About a second per track, only once" data-testid="listen">
+            <button className="btn" disabled={!!task} onClick={() => runTask("sound")} title="About a second a song, only once" data-testid="listen">
               {task?.name === "sound" ? <Loader2 size={15} className="spin" /> : <AudioLines size={15} />} Listen to my library
             </button>
           </div>
@@ -144,7 +144,7 @@ interface Msg {
   text: string;
   actions?: Action[];
 }
-const IDEAS = ["What should I tidy up first?", "Build a 10-track warm-up around 120 BPM that mixes in key", "Make a smart crate of my best high-energy tracks", "Which genres do I have most of?"];
+const IDEAS = ["What should I tidy up first?", "A 10-song warm-up around 120 that mixes in key", "A smart crate of my best high-energy songs", "Which genres do I have most of?"];
 
 let saved: Msg[] = []; // kept while the app is open
 
@@ -189,7 +189,7 @@ export function AssistantPage({ nav }: { nav: Nav }) {
   const ready = app?.keys.GEMINI_API_KEY.set && facets.data?.scanned;
   return (
     <div className="page">
-      <PageHead icon={<Bot size={22} />} title="Assistant" sub="Ask about your music or say what you need. It searches your library and suggests; nothing changes until you press a button." />
+      <PageHead icon={<TextSearch size={22} />} title="Ask your library" sub="Type what you're after: warm-up around 120, songs you haven't cued, a crate for Friday." />
       <NeedKey nav={nav} />
       <NeedScan facets={facets.data} />
       {ready && (
@@ -199,7 +199,7 @@ export function AssistantPage({ nav }: { nav: Nav }) {
               <div className="chat-ideas">
                 {IDEAS.map((i) => (
                   <button key={i} className="btn" onClick={() => send(i)}>
-                    <Sparkles size={14} /> {i}
+                    <Search size={14} /> {i}
                   </button>
                 ))}
               </div>
@@ -220,7 +220,7 @@ export function AssistantPage({ nav }: { nav: Nav }) {
                       )}
                       <button className="btn sm" disabled={a.type === "crate" && !!task} onClick={() => act(a)}>
                         <I size={13} /> {a.label}
-                        {"count" in a && <span className="muted"> · {a.count} tracks</span>}
+                        {"count" in a && <span className="muted"> · {many(a.count, "song")}</span>}
                       </button>
                     </div>
                   );
@@ -246,7 +246,7 @@ export function AssistantPage({ nav }: { nav: Nav }) {
               <Send size={15} /> Send
             </button>
           </form>
-          <div className="field-help">Your question, library totals, crate names and the names and tags of tracks it looks up are sent to Google Gemini. No audio or file locations.</div>
+          <div className="field-help">Your question goes to Google Gemini, with library totals, crate names and the names and tags of songs it looks up. Your music never leaves this PC.</div>
         </div>
       )}
     </div>

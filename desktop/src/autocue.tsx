@@ -147,7 +147,7 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
   const start = async (apply: boolean) => {
     const seen = preview?.status === "done" && settings === previewSettings;
     if (apply && source === "library" && !seen && !(await askFirst({
-      title: `Set cues for ${plural(app?.track_count ?? 0, "track")}?`,
+      title: `Set cues for ${plural(app?.track_count ?? 0, "song")}?`,
       yes: "Write cues & tags",
       body: `This is your whole library, and you haven't seen a preview of it. Songs with cues of their own ${overwrite ? "get new ones, because Overwrite is on" : "keep them"}. You can undo it from History.`,
     }))) return;
@@ -173,7 +173,7 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
       <PageHead
         icon={<ListStart size={22} />}
         title="Auto-Cue & Energy Crates"
-        sub="Finds each track's sections and the exact beat they start on, then sets colour-coded Serato hot cues, an energy comment and energy crates. Check and adjust everything before it's written."
+        sub="Finds the intro, drop and outro of every song and puts Serato hot cues on them. You check before anything is written."
       />
       {missing && (
         <Callout>
@@ -183,14 +183,14 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
 
       <div className="cols">
         <div className="card" data-drop="auto-cue" data-drop-label="Auto-Cue" data-drop-files>
-          <label className="field-label">Which tracks?</label>
-          <div className="segmented" role="radiogroup" aria-label="Which tracks">
+          <label className="field-label">Which songs?</label>
+          <div className="segmented" role="radiogroup" aria-label="Which songs">
             {(
               [
                 ["library", "Whole library"],
                 ["crates", "All Serato crates"],
                 ["crate", "One crate"],
-                ["path", "Folder or track"],
+                ["path", "Folder or song"],
               ] as [Source, string][]
             ).map(([v, label]) => (
               <button key={v} role="radio" aria-checked={source === v} className={source === v ? "on" : ""} onClick={() => setSource(v)} data-testid={`source-${v}`}>
@@ -199,11 +199,11 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
             ))}
           </div>
           <div style={{ margin: "10px 0 16px" }}>
-            {source === "library" && <div className="field-help">{app ? `${plural(app.track_count, "track")} in ${app.library_dir}` : ""}</div>}
+            {source === "library" && <div className="field-help">{app ? `${plural(app.track_count, "song")} in ${app.library_dir}` : ""}</div>}
             {(source === "crates" || source === "crate") && serato && !serato.crates.length && (
               <div className="field-help">{serato.found ? "Serato has no crates yet." : "No Serato library was found on this library's drive or in your Music folder."}</div>
             )}
-            {source === "crates" && !!serato?.crates.length && <div className="field-help">{plural(serato.crates.length, "crate")}. A track in several crates is analysed and cued once.</div>}
+            {source === "crates" && !!serato?.crates.length && <div className="field-help">{plural(serato.crates.length, "crate")}. A song in several crates is done once.</div>}
             {source === "crate" && !!serato?.crates.length && (
               <select className="input" value={crate} onChange={(e) => setCrate(e.target.value)} aria-label="Serato crate" data-testid="crate-select">
                 <option value="">Choose a crate…</option>
@@ -214,7 +214,7 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
                 ))}
               </select>
             )}
-            {source === "path" && <PathField value={folder} onChange={setFolder} placeholder="C:\Users\you\Music\New tracks" dialogTitle="Folder or track" testId="auto-cue-folder" />}
+            {source === "path" && <PathField value={folder} onChange={setFolder} placeholder="C:\Users\you\Music\New songs" dialogTitle="Folder or song" testId="auto-cue-folder" />}
           </div>
 
           <label className="field-label" htmlFor="cue-preset">
@@ -251,17 +251,17 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
                 ? "Where to mix in and out, the drop or chorus, where vocals come and go, breakdown and build-up; free pads warn 16 and 8 bars before mixing out."
                 : chosen === "vocal_sections"
                   ? "Intro, verses, choruses, vocal break, bridge and outro."
-                  : "Mix-in and mix-out, where vocals come and go, and the biggest moments of each track, in order. All on the first beat of a bar."}
+                  : "Mix-in and mix-out, where vocals come and go, and the biggest moments, in order."}
           </div>
 
           {app?.tracksense.models && (
-            <Option title="Exact listening (slow)" help="Off: a few seconds a song. On: larger models separate vocals, drums and bass first, which takes a minute or more a song without a good graphics card. Also used by Autopilot." on={!app.tracksense.quick} onChange={(on) => setQuickListening(!on)} />
+            <Option title="Exact listening (slow)" help="Splits vocals, drums and bass first. A minute or more a song without a good graphics card." on={!app.tracksense.quick} onChange={(on) => setQuickListening(!on)} />
           )}
-          <Option title="Overwrite existing cues" help="Off: tracks that already have cues keep them. Loops and beatgrids are always kept." on={overwrite} onChange={setOverwrite} />
+          <Option title="Overwrite existing cues" help="Off: songs that already have cues keep them." on={overwrite} onChange={setOverwrite} />
 
           {noBpm > 0 && source === "library" && (
             <Callout tone="info" action={<button className="btn sm" disabled={!!task} onClick={() => crateForSerato("no_bpm")} data-testid="bpm-crate">Crate for Serato</button>}>
-              {plural(noBpm, "track")} {noBpm === 1 ? "has" : "have"} no BPM yet. Analyse {noBpm === 1 ? "it" : "them"} in Serato first: cues land more surely on the beat then.
+              {plural(noBpm, "song")} {noBpm === 1 ? "has" : "have"} no BPM yet. Analyse {noBpm === 1 ? "it" : "them"} in Serato first: cues land more surely on the beat then.
             </Callout>
           )}
 
@@ -285,7 +285,7 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
             <li>Writes cues, comments and crates when you press “Write cues & tags”.</li>
           </ol>
           <div className="small muted" style={{ marginTop: 10 }}>
-            Section names are an estimate made by listening, so check a few first. Each track is listened to once; after that it's remembered.
+            Section names are a best guess, so check a few first. Each song is listened to once and remembered.
           </div>
           <div className="row small" style={{ marginTop: 10, color: "var(--green)", alignItems: "flex-start" }}>
             <ShieldCheck size={16} style={{ flex: "none", marginTop: 1 }} />
@@ -321,13 +321,13 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
           </div>
         )}
         {run === preview && preview?.status === "done" && settings !== previewSettings && (
-          <Callout tone="info">The tracks or cue preset changed since this preview. Preview again to see the new result — it's quick now.</Callout>
+          <Callout tone="info">The songs or cue preset changed since this preview. Run it again; it's quick now.</Callout>
         )}
         {run ? (
           <Results key={run.tid} run={run} editable={run === preview && !task} preset={chosen} />
         ) : (
-          <Empty icon={<ListStart size={30} />} title="No results yet">
-            Start with Preview to see each track's sections and cues.
+          <Empty icon={<ListStart size={30} />} title="Nothing here yet">
+            Run a preview first.
           </Empty>
         )}
         {!app?.library_exists && source === "library" && (
@@ -342,8 +342,8 @@ export function AutoCuePage({ nav }: { nav: Nav }) {
 }
 
 const HOW = {
-  models: "Models on this PC separate vocals, drums, bass and the rest, name each section, score its energy 1–10 and mark where vocals are. Nothing is sent anywhere.",
-  offline: "Names each section from loudness and bass, scores its energy 1–10 and marks where vocals are.",
+  models: "Listens to the vocals, drums and bass on this PC.",
+  offline: "Names each section from its loudness and bass, on this PC.",
 };
 
 function Results({ run, editable, preset }: { run: Run; editable: boolean; preset: string }) {
@@ -354,9 +354,9 @@ function Results({ run, editable, preset }: { run: Run; editable: boolean; prese
   const summary = run.reports.find((r) => r.kind === "tracksense_summary")?.data;
   if (!tracks.length)
     return run.status === "running" ? (
-      <div className="small muted">Listening to the first tracks…</div>
+      <div className="small muted">Listening to the first songs…</div>
     ) : (
-      <Empty icon={<ListStart size={30} />} title={run.status === "error" ? "That didn't work" : "No tracks found"}>{run.error ?? "Nothing to analyse there."}</Empty>
+      <Empty icon={<ListStart size={30} />} title={run.status === "error" ? "That didn't work" : "No songs found"}>{run.error ?? "Nothing to analyse there."}</Empty>
     );
   const words = query.trim().toLowerCase();
   const list = words ? tracks.filter((t) => t.file.toLowerCase().includes(words)) : tracks;
@@ -377,9 +377,9 @@ function Results({ run, editable, preset }: { run: Run; editable: boolean; prese
     <>
       {summary && (
         <div className="grid grid-4" style={{ marginBottom: 16 }}>
-          <Stat label="Tracks analysed" value={summary.tracks} tone="accent" testId="stat-tracks-analysed" />
+          <Stat label="Songs analysed" value={summary.tracks} tone="accent" testId="stat-tracks-analysed" />
           {summary.dry_run ? <Stat label="Keep their own cues" value={summary.kept} /> : <Stat label="Cues written" value={summary.cued} tone="green" testId="stat-cued" />}
-          {summary.dry_run ? <Stat label="Serato crates" value={summary.crates.length} foot={summary.crates.length ? "to add tracks to" : ""} /> : <Stat label="Comments written" value={summary.commented} tone="green" />}
+          {summary.dry_run ? <Stat label="Serato crates" value={summary.crates.length} foot={summary.crates.length ? "to add songs to" : ""} /> : <Stat label="Comments written" value={summary.commented} tone="green" />}
           <Stat label="Skipped" value={summary.failed} tone={summary.failed ? "amber" : undefined} />
         </div>
       )}
@@ -396,7 +396,7 @@ function Results({ run, editable, preset }: { run: Run; editable: boolean; prese
           </div>
         </div>
       )}
-      {tracks.length > 8 && <input className="input" style={{ marginBottom: 12 }} placeholder="Find a track" aria-label="Find a track" value={query} onChange={(e) => setQuery(e.target.value)} />}
+      {tracks.length > 8 && <input className="input" style={{ marginBottom: 12 }} placeholder="Find a song" aria-label="Find a song" value={query} onChange={(e) => setQuery(e.target.value)} />}
       {list.slice(0, shown).map((t) => (
         <TrackCard
           key={t.path}
@@ -466,7 +466,7 @@ function TrackCard({ track: t, edit, editable, skip, onSkip, onEdit }: { track: 
         </span>
         <span className="badge">{t.vocal_tag === "Vocal" ? "Vocal" : "Instrumental"}</span>
         {t.source === "offline" && (
-          <span className="badge amber" title="Found with the quick analysis on this PC, so names are often wrong. The listening models, which come with the installer, are much better.">
+          <span className="badge amber" title="Found with the quick method, so names are often wrong. The installer comes with a better one.">
             Quick analysis
           </span>
         )}
@@ -540,7 +540,7 @@ function TrackCard({ track: t, edit, editable, skip, onSkip, onEdit }: { track: 
 export function Corrected({ track, edit, onEdit }: { track: Track; edit?: Edit; onEdit: (e: Edit | null) => void }) {
   if (!track.corrected || edit?.sections) return null;
   return (
-    <span className="badge accent" title="Your corrections are kept, also when the track is analysed again or moved" data-testid="corrected">
+    <span className="badge accent" title="Your corrections are kept, also when the song is analysed again or moved" data-testid="corrected">
       Sections corrected
       <button className="link" onClick={() => onEdit({ ...edit, sections: [] })} data-testid="use-detected">
         Use detected
@@ -666,14 +666,14 @@ function LearnDialog({ crates, close, done }: { crates: Crate[]; close: () => vo
             <div style={{ fontWeight: 700, fontSize: 17 }} id="learn-title">
               Learn from my cues
             </div>
-            <div className="small muted">Reads tracks you cued yourself in Serato and finds where each pad usually lands. Your files aren't changed.</div>
+            <div className="small muted">Reads songs you cued yourself and finds where each pad usually lands. Your files aren't changed.</div>
           </div>
         </div>
         <div className="modal-body">
           {result ? (
             <>
               <p style={{ marginTop: 0 }}>
-                <strong>“{result.name}”</strong> is saved and selected. Learned from {plural(result.tracks, "track")}:
+                <strong>“{result.name}”</strong> is saved and selected. Learned from {plural(result.tracks, "song")}:
               </p>
               {result.support.map((r: { slot: number; name: string; nth: number; tracks: number; of: number }) => (
                 <div className="file-line" key={r.slot}>
@@ -681,7 +681,7 @@ function LearnDialog({ crates, close, done }: { crates: Crate[]; close: () => vo
                   {r.nth > 1 && ` (number ${r.nth})`}
                   <span className="spacer" />
                   <span className="muted small">
-                    {r.tracks} of {plural(r.of, "track")}
+                    {r.tracks} of {plural(r.of, "song")}
                   </span>
                 </div>
               ))}
@@ -721,8 +721,8 @@ function LearnDialog({ crates, close, done }: { crates: Crate[]; close: () => vo
                   setFolder(v);
                   setCrate("");
                 }}
-                placeholder="A folder of tracks you've cued"
-                dialogTitle="Folder of cued tracks"
+                placeholder="A folder of songs you've cued"
+                dialogTitle="Folder of cued songs"
                 testId="learn-folder"
               />
               <label className="field-label" style={{ marginTop: 14 }} htmlFor="learn-name">

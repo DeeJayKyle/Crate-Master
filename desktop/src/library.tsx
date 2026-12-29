@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ArrowRight, AudioLines, Check, CheckCircle2, CheckSquare, Copy, Disc3, FolderOpen, HeartPulse, Library, ListFilter, ListStart, PencilLine, Play, Plus, RefreshCw, Search, Tag, WandSparkles, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, AudioLines, Check, CheckCircle2, CheckSquare, Copy, Disc3, FolderOpen, HeartPulse, Library, ListFilter, ListStart, PencilLine, Play, Plus, RefreshCw, Search, Tag, SlidersVertical, X } from "lucide-react";
 import { KEPT_ASIDE } from "./engine";
 import { Nav, PageHead } from "./pages";
-import { browse, fillField, openPath, refresh, runTask, startAutopilot, toast, useStore } from "./store";
+import { browse, fillField, openPath, refresh, runTask, startAutopilot, toast, useStore, many } from "./store";
 import { Inspector } from "./inspector";
 import { closeMenu, openMenu } from "./menu";
 import { ask, ColumnsButton, Field, Filters, Modal, Stars, Track, TrackList, useEngine, useTrackPages } from "./tracks";
@@ -38,7 +38,7 @@ export function NeedScan({ facets }: { facets: Facets | null }) {
   return (
     <div className="card">
       <Empty icon={<Library size={30} />} title="Scan your library first">
-        CrateMate reads the tags of every track once. After that only new and changed files are read.
+        Every song is read once. After that, only what's new or changed.
         <div style={{ marginTop: 14 }}>
           <ScanButton primary />
         </div>
@@ -135,7 +135,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
         crates.data?.found && !!crates.data.crates.length && { label: "Add to crate", icon: Disc3, disabled: !!task, items: crates.data.crates.map((c) => ({ label: c.name, go: () => runTask("crate_update_tracks", { action: "add", crate: c.file, paths }) })) },
         one && { label: "Find sound-alikes", icon: AudioLines, go: () => { browse({ similar: t.path }); nav("similar"); } },
         one && { label: "Set cues in Auto-Cue", icon: ListStart, go: () => { fillField("auto-cue", t.path); nav("auto-cue"); } },
-        { label: "Run Autopilot", icon: WandSparkles, go: () => startAutopilot(paths) },
+        { label: "Run Autopilot", icon: SlidersVertical, go: () => startAutopilot(paths) },
         "-",
         one && !!t.artist && { label: `More by ${t.artist}`, icon: Search, go: () => browse({ filters: { q: t.artist } }) },
         one && !!t.genre && { label: `More ${t.genre}`, icon: ListFilter, go: () => browse({ filters: { genre: t.genre } }) },
@@ -144,7 +144,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
         "-",
         { label: sel.has(t.path) && one ? "Unselect" : "Select all", icon: CheckSquare, hint: sel.has(t.path) && one ? "X" : "Ctrl A", go: () => (sel.has(t.path) && one ? setSel(new Set()) : selectAll()) },
       ],
-      one ? t.title || t.name : `${paths.length} tracks`,
+      one ? t.title || t.name : `${paths.length} songs`,
     );
   };
   const num = (k: string, label: string, width = 70) => (
@@ -165,8 +165,8 @@ export function LibraryPage({ nav }: { nav: Nav }) {
 
   return (
     <div className="page wide">
-      {shown && <h1 className="sr-only">Tracks</h1>}
-      {!shown && <PageHead icon={<Library size={22} />} title="Tracks" sub="Every track in your music folders, with Serato's BPM, key, colours and cues. Click a track to hear it and check its cues." />}
+      {shown && <h1 className="sr-only">Songs</h1>}
+      {!shown && <PageHead icon={<Library size={22} />} title="Songs" sub="Your whole collection. Click a song to hear it and check its cues." />}
       <NeedScan facets={facets.data} />
       {into && (
         <Callout tone="info" action={<button className="btn sm" onClick={() => { browse({ crate: into.file }); nav("crates"); }} data-testid="into-done">Back to the crate</button>}>
@@ -175,7 +175,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
       )}
       {facets.data?.folders.some((d) => !d.online) && (
         <Callout tone="info">
-          Not connected: {facets.data.folders.filter((d) => !d.online).map((d) => d.path).join(", ")}. Its tracks stay listed.
+          Not connected: {facets.data.folders.filter((d) => !d.online).map((d) => d.path).join(", ")}. Its songs stay listed.
         </Callout>
       )}
       {shown && <Inspector key={shown.path} track={shown} from={from} onClose={() => openTrack(null)} onTags={() => setEdit([shown])} onPlay={play} />}
@@ -240,7 +240,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
             <button className="btn ghost sm" aria-expanded={more} onClick={() => setMore(!more)} data-testid="more-filters">
               <ListFilter size={13} /> {more ? "Fewer filters" : "More filters"}
             </button>
-            {Array.isArray(f.paths) && <span className="badge accent">{f.paths.length === 1 ? "One track" : `These ${f.paths.length} tracks`}</span>}
+            {Array.isArray(f.paths) && <span className="badge accent">{f.paths.length === 1 ? "One song" : `These ${f.paths.length} songs`}</span>}
             {f.issue && <span className="badge amber">Health: {String(f.issue).replace("_", " ")}</span>}
             <span className="spacer" />
             <ColumnsButton />
@@ -260,7 +260,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
           <div className="row wrap select-bar" data-testid="select-bar">
             {sel.size === 0 ? (
               <span className="small muted" data-testid="library-total">
-                {total.toLocaleString()} track(s)
+                {many(total, "song")}
               </span>
             ) : (
               <>
@@ -273,7 +273,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
                 <button className="btn sm" onClick={editAll} data-testid="edit-tags">
                   <PencilLine size={13} /> Edit tags
                 </button>
-                <Stars value={0} label="Rate the selected tracks" onChange={(n) => info([...sel], { rating: n })} />
+                <Stars value={0} label="Rate the selected songs" onChange={(n) => info([...sel], { rating: n })} />
                 <LabelInput known={facets.data.label.map((l) => l[0])} used={[...new Set(chosen.flatMap((t) => t.labels))]} onAdd={(l) => info([...sel], { add_labels: [l] })} onRemove={(l) => info([...sel], { remove_labels: [l] })} />
                 {crates.data?.found && (
                   <select
@@ -331,7 +331,7 @@ export function LibraryPage({ nav }: { nav: Nav }) {
               onMenu={menu}
             />
           ) : (
-            list.total === 0 && <Empty icon={<Search size={28} />} title="No tracks match">Change the search or clear the filters.</Empty>
+            list.total === 0 && <Empty icon={<Search size={28} />} title="No songs match">Change the search or clear the filters.</Empty>
           )}
         </div>
       )}
@@ -391,7 +391,7 @@ export function EditDialog({ tracks, onClose }: { tracks: Track[]; onClose: () =
   };
   return (
     <Modal
-      title={tracks.length === 1 ? "Edit tags" : `Edit ${tracks.length} tracks`}
+      title={tracks.length === 1 ? "Edit tags" : `Edit ${tracks.length} songs`}
       sub={tracks.length === 1 ? tracks[0].name : "Only the fields you change are written."}
       onClose={onClose}
       foot={
@@ -485,7 +485,7 @@ function CheckTags({ nav }: { nav: Nav }) {
             </div>
             <div className="segmented" role="radiogroup" aria-label={`${d.field === "genre" ? "Genre" : "Year"} of ${d.file}`}>
               {[...(d.now ? [{ value: d.now, from: "in the file now" }] : []), ...d.options].map((o, i) => (
-                <button key={o.value} role="radio" aria-checked={picked[id(d)] === o.value} title={i || !d.now ? `From ${o.from}` : "In the file now"} className={picked[id(d)] === o.value ? "on" : ""} onClick={() => setPicked((p) => ({ ...p, [id(d)]: p[id(d)] === o.value ? "" : o.value }))}>
+                <button key={o.value} role="radio" aria-checked={picked[id(d)] === o.value} title={i || !d.now ? `From ${o.from.replace("Gemini", "Google")}` : "In the file now"} className={picked[id(d)] === o.value ? "on" : ""} onClick={() => setPicked((p) => ({ ...p, [id(d)]: p[id(d)] === o.value ? "" : o.value }))}>
                   {o.value}
                   {!i && d.now && <span className="small muted">now</span>}
                 </button>
@@ -550,13 +550,13 @@ export function HealthPage({ nav }: { nav: Nav }) {
   };
   return (
     <div className="page">
-      <PageHead icon={<HeartPulse size={22} />} title="Library health" sub="What's missing or broken in your library. Autopilot does names, tags and cues; duplicates and sound quality have their own tools." />
+      <PageHead icon={<HeartPulse size={22} />} title="Library health" sub="What's missing or broken, and the button that fixes it." />
       <NeedScan facets={facets.data} />
       {data && data.total > 0 && (
         <>
           <div className="grid grid-3" style={{ marginBottom: 16 }}>
             <Stat label="Health" value={`${data.score}%`} tone={data.score >= 85 ? "green" : data.score >= 60 ? "amber" : "red"} foot="Files, artist, genre, year and quality" testId="health-score" />
-            <Stat label="Tracks" value={data.total.toLocaleString()} foot={`${app?.music_folders.length ?? 1} music folder(s)`} />
+            <Stat label="Songs" value={data.total.toLocaleString()} foot={`${many(app?.music_folders.length ?? 1, "music folder")}`} />
             <Stat label="Crates with missing files" value={data.crates.length} tone={data.crates.length ? "amber" : "green"} />
           </div>
           <CheckTags nav={nav} />
@@ -568,7 +568,7 @@ export function HealthPage({ nav }: { nav: Nav }) {
               <span className="spacer" />
               <ScanButton />
               <button className="btn primary" disabled={!!task || !app} onClick={() => app && startAutopilot([app.library_dir])} title="Autopilot on the whole library: names, tags and cue points. One undo takes it all back." data-testid="fix-all">
-                <WandSparkles size={15} /> Run Autopilot
+                <SlidersVertical size={15} /> Run Autopilot
               </button>
             </div>
             {data.issues.map((i) => (
@@ -633,7 +633,7 @@ export function MusicFoldersCard() {
   return (
     <div className="card" data-testid="music-folders">
       <div className="card-title">More music folders</div>
-      <div className="card-sub">Other folders or drives to browse, search and match along with your library. Tracks on a drive that isn't connected stay listed.</div>
+      <div className="card-sub">Other folders or drives to browse, search and match along with your library. Songs on a drive that isn't connected stay listed.</div>
       {extra.map((d) => (
         <div className="checklist-item" key={d.path}>
           <span className={`status-dot ${d.online ? "" : "off"}`} title={d.online ? "Connected" : "Not connected"} />

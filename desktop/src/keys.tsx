@@ -7,11 +7,11 @@ import { isFullScreen, setFullScreen, toggleFullScreen } from "./window";
 /** What F1 lists. The handlers are below, in the track list, the player and the menus. */
 const SHORTCUTS: [string, [string, string][]][] = [
   ["Go to", [
-    ["Ctrl K  or  /", "Find a track, page or action"],
-    ["Ctrl 1 … 6", "The sections, from Home to Assistant"],
+    ["Ctrl K  or  /", "Find a song, page or action"],
+    ["Ctrl 1 … 6", "The sections, from Home to Ask your library"],
     ["Ctrl Tab", "Next tab (with Shift: the one before)"],
     ["Alt ←  Alt →", "Back and forward (also the mouse's side buttons)"],
-    ["Ctrl L", "Tracks"],
+    ["Ctrl L", "Songs"],
     ["Ctrl F", "Search on this page"],
     ["Ctrl H", "History & trash"],
     ["Ctrl ,", "Settings"],
@@ -26,11 +26,11 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ["Ctrl B", "Small or wide sidebar"],
     ["F11", "Full screen, without the taskbar (Esc leaves it)"],
   ]],
-  ["Track list", [
-    ["↑ ↓  Home End  Page", "Move and open tracks"],
-    ["Ctrl click, Shift click", "Select tracks"],
+  ["Song list", [
+    ["↑ ↓  Home End  Page", "Move and open songs"],
+    ["Ctrl click, Shift click", "Select songs"],
     ["Ctrl A", "Select all"],
-    ["X", "Select this track"],
+    ["X", "Select this song"],
     ["Enter or F2", "Edit tags (also double-click)"],
     ["Alt ↑  Alt ↓  or drag", "Move a song within its crate"],
     ["Drag onto a crate", "Copy songs there (with Shift: move)"],

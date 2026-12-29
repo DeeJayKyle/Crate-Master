@@ -1,4 +1,4 @@
-import { AudioLines, Bot, Cloud, DatabaseBackup, Disc3, Eye, Globe, HeartPulse, History, House, Info, Library, Link, ListChecks, LucideIcon, Settings, SwatchBook, WandSparkles, Wrench } from "lucide-react";
+import { AudioLines, Cloud, DatabaseBackup, Disc3, Eye, Globe, HeartPulse, History, House, Info, Library, Link, ListChecks, LucideIcon, Settings, SlidersVertical, SwatchBook, TextSearch, Wrench } from "lucide-react";
 import { toolById, TOOLS } from "./tools";
 
 /** Pages that aren't simple tools. */
@@ -12,28 +12,28 @@ export interface PageDef {
 
 export const PAGES: PageDef[] = [
   { id: "dashboard", title: "Home", short: "Your library at a glance.", icon: House },
-  { id: "autopilot", title: "Autopilot", short: "Drop music and it comes out named, tagged and cued.", icon: WandSparkles, tasks: ["autopilot", "retry_failed"] },
-  { id: "assistant", title: "Assistant", short: "Ask about your music. It only suggests; you decide.", icon: Bot },
+  { id: "autopilot", title: "Autopilot", short: "Drop your downloads. Get them back named, tagged and cued.", icon: SlidersVertical, tasks: ["autopilot", "retry_failed"] },
+  { id: "assistant", title: "Ask your library", short: "Type what you're after and get the songs.", icon: TextSearch },
   { id: "watch", title: "Watch folders", short: "New downloads go through Autopilot by themselves.", icon: Eye, tasks: ["watch_import"] },
-  { id: "songs", title: "Compare a song list", short: "Which songs of a list you have, and where to get the rest.", icon: ListChecks, tasks: ["compare_songs"] },
+  { id: "songs", title: "Compare a song list", short: "See which songs of a list you own.", icon: ListChecks, tasks: ["compare_songs"] },
   { id: "playlists", title: "Playlist links", short: "Spotify and YouTube playlists as Serato crates.", icon: Link, tasks: ["playlist", "playlists_refresh", "spotify_login"] },
-  { id: "library", title: "Tracks", short: "Search, sort, rate, label and edit your tracks.", icon: Library, tasks: ["scan", "edit_tags"] },
-  { id: "health", title: "Library health", short: "What is missing or broken, with the tool that fixes it.", icon: HeartPulse, tasks: ["settle_tags"] },
+  { id: "library", title: "Songs", short: "Search, sort, rate and edit your songs.", icon: Library, tasks: ["scan", "edit_tags"] },
+  { id: "health", title: "Library health", short: "What's missing or broken, and how to fix it.", icon: HeartPulse, tasks: ["settle_tags"] },
   {
     id: "crates",
     title: "Crate Studio",
-    short: "Serato crates and smart crates: build, fill, rearrange, and find missing songs.",
+    short: "Build, fill and fix your Serato crates.",
     icon: Disc3,
     tasks: ["crate_create", "crate_rename", "crate_delete", "crate_update_tracks", "crate_place", "crate_repair_missing", "folders_to_crates", "crates_to_folders", "crate_reorganize_command", "crates_sync", "crates_catch_up", "organize_crates", "smart_rule_crate", "smart_crates", "crate_template"],
   },
-  { id: "backups", title: "Backups", short: "Your tags and cues in one file, Gig Snapshot, and every backup of your Serato crates.", icon: DatabaseBackup, tasks: ["serato_backup", "serato_restore", "gig_backup", "library_backup", "library_restore"] },
-  { id: "similar", title: "Sound-alikes", short: "Tracks that sound like one you pick, or fit a crate.", icon: AudioLines, tasks: ["sound"] },
+  { id: "backups", title: "Backups", short: "Your tags, cues and crates, kept safe.", icon: DatabaseBackup, tasks: ["serato_backup", "serato_restore", "gig_backup", "library_backup", "library_restore"] },
+  { id: "similar", title: "Sound-alikes", short: "Songs that sound like the one you pick.", icon: AudioLines, tasks: ["sound"] },
   { id: "history", title: "History & trash", short: "Undo any change, restore or empty the trash.", icon: History, tasks: ["undo", "empty_trash", "look_after"] },
   { id: "settings/general", title: "General", short: "Where your music lives, upkeep and the look.", icon: Settings },
-  { id: "settings/online", title: "Online services", short: "The Gemini key, and when Google is searched for tags.", icon: Cloud },
-  { id: "settings/genres", title: "Genres & countries", short: "Every genre with its country, the rules that tell it, and how genre crates are grouped.", icon: Globe, tasks: ["link_countries"] },
+  { id: "settings/online", title: "Online services", short: "Your Google key, and how hard to look for tags.", icon: Cloud },
+  { id: "settings/genres", title: "Genres & countries", short: "Your genres, where they're from and how to spot them.", icon: Globe, tasks: ["link_countries"] },
   { id: "settings/cues", title: "Section colours", short: "The colour of each kind of section, and of its cues.", icon: SwatchBook },
-  { id: "settings/about", title: "About & updates", short: "Version, updates and audio tools.", icon: Info },
+  { id: "settings/about", title: "About & updates", short: "Your version, updates and what gets sent.", icon: Info },
 ];
 
 /** One place in the sidebar. More than one page: they are its tabs. */
@@ -48,11 +48,11 @@ export interface Hub {
 
 export const HUBS: Hub[] = [
   { id: "dashboard", title: "Home", icon: House, pages: ["dashboard"] },
-  { id: "add", title: "Add music", icon: WandSparkles, pages: ["autopilot", "watch", "playlists"], inside: ["songs"] },
+  { id: "add", title: "Add music", icon: SlidersVertical, pages: ["autopilot", "watch", "playlists"], inside: ["songs"] },
   { id: "library", title: "Library", icon: Library, pages: ["library", "health"], inside: ["similar", "convert", "clean-source"] },
   { id: "serato", title: "Cues & crates", icon: Disc3, pages: ["auto-cue", "crates", "djay", "backups"] },
   { id: "tools", title: "Tools", icon: Wrench, pages: ["rename", "fix-tags", "duplicates", "quality", "videos", "exports"] },
-  { id: "assistant", title: "Assistant", icon: Bot, pages: ["assistant"] },
+  { id: "assistant", title: "Ask your library", icon: TextSearch, pages: ["assistant"] },
 ];
 export const FOOT: Hub[] = [
   { id: "history", title: "History & trash", icon: History, pages: ["history"] },

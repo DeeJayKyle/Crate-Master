@@ -5,7 +5,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from .core import C_DIM, C_GREEN, C_RESET, VERSION, _report, get_library_dir
+from .core import C_DIM, C_GREEN, C_RESET, VERSION, _many, _report, get_library_dir
 from .db import _TRACK_SELECT, _db, _track_dict
 from .dj_export import _write_atomic, read_serato_cues
 from .tracksense import _tracksense_cached, generate_magic_cues, build_sections
@@ -157,6 +157,6 @@ def export_dj_software(kinds: list[str], out_dir: str | Path | None = None,
             folder.mkdir(parents=True, exist_ok=True)
             _write_atomic(path, data)
         done.append({"kind": kind, "path": str(path), "tracks": len(tracks)})
-        print(f"  {C_GREEN}{path.name}{C_RESET}: {len(tracks)} track(s)  {C_DIM}{path}{C_RESET}")
+        print(f"  {C_GREEN}{path.name}{C_RESET}: {_many(len(tracks), 'song')}  {C_DIM}{path}{C_RESET}")
     _report("dj_exports", dry_run=dry_run, files=done)
     return done

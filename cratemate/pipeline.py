@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import core
 from .core import (
+    _many,
     AUDIO_EXTENSIONS, CONFIG_DIR, C_DIM, C_GREEN, C_RESET, C_YELLOW, GEMINI_API_KEY,
     _clean_path_input, _end_progress, _is_within, _library_filename, _report, _safe_rename,
     _same_name, _start_progress, check_ffmpeg, ffmpeg_install_hint, get_library_dir, load_config, save_config,
@@ -363,7 +364,7 @@ def run_autopilot(targets, dry_run: bool = False, library: str | Path | None = N
             copy=len(drop["copy"]), stay=len(drop["stay"]), missing=drop["missing"][:200], resumed=bool(begun))
     if begun:
         print(f"  Going on after {begun['stage']} of {len(STAGES)} stages")
-    print(f"  {total} track(s): {len(drop['copy'])} to copy into the library, "
+    print(f"  {_many(total, 'song')}: {len(drop['copy'])} to copy into the library, "
           f"{len(drop['stay'])} already in place")
     names: dict[str, tuple[str, str, str]] = {}
     state: dict = {"files": [], "healed": 0, "failed": 0, "done": 0}
@@ -471,7 +472,7 @@ def run_autopilot(targets, dry_run: bool = False, library: str | Path | None = N
                "done": state["done"], "seconds": seconds,
                "files": [str(f) for f in state["files"]]}
     _report("autopilot_summary", **summary)
-    print(f"\n  {C_GREEN}Autopilot finished: {total} track(s) in {seconds:.0f}s{C_RESET}")
+    print(f"\n  {C_GREEN}Autopilot finished: {_many(total, 'song')} in {seconds:.0f}s{C_RESET}")
     for r in results:
         print(f"    {r['n']} {r['title']}: {r['detail']}")
     if changes:

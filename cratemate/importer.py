@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from .core import (
+    _many,
     C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, FORMAT_RANK,
     GEMINI_API_KEY, TRASH_DIRNAME, UNSORTED_GENRE, _DEDUP_FEAT, _DEDUP_MIX, _DEDUP_NORM,
     _DEDUP_SEP, _SUBPROCESS_FLAGS, _confirm, _end_progress, _hold, _is_within, _library_filename, _path_key, _report,
@@ -106,7 +107,7 @@ def process_file(filepath: str | Path, library_dir: Path, dry_run: bool = False,
 
     if gemini_names and str(filepath) in gemini_names:
         artist, title, mix = gemini_names[str(filepath)]
-        print(f"    Gemini:  {artist} — {title}" + (f" ({mix})" if mix else ""))
+        print(f"    Online:  {artist} — {title}" + (f" ({mix})" if mix else ""))
     else:
         artist, title, mix = parse_filename(filepath)
 
@@ -271,22 +272,22 @@ def process_folder(folder: str | Path, library_dir: Path, dry_run: bool = False,
         before = len(files)
         files = [f for f in files if not _is_within(f, library_dir)]
         if before != len(files):
-            print(f"Skipping {before - len(files)} file(s) that are already inside the library")
+            print(f"Skipping {_many(before - len(files), 'file')} already in the library")
 
     if not files:
         print(f"No music files found in {folder}")
         return
 
-    print(f"Found {len(files)} music file(s) in {folder}")
+    print(f"Found {_many(len(files), 'music file')} in {folder}")
     if dry_run:
         print("DRY RUN — no files will be copied or modified\n")
 
     # Run Gemini AI name fixing before processing (better names = better matches online)
     gemini_names = {}
     if use_gemini:
-        print("\n── Gemini AI Name Fixing ──")
+        print("\n── Fixing names online ──")
         gemini_names = gemini_fix_names([str(f) for f in files])
-        print(f"  Gemini fixed {len(gemini_names)}/{len(files)} filenames\n")
+        print(f"  Fixed {len(gemini_names)}/{len(files)} filenames\n")
 
     stats = ImportStats(total_files=len(files), start_time=time.time())
     reset_source_stats()
@@ -431,7 +432,7 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False, files: list[Path] |
         print(f"No music files found in {library_dir}")
         return {}
 
-    print(f"Found {len(files)} file(s) in {library_dir}")
+    print(f"Found {_many(len(files), 'file')} in {library_dir}")
     if dry_run:
         print("DRY RUN — no files will be modified\n")
 
@@ -486,7 +487,7 @@ def fix_tags(library_dir: str | Path, dry_run: bool = False, files: list[Path] |
             _save_undo("Fix tags", undo_actions)
             _save_undo("Auto-cue & energy", cue_actions)
     report_source_stats()
-    print(f"\nDone! {'Would update' if dry_run else 'Updated'} {counts['updated']} file(s), "
+    print(f"\nDone! {'Would update' if dry_run else 'Updated'} {_many(counts['updated'], 'file')}, "
           f"skipped {counts['none'] + counts['failed']}"
           f"{', ' + str(counts['done']) + ' tagged before' if counts['done'] else ''}. Library: {library_dir}")
     return found
@@ -713,8 +714,8 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False, only: list
     total_fuzzy = sum(len(g) - 1 for g in fuzzy_groups)
     total_sound = sum(len(g) - 1 for g in sound_only)
     total_dupes = total_exact + total_fuzzy + total_sound
-    print(f"Found {len(dupes) + len(fuzzy_groups) + len(sound_only)} duplicate group(s) — "
-          f"{total_dupes} file(s) to remove"
+    print(f"Found {_many(len(dupes) + len(fuzzy_groups) + len(sound_only), 'duplicate group')} — "
+          f"{_many(total_dupes, 'file')} to remove"
           + (f"  {C_DIM}({total_fuzzy} fuzzy){C_RESET}" if total_fuzzy else "")
           + (f"  {C_DIM}({total_sound} found by sound){C_RESET}" if total_sound else "")
           + "\n")
@@ -770,7 +771,7 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False, only: list
         for g, label in all_groups])
 
     if not dry_run:
-        if not _confirm(f"  {C_YELLOW}Type YES to move {total_dupes} duplicate(s) "
+        if not _confirm(f"  {C_YELLOW}Type YES to move {_many(total_dupes, 'duplicate')} "
                         f"to the CrateMate trash: {C_RESET}"):
             print(f"  {C_DIM}Cancelled — nothing removed.{C_RESET}")
             return {}
@@ -825,9 +826,9 @@ def remove_duplicates(library_dir: str | Path, dry_run: bool = False, only: list
 
     freed_mb = freed / (1024 * 1024)
     if dry_run:
-        print(f"Would remove {total_dupes} file(s), freeing ~{freed_mb:.1f}MB")
+        print(f"Would remove {_many(total_dupes, 'file')}, freeing ~{freed_mb:.1f}MB")
     else:
-        print(f"Moved {removed} file(s) ({freed_mb:.1f}MB) to the CrateMate trash. "
+        print(f"Moved {_many(removed, 'file')} ({freed_mb:.1f}MB) to the CrateMate trash. "
               f"Library: {library_dir}")
         print(f"  {C_DIM}Undo with 'u' / --undo. To free the space for good: "
               f"'t' (Empty trash) / --empty-trash{C_RESET}")
@@ -1059,7 +1060,7 @@ def batch_convert_flac(library_dir: str | Path, dry_run: bool = False,
             except Exception:  # noqa: BLE001 — unreadable tags hold no cues to lose
                 cues = 0
             if cues:
-                print(f"  {i}/{total}  {C_YELLOW}{flac_path.name} has {cues} Serato cue(s), "
+                print(f"  {i}/{total}  {C_YELLOW}{flac_path.name} has {_many(cues, 'Serato cue')}, "
                       f"left as FLAC{C_RESET}")
                 _report("convert", file=flac_path.name, status="cued", before=flac_size, cues=cues)
                 skipped += 1
@@ -1106,9 +1107,9 @@ def batch_convert_flac(library_dir: str | Path, dry_run: bool = False,
     saved_mb = total_saved / (1024 * 1024)
     saved_str = f"{saved_mb / 1024:.2f} GB" if saved_mb >= 1024 else f"{saved_mb:.1f} MB"
     if dry_run:
-        print(f"\n  Would convert {converted} file(s), estimated savings: {saved_str}")
+        print(f"\n  Would convert {_many(converted, 'file')}, estimated savings: {saved_str}")
     else:
-        print(f"\n  Converted {converted} file(s), saving {saved_str}. Skipped {skipped}.")
+        print(f"\n  Converted {_many(converted, 'file')}, saving {saved_str}. Skipped {skipped}.")
         if session is not None and converted:
             print(f"  {C_DIM}Original FLACs are in the CrateMate trash — undo with 'u' / --undo, "
                   f"or free the space with 't' (Empty trash) / --empty-trash{C_RESET}")
@@ -1209,7 +1210,7 @@ def batch_convert_videos(library_dir: str | Path, dry_run: bool = False, keep_or
     finally:
         _end_progress(progress)
         _save_undo("Convert videos to MP4", undo)
-    print(f"\n  {'Would convert' if dry_run else 'Converted'} {count['converted']} video(s), "
+    print(f"\n  {'Would convert' if dry_run else 'Converted'} {_many(count['converted'], 'video')}, "
           f"{count['exists']} have an MP4 already, {count['failed']} failed")
     return count
 
@@ -1217,11 +1218,11 @@ def batch_convert_videos(library_dir: str | Path, dry_run: bool = False, keep_or
 # ── BATCH RENAME LIBRARY FILES VIA GEMINI ────────────────────────────────────
 
 def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None:
-    """Re-parse library filenames using Gemini AI and rename files with cleaner names."""
+    """Re-parse library filenames with Gemini and rename files with cleaner names."""
     library_dir = Path(library_dir)
 
     if not GEMINI_API_KEY:
-        print(f"  {C_RED}Gemini API key not set — configure in Settings (s){C_RESET}")
+        print(f"  {C_RED}This needs a Google key. Add it in Settings (s){C_RESET}")
         return
 
     files = _music_files(library_dir)
@@ -1229,15 +1230,15 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
         print(f"  No music files found in {library_dir}")
         return
 
-    print(f"\n  Batch Rename via Gemini AI")
-    print(f"  Sending {len(files)} filenames to Gemini...\n")
+    print("\n  Fix messy file names")
+    print(f"  Sending {len(files)} file names to Google...\n")
 
     # Send filenames through Gemini
     filepaths_str = [str(f) for f in files]
     gemini_names = gemini_fix_names(filepaths_str)
 
     if not gemini_names:
-        print(f"  {C_DIM}Gemini returned no results.{C_RESET}")
+        print(f"  {C_DIM}Google had no answer.{C_RESET}")
         return
 
     # Build rename plan
@@ -1283,7 +1284,7 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
         return
 
     # Show plan
-    print(f"  {len(renames)} file(s) to rename:\n")
+    print(f"  {_many(len(renames), 'file')} to rename:\n")
     for old, new in renames[:20]:
         print(f"    {C_DIM}{old.name}{C_RESET}")
         print(f"      → {C_GREEN}{new.name}{C_RESET}")
@@ -1304,7 +1305,7 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
         return
 
     # Execute renames and build undo log
-    undo_actions: list[dict] = UndoLog("Batch rename (Gemini)")
+    undo_actions: list[dict] = UndoLog("Fix file names")
     renamed = 0
     progress = _start_progress(len(renames), "Renaming")
     try:
@@ -1341,8 +1342,8 @@ def batch_rename_library(library_dir: str | Path, dry_run: bool = False) -> None
             progress.update(i)
     finally:
         _end_progress(progress)
-        _save_undo("Batch rename (Gemini)", undo_actions)
-    print(f"\n  {C_GREEN}Renamed {renamed} file(s){C_RESET}")
+        _save_undo("Fix file names", undo_actions)
+    print(f"\n  {C_GREEN}Renamed {_many(renamed, 'file')}{C_RESET}")
     if skipped_same:
         print(f"  {C_DIM}{skipped_same} already had clean names{C_RESET}")
 

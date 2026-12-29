@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import core, dsp, neural, structure
 from .core import (
+    _many,
     AUDIO_EXTENSIONS, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, _SUBPROCESS_FLAGS, _end_progress,
     _path_key, _report, _start_progress, _tool_path, check_ffmpeg, ffmpeg_install_hint,
     get_library_dir, load_config, save_config,
@@ -1085,7 +1086,7 @@ def learn_magic_cue_preset(source: str | Path, preset_name: str = "",
             cued.append((f, cues))
     if not cued:
         raise ValueError("None of these tracks has Serato hot cues to learn from.")
-    print(f"  Learning from {len(cued)} cued track(s) of {len(files)}")
+    print(f"  Learning from {_many(len(cued), 'cued song')} of {len(files)}")
     votes: dict[int, dict[tuple, int]] = {}
     seen: dict[int, int] = {}
     used = 0
@@ -1415,7 +1416,7 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
     if out.preset == "automatic" and write_cues and not out.overwrite:
         files = _own_first(files)
     now = tracksense_status()
-    out.say(f"\n  Finding song sections in {len(files)} track(s)"
+    out.say(f"\n  Finding song sections in {_many(len(files), 'song')}"
             f"  {C_DIM}· cue preset: {CUE_PRESETS.get(out.preset, out.preset)}"
             f" · {_LISTENS[now['using']]}{C_RESET}")
     if not now["beats"]:
@@ -1452,7 +1453,7 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
                 crate_error = str(e)
                 print(f"\n  {C_RED}Serato crates not changed: {e}{C_RESET}")
             for c in plan:
-                print(f"    {c['crate']}: {c['added']} track(s) "
+                print(f"    {c['crate']}: {_many(c['added'], 'song')} "
                       f"{'to add' if dry_run else 'added'}, {c['total']} in total")
     finally:
         out.close()
@@ -1466,9 +1467,9 @@ def auto_cue(library_dir: str | Path, dry_run: bool = False, targets=None,
         return summary
     _report("tracksense_summary", dry_run=dry_run, **summary)
     if dry_run:
-        print(f"\n  {out.done} track(s) ready, {out.kept} keep their own cues, {out.failed} skipped")
+        print(f"\n  {_many(out.done, 'song')} ready, {out.kept} keep their own cues, {out.failed} skipped")
     else:
-        print(f"\n  {C_GREEN}Cues written to {out.cued} track(s), comments to {out.commented}{C_RESET}"
+        print(f"\n  {C_GREEN}Cues written to {_many(out.cued, 'song')}, comments to {out.commented}{C_RESET}"
               f", {out.kept} kept their own cues, {out.failed} skipped")
         if undo_actions:
             print(f"  {C_DIM}Undo with 'u' in the menu or --undo{C_RESET}")

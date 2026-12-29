@@ -81,3 +81,25 @@ def test_audio_as_data(tmp_path):
     f.write_bytes(b"abc" * 50)
     got = cm.audio_data(f)
     assert got["type"] == "audio/mpeg" and base64.b64decode(got["base64"]) == b"abc" * 50
+
+
+@ffmpeg
+def test_covers_are_small_and_a_song_without_one_has_none(tmp_path):
+    import base64
+    import subprocess
+
+    from cratemate.media import open_media
+    art = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=orange:s=900x600", "-frames:v", "1",
+                          "-f", "mjpeg", "pipe:1"], capture_output=True, check=True).stdout
+    paths = []
+    for name in ("with", "without"):
+        p = tmp_path / f"{name}.mp3"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=1", str(p)], check=True)
+        paths.append(str(p))
+    mf = open_media(paths[0])
+    mf.art = art
+    mf.save()
+    got = cm.covers([*paths, str(tmp_path / "gone.mp3"), str(tmp_path / "notes.txt")])
+    head, _, data = got[paths[0]].partition(",")
+    assert head == "data:image/jpeg;base64" and base64.b64decode(data)[:2] == b"\xff\xd8" and len(data) < 8000
+    assert [got[p] for p in list(got)[1:]] == ["", "", ""]

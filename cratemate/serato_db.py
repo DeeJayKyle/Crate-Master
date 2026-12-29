@@ -15,6 +15,7 @@ import zlib
 from pathlib import Path
 
 from .core import (
+    _many,
     IS_WINDOWS, _clean_path_input, _end_progress, _path_key, _report, _start_progress, get_library_dir, load_config, save_config,
 )
 from .safety import after_serato
@@ -477,7 +478,7 @@ def sync_all_databases(dry_run: bool = False) -> dict:
                 _write_atomic(d / DB_NAME, after)
     finally:
         _save_undo("Update Serato's library", undo)
-    print(f"  {'Would add' if dry_run else 'Added'} {total['added']} track(s), "
-          f"{'would clear' if dry_run else 'cleared'} {total['cleared']} missing mark(s)")
+    print(f"  {'Would add' if dry_run else 'Added'} {_many(total['added'], 'song')}, "
+          f"{'would clear' if dry_run else 'cleared'} {_many(total['cleared'], 'missing mark')}")
     _report("serato_db_sync", dry_run=dry_run, **total)
     return total

@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from .core import (
+    _many,
     C_DIM, C_RESET, C_YELLOW, _confirm, _path_key, _report, _same_name, get_library_dir,
     load_config, parse_library_filename, save_config,
 )
@@ -353,7 +354,7 @@ def manage_crate(action: str, crate: str = "", name: str = "", into: str = "", o
             changes = {f: None for f in family}
             text = f"Delete crate {label}"
             extra = len(family) - (src in family)
-            question = f"delete {label}" + (f" and its {extra} subcrate(s)" if extra else "")
+            question = f"delete {label}" + (f" and its {_many(extra, 'subcrate')}" if extra else "")
             question += "? The music files stay"
         else:
             new = crate_filename(name)[:-6]
@@ -388,7 +389,7 @@ def manage_crate(action: str, crate: str = "", name: str = "", into: str = "", o
         more = [p for p in parse_serato_crate(src.read_bytes()) if _path_key(p) not in keys]
         changes = {dest: dest.read_bytes() + b"".join(map(_crate_track, more)), src: None}
         text = f"Merge crate {label}"
-        question = f"add {len(more)} track(s) to {dest.stem.replace('%%', ' › ')} and delete {label}"
+        question = f"add {_many(len(more), 'song')} to {dest.stem.replace('%%', ' › ')} and delete {label}"
     elif action in ("copy", "move"):
         dest = _own_crate(into)
         if dest == src or not dest.is_file():
@@ -405,13 +406,13 @@ def manage_crate(action: str, crate: str = "", name: str = "", into: str = "", o
             if _path_key(r) not in have:
                 new.append(r)
         if len(fits) < len(chosen):
-            print(f"  {C_YELLOW}{len(chosen) - len(fits)} track(s) stay: they're on another "
+            print(f"  {C_YELLOW}{_many(len(chosen) - len(fits), 'song')} left out: on another "
                   f"drive than that crate{C_RESET}")
         changes = {dest: dest.read_bytes() + b"".join(map(_crate_track, new))}
         if action == "move":
             changes[src] = _with_tracks(src.read_bytes(), [
                 r for r in parse_serato_crate(src.read_bytes()) if _path_key(r) not in fits])
-        text = f"{action.capitalize()} {len(fits)} track(s) to {dest.stem.replace('%%', ' › ')}"
+        text = f"{action.capitalize()} {_many(len(fits), 'song')} to {dest.stem.replace('%%', ' › ')}"
     elif action in ("sort", "clean", "add", "remove", "dedup", "arrange"):
         data = src.read_bytes()
         tracks = crate_tracks(src)
@@ -423,10 +424,10 @@ def manage_crate(action: str, crate: str = "", name: str = "", into: str = "", o
                 for t in rows])
         elif action == "clean":
             rels, text = [t["rel"] for t in tracks if t["exists"]], f"Clean crate {label}"
-            question = f"take {len(tracks) - len(rels)} missing track(s) out of {label}"
+            question = f"take {_many(len(tracks) - len(rels), 'missing song')} out of {label}"
         elif action == "dedup":
             rels = without_doubles([t["rel"] for t in tracks])
-            text = f"Remove {len(tracks) - len(rels)} double track(s) from {label}"
+            text = f"Remove {_many(len(tracks) - len(rels), 'double song')} from {label}"
         elif action == "arrange":
             place = {_path_key(str(Path(p))): i for i, p in enumerate(paths or [])}
             rels = [t["rel"] for t in sorted(tracks, key=lambda t: place.get(
@@ -650,7 +651,7 @@ def refresh_smart_crates(names: list[str] | None = None, dry_run: bool = False,
             continue
         tracks = smart_crate_tracks(c)
         if not quiet:
-            print(f"  {c['name']}: {len(tracks)} track(s)")
+            print(f"  {c['name']}: {_many(len(tracks), 'song')}")
             _report("smart_crate", name=c["name"], tracks=len(tracks), dry_run=dry_run)
         for d in dirs:
             rels = [r for t in tracks if (r := _serato_path(Path(t["path"]), d))]
@@ -781,7 +782,7 @@ def create_smart_rule_crate(name: str, rules: list[dict] | str, match: str = "al
         print(f"    {r['field']} {r['op'].replace('_', ' ')} "
               f"{', '.join(map(str, value)) if isinstance(value, list) else value}")
     if dry_run:
-        print(f"  {name}: {len(tracks)} track(s) would be in it")
+        print(f"  {name}: {_many(len(tracks), 'song')} would be in it")
         for t in tracks[:15]:
             print(f"    {t['camelot'] or '-':>3}  E{t['energy'] or '-'}  {t['bpm'] or 0:>5.1f}  {t['artist']} - {t['title']}")
         return tracks
@@ -838,7 +839,7 @@ def build_template(levels: list[str], root: str = "", filters: dict | None = Non
         print(f"    {c['crate']}: {c['added']} to add" if dry_run else
               f"    {c['crate']}: {c['added']} added")
     _report("template_plan", dry_run=dry_run, crates=plan, left_out=left)
-    print(f"  {len(plan)} crate(s), {left} track(s) left out")
+    print(f"  {_many(len(plan), 'crate')}, {_many(left, 'song')} left out")
 
 
 def _link() -> None:

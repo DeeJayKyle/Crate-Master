@@ -87,7 +87,7 @@ export function Palette({ nav }: { nav: (p: string) => void }) {
           <input
             ref={box}
             value={q}
-            placeholder="Find a track, a page or something to do…"
+            placeholder="Find a song, a page or something to do…"
             aria-label="Quick search"
             data-testid="palette-input"
             onChange={(e) => setQ(e.target.value)}

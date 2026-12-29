@@ -1,9 +1,9 @@
 // The windows of Crate Studio: find missing songs, folders and crates, crate trees
 // from the library, and the smart crate builder. Each shows what would happen first.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Eye, FolderInput, FolderOutput, Loader2, Minus, Pencil, Plus, RefreshCw, Sparkles, X } from "lucide-react";
+import { Check, Eye, FolderInput, FolderOutput, Loader2, Minus, Pencil, Plus, RefreshCw, X } from "lucide-react";
 import { Nav } from "./pages";
-import { formatBytes, Run, runKey, runTask, useStore } from "./store";
+import { formatBytes, Run, runKey, runTask, useStore, many } from "./store";
 import { ask, Field, Modal, Track, TrackTable, useEngine } from "./tracks";
 import { Callout, Option, PathField } from "./ui";
 
@@ -168,7 +168,7 @@ export function FixMissing({ studio, crate, onClose }: { studio: Studio; crate: 
     <Modal
       wide
       title="Scan & fix missing songs"
-      sub={missing ? `${missing.toLocaleString()} song(s) in Serato can't be found where it looks for them.` : "Serato finds every song it lists."}
+      sub={missing ? `${many(missing, "song")} missing where Serato looks.` : "Serato finds every song it lists."}
       onClose={onClose}
       foot={
         <>
@@ -290,7 +290,7 @@ export function FolderToCrates({ crate, onClose }: { crate: Crate | null; onClos
         )}
       </div>
       <Option title="Copy the music into my library first" help="The crates then point to the copies. Off: they point to the files where they are." on={copy} onChange={setCopy} />
-      <div className="field-help">Crates that are there already only gain tracks.</div>
+      <div className="field-help">Crates that are there already only gain songs.</div>
       <Busy task="folders_to_crates" />
       {error && <Callout tone="error">{error}</Callout>}
       {data && run?.status !== "running" && <PlanTree rows={data.rows} />}
@@ -350,10 +350,10 @@ export function CrateToFolder({ crates, crate, onClose }: { crates: Crate[]; cra
       {data && run?.status !== "running" && (
         <div data-testid="c2f-plan" style={{ marginTop: 12 }}>
           <strong>
-            {data.files} file(s), {formatBytes(data.bytes)} {preview ? "to copy" : "copied"}
+            {many(data.files, "file")}, {formatBytes(data.bytes)} {preview ? "to copy" : "copied"}
           </strong>
           {data.already > 0 && <span className="muted"> · {data.already} there already</span>}
-          {data.missing.length > 0 && <Callout>{data.missing.length} song(s) are missing and left out. “Scan & fix missing songs” can find them.</Callout>}
+          {data.missing.length > 0 && <Callout>{many(data.missing.length, "missing song")} left out. “Scan & fix missing songs” can find them.</Callout>}
           {data.too_big.length > 0 && <Callout>Too big for this drive (FAT32 takes 4 GB a file): {data.too_big.join(", ")}</Callout>}
           <div className="plan-tree" style={{ marginTop: 8 }}>
             {data.folders.map((f: { path: string; tracks: number }) => (
@@ -396,7 +396,7 @@ export function Organize({ axes, onAxes, nav, onClose }: { axes: Axes; onAxes: (
     <Modal
       wide
       title="Organize the whole library"
-      sub="Each track goes into every crate that fits it. Your own crates stay as they are."
+      sub="Each song goes into every crate that fits it. Your own crates stay as they are."
       onClose={onClose}
       foot={
         <>
@@ -426,7 +426,7 @@ export function Organize({ axes, onAxes, nav, onClose }: { axes: Axes; onAxes: (
       {trees.error && <Callout tone="error">{trees.error}</Callout>}
       {trees.data && trees.run?.status !== "running" && (
         <>
-          {trees.data.no_country > 0 && <Callout tone="info" action={<button className="btn sm" onClick={() => nav("settings/genres")}>Choose countries</button>}>{trees.data.no_country} track(s) have a genre but no country yet.</Callout>}
+          {trees.data.no_country > 0 && <Callout tone="info" action={<button className="btn sm" onClick={() => nav("settings/genres")}>Choose countries</button>}>{many(trees.data.no_country, "song")} with a genre but no country yet.</Callout>}
           <PlanTree rows={trees.data.rows} />
         </>
       )}
@@ -450,13 +450,13 @@ export function Organize({ axes, onAxes, nav, onClose }: { axes: Axes; onAxes: (
           Make crates
         </button>
       </div>
-      <div className="field-help">One crate for every combination, for example House › 90s › 04-06 Groove. Tracks missing a detail are left out.</div>
+      <div className="field-help">One crate for every combination, for example House › 90s › 04-06 Groove. Songs missing a detail are left out.</div>
       <Busy task="crate_template" />
       {own.error && <Callout tone="error">{own.error}</Callout>}
       {own.data && own.run?.status !== "running" && (
         <div data-testid="template-plan">
           <PlanTree rows={own.data.crates.map((c: any) => ({ name: c.crate, state: c.new ? "new" : c.added ? "changed" : "same", before: c.total - c.added, after: c.total }))} />
-          {own.data.left_out > 0 && <div className="small muted">{own.data.left_out} track(s) left out</div>}
+          {own.data.left_out > 0 && <div className="small muted">{many(own.data.left_out, "song")} left out</div>}
         </div>
       )}
     </Modal>
@@ -646,7 +646,7 @@ export function SmartBuilder({ start, onClose, onSaved }: { start: Smart; onClos
       foot={
         <>
           <span className="small muted" style={{ marginRight: "auto", alignSelf: "center" }} data-testid="smart-count">
-            {taken ? "There is a smart crate with this name already" : preview ? `${preview.total} track(s) match` : "Choose at least one rule"}
+            {taken ? "There is a smart crate with this name already" : preview ? `${many(preview.total, "matching song")}` : "Choose at least one rule"}
           </span>
           <button className="btn" onClick={onClose}>
             Cancel
@@ -660,7 +660,7 @@ export function SmartBuilder({ start, onClose, onSaved }: { start: Smart; onClos
       <div className="row">
         <input className="input" placeholder="Describe it: Ugandan Dancehall 95-105 BPM, energy 6+" aria-label="Describe the crate" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && read()} data-testid="smart-text" />
         <button className="btn" disabled={!text.trim()} onClick={read} data-testid="smart-read">
-          <Sparkles size={14} /> Fill in
+          <Check size={14} /> Fill in
         </button>
       </div>
       <div className="split-head">Rules</div>
@@ -727,7 +727,7 @@ export function SmartBuilder({ start, onClose, onSaved }: { start: Smart; onClos
           <Plus size={13} /> Another rule
         </button>
         <span className="spacer" />
-        <select className="input sm" value={c.match} aria-label="Tracks must match" onChange={(e) => setC({ ...c, match: e.target.value })}>
+        <select className="input sm" value={c.match} aria-label="Songs must match" onChange={(e) => setC({ ...c, match: e.target.value })}>
           <option value="all">All rules must fit</option>
           <option value="any">Any rule may fit</option>
         </select>

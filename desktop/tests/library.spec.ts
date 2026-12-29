@@ -20,9 +20,9 @@ const toast = (page: Page, text: string) => expect(page.getByTestId("toast").fil
 test("scan, search, label and edit a track, then undo", async ({ page }) => {
   await open(page, "library");
   await page.getByTestId("scan").click();
-  await expect(page.getByTestId("library-total")).toHaveText("4 track(s)");
+  await expect(page.getByTestId("library-total")).toHaveText("4 songs");
   await page.getByTestId("library-search").fill("skrillex");
-  await expect(page.getByTestId("library-total")).toHaveText("1 track(s)");
+  await expect(page.getByTestId("library-total")).toHaveText("1 song");
   await page.getByTestId("tracks").getByRole("radio", { name: "4 stars" }).click();
   await page.getByRole("checkbox", { name: /Select Other/ }).click();
   await page.getByTestId("add-label").fill("Peak time");
@@ -56,7 +56,7 @@ test("quick search opens a track and a page", async ({ page }) => {
   await page.getByTestId("quick-search").click();
   await page.getByTestId("palette-input").fill("skrillex");
   await page.getByTestId("palette-list").getByText("Skrillex Remix").click();
-  await expect(page.getByTestId("library-total")).toHaveText("1 track(s)");
+  await expect(page.getByTestId("library-total")).toHaveText("1 song");
 });
 
 test("health lists problems and opens them", async ({ page }) => {
@@ -64,7 +64,7 @@ test("health lists problems and opens them", async ({ page }) => {
   await expect(page.getByTestId("issue-no_genre")).toContainText("4");
   await expect(page.getByTestId("fix-all")).toBeEnabled();
   await page.getByTestId("issue-no_genre").getByRole("button", { name: "Show" }).click();
-  await expect(page.getByTestId("library-total")).toHaveText("4 track(s)");
+  await expect(page.getByTestId("library-total")).toHaveText("4 songs");
 });
 
 test("a doubtful tag waits for a choice, and the choice can be undone", async ({ page }) => {
@@ -91,7 +91,7 @@ cm.catalog().close()`, path.resolve(".."), lib], { env: { ...process.env, CRATEM
   await undo(page);
   await open(page, "library");
   await page.getByTestId("library-search").fill("skrillex");
-  await expect(page.getByTestId("library-total")).toHaveText("1 track(s)");
+  await expect(page.getByTestId("library-total")).toHaveText("1 song");
   await expect(page.getByTestId("tracks")).not.toContainText("Trance");
 });
 
@@ -123,7 +123,7 @@ test("smart crate builder writes to Serato, edits, and undoes", async ({ page })
   await page.getByTestId("open-smart").click();
   await page.getByTestId("smart-text").fill("90s 120-128 bpm");
   await page.getByTestId("smart-read").click();
-  await expect(page.getByTestId("smart-count")).toHaveText("0 track(s) match");
+  await expect(page.getByTestId("smart-count")).toHaveText("0 matching songs");
   await expect(page.locator(".span-slider").first()).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("smart-save")).toHaveCount(0);
@@ -134,7 +134,7 @@ test("smart crate builder writes to Serato, edits, and undoes", async ({ page })
   await page.getByTestId("rule-add").click();
   await page.getByTestId("rule-op").selectOption("is");
   await page.getByTestId("rule-value").fill("other");
-  await expect(page.getByTestId("smart-count")).toHaveText("2 track(s) match");
+  await expect(page.getByTestId("smart-count")).toHaveText("2 matching songs");
   await page.getByTestId("smart-save").click();
   await toast(page, "Smart crate finished");
   expect(crates()).toContain("CrateMate%%Smart%%Other tunes.crate");
@@ -225,7 +225,7 @@ test("crate manager: create, fill, arrange, move, rename, delete, restore a back
   await page.getByTestId("crate-name-save").click();
   await expect(page.getByTestId("crate-title")).toHaveText("Night");
   await page.getByTestId("crate-delete").click();
-  await expect(page.getByTestId("confirm")).toContainText("Night and its 1 subcrate(s)");
+  await expect(page.getByTestId("confirm")).toContainText("Night and its 1 subcrate");
   await page.getByTestId("confirm-yes").click();
   await expect(page.getByTestId("crate-list")).not.toContainText("Night");
   expect(crates()).not.toContain("Night.crate");
@@ -288,7 +288,7 @@ test("folders to crates, a command, missing songs, and back to a folder", async 
   await page.getByRole("menuitem", { name: "Crate → folder" }).click();
   await page.getByTestId("c2f-out").fill(path.join(root, "Stick"));
   await page.getByTestId("c2f-preview").click();
-  await expect(page.getByTestId("c2f-plan")).toContainText("2 file(s)");
+  await expect(page.getByTestId("c2f-plan")).toContainText("2 files");
   await page.getByTestId("c2f-run").click();
   await toast(page, "Crate to folder finished");
   expect(fs.readdirSync(path.join(root, "Stick", "Fast"))).toHaveLength(2);
@@ -327,9 +327,9 @@ test("watch folder settings", async ({ page }) => {
   await expect(page.getByTestId("watch-folders")).not.toContainText("More");
 });
 
-test("AI pages explain what they need", async ({ page }) => {
+test("pages that need a key explain what they need", async ({ page }) => {
   await open(page, "assistant");
-  await expect(page.locator(".callout")).toContainText("Gemini API key");
+  await expect(page.locator(".callout")).toContainText("Google key");
   await open(page, "similar");
   await page.getByTestId("similar-search").fill("skrillex");
   await page.locator(".picker-list button").first().click();

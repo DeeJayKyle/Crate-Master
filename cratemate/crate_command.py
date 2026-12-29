@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 
 from .core import (
+    _many,
     C_BOLD, C_DIM, C_RESET, C_YELLOW, _confirm, _end_progress, _path_key, _report,
     _start_progress,
 )
@@ -443,7 +444,7 @@ def reorganize_crates_by_command(command: str = "", plan=None, dry_run: bool = F
         if not steps:
             raise ValueError("That wasn't understood. Name the crate and what to do, for example: "
                              + EXAMPLES[0] + ("" if core.GEMINI_API_KEY else
-                                              ". With a Gemini key in Settings, freer wording works too."))
+                                              ". With a Google key in Settings, freer wording works too."))
         plan = steps
     steps = check_plan(plan, names)
     bar = _start_progress(max(1, sum(len(r) for r in w.now.values())), "Reading tracks")
@@ -480,13 +481,13 @@ def reorganize_crates_by_command(command: str = "", plan=None, dry_run: bool = F
             print(f"    {marks[r['state']]} {'  ' * depth}{r['name'].split(' › ')[-1]}  "
                   f"{C_DIM}{r['before']} → {r['after']}{C_RESET}")
     if left:
-        print(f"  {C_YELLOW}{left} track(s) have no value for this yet and stay where they are. "
+        print(f"  {C_YELLOW}{_many(left, 'song')} without a value for this yet: left where they are. "
               f"Auto-Cue finds energy, BPM and vocals.{C_RESET}")
     _report("crate_tree_plan", dry_run=dry_run, steps=said, plan=steps, by=by, rows=rows, left_out=left,
             changed=len(changes))
     if not dry_run:
         if changes and ask and any(s["do"] in ("delete", "merge", "clean") for s in steps) and not _confirm(
-                f"  {C_YELLOW}Type YES to change {len(changes)} crate(s): {C_RESET}"):
+                f"  {C_YELLOW}Type YES to change {_many(len(changes), 'crate')}: {C_RESET}"):
             print(f"  {C_DIM}Cancelled.{C_RESET}")
         else:
             change_crates(changes, "Reorganize crates")

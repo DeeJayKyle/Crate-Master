@@ -20,7 +20,7 @@ import {
   Undo2,
 } from "lucide-react";
 import { RunResults } from "./results";
-import { AppState, DjayLink, SearchSettings, browse, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setKey, setLibrary, setLookAfter, startAutopilot, useStore } from "./store";
+import { AppState, DjayLink, SearchSettings, browse, formatBytes, formatSeconds, KeyName, openPath, openUrl, refresh, Run, runKey, runTask, setKey, setLibrary, setLookAfter, startAutopilot, useStore, many } from "./store";
 import { Need, ToolDef } from "./tools";
 import { getTheme, setTheme, ThemeChoice } from "./theme";
 import { checkForUpdates, getAutoUpdate, installUpdate, setAutoUpdate, updatesSupported, useUpdate } from "./updater";
@@ -140,7 +140,7 @@ function CheckFile() {
       </div>
       {got && (
         <div style={{ marginTop: 12 }} data-testid="check-file-result">
-          <strong>{got.file}</strong>: {got.cues.length} cue(s), {got.loops.length} loop(s)
+          <strong>{got.file}</strong>: {many(got.cues.length, "cue")}, {many(got.loops.length, "loop")}
           <div className="small" style={{ marginTop: 6 }}>
             {got.cues.map((c) => (
               <span key={c.slot} style={{ marginRight: 12, display: "inline-block" }}>
@@ -235,7 +235,7 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
           }
         >
           {blockers.includes("library") ? (
-            <>Your library is empty — add some music first.</>
+            <>Your library is empty. Add some music first.</>
           ) : (
             <>
               This needs {listJoin(blockers.map((b) => NEED_TEXT[b]))}. {blockers.includes("ffmpeg") && app?.ffmpeg_hint}
@@ -352,8 +352,8 @@ export function ToolPage({ tool, nav }: { tool: ToolDef; nav: Nav }) {
         {run ? (
           <RunResults run={run} />
         ) : (
-          <Empty icon={<Icon size={30} />} title="No results yet">
-            {tool.preview ? "Start with Preview to see what would change." : `Press “${tool.action}” to start.`}
+          <Empty icon={<Icon size={30} />} title="Nothing here yet">
+            {tool.preview ? "Run a preview first." : `Press “${tool.action}” to start.`}
           </Empty>
         )}
       </div>
@@ -384,8 +384,8 @@ export function Dashboard({ nav }: { nav: Nav }) {
 
   const checklist: { ok: boolean; title: string; help: string; go: string; action: string }[] = [
     { ok: !!app?.library_exists, title: "Library folder", help: app?.library_dir ?? "", go: "settings/general", action: "Choose" },
-    { ok: (app?.track_count ?? 0) > 0, title: "Your first tracks", help: "Drop a folder of downloads above.", go: "autopilot", action: "Autopilot" },
-    { ok: !!keys?.GEMINI_API_KEY.set, title: "Gemini key", help: "Better genres, moods and years, and the Assistant.", go: "settings/online", action: "Add key" },
+    { ok: (app?.track_count ?? 0) > 0, title: "Your first songs", help: "Drop a folder of downloads above.", go: "autopilot", action: "Autopilot" },
+    { ok: !!keys?.GEMINI_API_KEY.set, title: "Google key", help: "Finds more genres, moods and years. Free.", go: "settings/online", action: "Add key" },
     { ok: !!app?.ffmpeg, title: "FFmpeg", help: "Reads the sound: cues, quality and conversion.", go: "settings/about", action: "Details" },
   ];
   const health = useEngine<{ total: number; issues: { id: string; title: string; count: number }[] }>("library_health", {}).data;
@@ -398,8 +398,8 @@ export function Dashboard({ nav }: { nav: Nav }) {
       {app && app.track_count === 0 && <FirstSteps nav={nav} />}
       <DropHere />
       <div className="grid grid-3" style={{ margin: "16px 0" }}>
-        <Stat label="Tracks in library" value={app ? app.track_count.toLocaleString() : "…"} tone="accent" go={() => nav("library")} testId="stat-tracks" icon={<Music2 size={14} />} />
-        <Stat label="In the trash" value={app ? formatBytes(app.trash.bytes) : "…"} foot={app ? `${app.trash.files} file(s) — restorable` : ""} go={() => nav("history")} icon={<Trash2 size={14} />} />
+        <Stat label="Songs in library" value={app ? app.track_count.toLocaleString() : "…"} tone="accent" go={() => nav("library")} testId="stat-tracks" icon={<Music2 size={14} />} />
+        <Stat label="In the trash" value={app ? formatBytes(app.trash.bytes) : "…"} foot={app ? `${many(app.trash.files, "file")} you can still get back` : ""} go={() => nav("history")} icon={<Trash2 size={14} />} />
         <Stat label="Undo steps" value={app ? app.history.length : "…"} foot={app?.history[0] ? `Last: ${app.history[0].operation}` : "Nothing to undo"} go={() => nav("history")} icon={<Undo2 size={14} />} />
       </div>
 
@@ -442,7 +442,7 @@ export function Dashboard({ nav }: { nav: Nav }) {
               </div>
             ))
           ) : (
-            <p className="small muted">{health.total ? "Nothing is missing. Your library is in good shape." : app?.track_count ? "Scan your library once (Library → Tracks) to see what is missing." : "Your library is empty. Drop some music to start."}</p>
+            <p className="small muted">{health.total ? "Nothing is missing. Your library is in good shape." : app?.track_count ? "Scan your library once (Library → Songs) to see what is missing." : "Your library is empty. Drop some music to start."}</p>
           )}
         </div>
         <div>
@@ -461,7 +461,7 @@ export function Dashboard({ nav }: { nav: Nav }) {
                 <div className="check ok"><CheckCircle2 size={14} /></div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontWeight: 600 }} className="ellipsis">{h.operation}</div>
-                  <div className="small muted">{h.count.toLocaleString()} change(s) · {h.timestamp}</div>
+                  <div className="small muted">{many(h.count, "change")} · {h.timestamp}</div>
                 </div>
               </div>
             ))}
@@ -531,7 +531,7 @@ function FirstSteps({ nav }: { nav: Nav }) {
         </li>
         <li>
           <div style={{ flex: 1 }}>
-            <strong>Add a Gemini key</strong> <span className="muted">(optional). It finds more genres and years. YouTube works without one.</span>{" "}
+            <strong>Add a Google key</strong> <span className="muted">(optional). Finds more genres and years. YouTube works without one.</span>{" "}
             {app.keys.GEMINI_API_KEY.set ? <span className="badge green">Done</span> : <button className="btn sm" onClick={() => nav("settings/online")}>Add key</button>}
           </div>
         </li>
@@ -567,7 +567,7 @@ export function HistoryPage() {
       <PageHead
         icon={<HistoryIcon size={22} />}
         title="History & trash"
-        sub="Every change CrateMate makes is recorded so it can be reversed, newest first. Undo any one of them: what you did since stays. Removed files wait in the trash until you empty it."
+        sub="Every change is listed here. Undo any one of them; what you did since stays."
       />
       <div className="cols">
         <div className="card">
@@ -592,7 +592,7 @@ export function HistoryPage() {
                     <th>Operation</th>
                     <th>When</th>
                     <th style={{ textAlign: "right" }}>Changes</th>
-                    <th />
+                    <th><span className="sr-only">Undo</span></th>
                   </tr>
                 </thead>
                 <tbody data-testid="history-rows">
@@ -601,7 +601,7 @@ export function HistoryPage() {
                       <td>
                         <span style={{ fontWeight: 600 }}>{h.operation}</span> {i === 0 && <span className="badge accent">Latest</span>}
                         <StageUndo step={h} />
-                        {!!h.failed && <div className="small" style={{ color: "var(--amber)" }}>{h.failed} change(s) couldn't be undone. Close programs that use the files, then try again.</div>}
+                        {!!h.failed && <div className="small" style={{ color: "var(--amber)" }}>{many(h.failed, "change")} not undone. Close programs that use the files, then try again.</div>}
                         {!h.failed && left[h.id] > 0 && <div className="small muted" data-testid="history-left">{left[h.id]} of {h.count} can't be put back: the files aren't there now.</div>}
                       </td>
                       <td className="muted">{h.timestamp}</td>
@@ -629,7 +629,7 @@ export function HistoryPage() {
           <div className="card-title">
             <Trash2 size={16} /> CrateMate trash
           </div>
-          <div className="card-sub">Duplicates, cleaned-up downloads and converted FLACs are moved here — on the same drive, so it's instant.</div>
+          <div className="card-sub">Duplicates, cleaned-up downloads and converted FLACs end up here.</div>
           <div className="grid grid-2" style={{ marginBottom: 16 }}>
             <Stat label="Files" value={app?.trash.files ?? "…"} />
             <Stat label="Size" value={app ? formatBytes(app.trash.bytes) : "…"} tone="amber" />
@@ -655,7 +655,7 @@ export function HistoryPage() {
 // ── settings ────────────────────────────────────────────────────────────────
 
 const KEYS: { name: KeyName; label: string; help: string; url: string }[] = [
-  { name: "GEMINI_API_KEY", label: "Gemini API key", help: "Genres, moods and years, and the Assistant. Only text is sent: names and tags, never sound.", url: "https://aistudio.google.com/apikey" },
+  { name: "GEMINI_API_KEY", label: "Google key", help: "Google calls it a Gemini API key. It's free, and stays on this PC.", url: "https://aistudio.google.com/apikey" },
 ];
 
 function KeyRow({ k, state }: { k: (typeof KEYS)[number]; state?: { set: boolean; masked: string; builtin?: boolean } }) {
@@ -702,7 +702,7 @@ function KeyRow({ k, state }: { k: (typeof KEYS)[number]; state?: { set: boolean
             className="input mono"
             type="password"
             autoComplete="off"
-            placeholder={state?.builtin ? "Optional — paste your own to use it instead" : state?.set ? "Paste a new value to replace it" : "Paste key here"}
+            placeholder={state?.builtin ? "Optional: paste your own to use it instead" : state?.set ? "Paste a new value to replace it" : "Paste key here"}
             value={value}
             aria-label={k.label}
             onChange={(e) => setValue(e.target.value)}
@@ -755,7 +755,7 @@ export function SettingsPage({ tab }: { tab: string }) {
             <FolderOpen size={15} /> Open in Explorer
           </button>
           <span className="spacer" />
-          {app && <span className="small muted">{app.track_count.toLocaleString()} tracks</span>}
+          {app && <span className="small muted">{app.track_count.toLocaleString()} songs</span>}
         </div>
       </div>
 
@@ -791,9 +791,9 @@ export function SettingsPage({ tab }: { tab: string }) {
         <>
           <div className="card">
             <div className="card-title">
-              <KeyRound size={16} /> Gemini
+              <KeyRound size={16} /> Looking up tags
             </div>
-            <div className="card-sub">YouTube is asked first and needs no key. Gemini and Google Search need this one; it is stored only on this PC.</div>
+            <div className="card-sub">Song names and tags are sent to Google to look them up. Your music never leaves this PC. YouTube is checked first and needs no key.</div>
             {KEYS.map((k) => (
               <KeyRow key={k.name} k={k} state={app?.keys[k.name]} />
             ))}
@@ -807,7 +807,7 @@ export function SettingsPage({ tab }: { tab: string }) {
         <div className="card" style={{ marginTop: 0 }}>
           <div className="card-title">CrateMate</div>
           <div className="small muted" style={{ marginBottom: 12 }}>
-            CrateMate {app?.version ?? ""} · desktop edition
+            CrateMate {app?.version ?? ""}
           </div>
           {updatesSupported && <UpdatesPanel />}
           <div className="row wrap">
@@ -819,13 +819,19 @@ export function SettingsPage({ tab }: { tab: string }) {
             </button>
           </div>
         </div>
+        <div className="card" style={{ marginTop: 0 }} data-testid="privacy">
+          <div className="card-title">What leaves this PC</div>
+          <div className="small muted">
+            Song names and tags are sent to YouTube and Google (Gemini and Google Search) to look them up. Your music never leaves this PC. Cues, sections and loudness are worked out here.
+          </div>
+        </div>
         <div className="card" style={{ marginTop: 0 }}>
           <div className="card-title">Audio tools</div>
           <div className="checklist-item">
             <div className={`check ${app?.ffmpeg ? "ok" : "todo"}`}>{app?.ffmpeg ? <Check size={14} /> : "!"}</div>
             <div style={{ flex: 1 }}>
               <div style={{ fontWeight: 600 }}>FFmpeg</div>
-              <div className="small muted">{app?.ffmpeg ? "Ready — FLAC conversion and quality analysis are available." : app?.ffmpeg_hint}</div>
+              <div className="small muted">{app?.ffmpeg ? "Ready." : app?.ffmpeg_hint}</div>
             </div>
           </div>
         </div>
@@ -836,9 +842,9 @@ export function SettingsPage({ tab }: { tab: string }) {
 }
 
 const SEARCH_MODES: [SearchSettings["mode"], string, string][] = [
-  ["ultra_fast", "Rarely", "Ultra-Fast: searches only for songs Gemini hardly knows. Quickest, and spends the fewest searches."],
-  ["balanced", "Sometimes", "Balanced: searches when Gemini isn't quite sure. Right for most libraries."],
-  ["strict", "Often", "Strict: searches unless Gemini is almost certain. Slower, best for rare and regional music."],
+  ["ultra_fast", "Rarely", "Quickest. Only searches for songs it knows next to nothing about."],
+  ["balanced", "Sometimes", "Searches when it isn't quite sure. Right for most libraries."],
+  ["strict", "Often", "Slower, and best for rare and regional music."],
 ];
 
 /** When a Google search is worth its time. */
@@ -849,10 +855,10 @@ function SearchCard() {
   return (
     <div className="card" data-testid="search-mode">
       <div className="card-title">
-        <Search size={16} /> How often to search Google
+        <Search size={16} /> How hard should CrateMate look?
       </div>
-      <div className="card-sub">Gemini tags 30 songs at once from what it knows. A song is searched on Google when Gemini is less sure than this, doesn't know the year, or disagrees with YouTube about it.</div>
-      <div className="segmented" role="radiogroup" aria-label="How often to search Google">
+      <div className="card-sub">When the first answer isn't sure enough, the song is searched on Google.</div>
+      <div className="segmented" role="radiogroup" aria-label="How hard should CrateMate look?">
         {SEARCH_MODES.map(([mode, label]) => (
           <button key={mode} role="radio" aria-checked={s.mode === mode} className={s.mode === mode ? "on" : ""} disabled={s.locked} onClick={async () => (await ask("set_search", { mode })) && refresh()} data-testid={`search-${mode}`}>
             {label} ({s.modes[mode].toFixed(2)})

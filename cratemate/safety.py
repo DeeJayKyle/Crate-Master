@@ -307,7 +307,8 @@ def gig_backup(folder: str | Path = "") -> Path:
         _swap_in(tmp, dest)
     finally:
         tmp.unlink(missing_ok=True)
-    print(f"  Gig Snapshot: {crates} crate(s) of {len(dirs)} drive(s) → {dest}")
+    from .core import _many
+    print(f"  Gig Snapshot: {_many(crates, 'crate')} of {_many(len(dirs), 'drive')} → {dest}")
     _report("gig_backup", file=str(dest), crates=crates, drives=len(dirs), size=dest.stat().st_size)
     return dest
 

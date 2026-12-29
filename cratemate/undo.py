@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from .core import (
+    _many,
     CONFIG_DIR, C_BOLD, C_DIM, C_GREEN, C_RED, C_RESET, C_YELLOW, TRASH_DIRNAME, _confirm,
     _end_progress, _is_within, _report, _safe_rename, _same_name, _start_progress, get_library_dir,
     load_config, save_config,
@@ -109,7 +110,7 @@ def empty_trash(library_dir: Path, dry_run: bool = False, older_than: int = 0) -
             shutil.rmtree(r, ignore_errors=True)
         print(f"  {C_DIM}Trash is empty.{C_RESET}")
         return
-    print(f"\n  {total_files} file(s), {_fmt_size(total_bytes)} in the trash.")
+    print(f"\n  {_many(total_files, 'file')}, {_fmt_size(total_bytes)} in the trash.")
     _report("trash_plan", files=total_files, bytes=total_bytes,
             roots=[str(r) for r in roots], older_than=older_than)
     if dry_run:
@@ -161,7 +162,7 @@ def _forget_undo_into(roots: list[Path]) -> None:
         _write_history(kept)
     if len(kept) != len(history):
         _write_history(kept)
-        print(f"  {C_DIM}{len(history) - len(kept)} undo step(s) that needed those "
+        print(f"  {C_DIM}{_many(len(history) - len(kept), 'undo step')} that needed those "
               f"files were removed from the undo history.{C_RESET}")
 
 
@@ -522,7 +523,7 @@ def _only_copies(actions) -> int:
 
 def _say_only_copies(n: int) -> None:
     if n:
-        print(f"  {C_YELLOW}The original of {n} song(s) is gone. Their library copies go to the "
+        print(f"  {C_YELLOW}{_many(n, 'original')} gone. The library copies go to the "
               f"CrateMate trash instead of being deleted.{C_RESET}")
 
 
@@ -606,7 +607,7 @@ def undo_last_operation(keep_stages: int = 0, yes: bool = False, step: str = "",
                           for e in reversed(history[-4:-1]))
         print(f"  {C_DIM}Older undoable operations: {older}"
               f"{' ...' if len(history) > 4 else ''}{C_RESET}")
-    print(f"  {len(actions)} action(s) to reverse:\n")
+    print(f"  {_many(len(actions), 'action')} to reverse:\n")
 
     for a in list(reversed(actions))[:10]:
         print(f"    {C_DIM}{_describe_action(a)}{C_RESET}")
@@ -660,13 +661,13 @@ def undo_last_operation(keep_stages: int = 0, yes: bool = False, step: str = "",
     if entry.get("operation") == "Fixed by itself":
         from .caretaker import leave_alone
         leave_alone(done)
-    print(f"\n  {C_GREEN}Undone {undone} action(s){C_RESET}" +
-          (f", {C_RED}{errors} error(s){C_RESET}. What couldn't be undone stays in the history, to try again"
+    print(f"\n  {C_GREEN}Undone {_many(undone, 'action')}{C_RESET}" +
+          (f", {C_RED}{_many(errors, 'error')}{C_RESET}. What couldn't be undone stays in the history, to try again"
            if errors else ""))
     _report("undo_done", undone=undone, failed=errors)
     remaining = len(history) - (not keep and not stuck)
     if remaining:
-        print(f"  {C_DIM}{remaining} earlier operation(s) can still be undone.{C_RESET}")
+        print(f"  {C_DIM}{_many(remaining, 'earlier operation')} can still be undone.{C_RESET}")
 
 
 def _link() -> None:

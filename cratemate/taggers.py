@@ -11,6 +11,7 @@ from pathlib import Path
 
 
 from .core import (
+    _many,
     requests,
     CONFIG_DIR, C_DIM, C_RED, C_RESET, C_YELLOW, GEMINI_API_KEY,
     GEMINI_BATCH_SIZE, GEMINI_FALLBACK, GEMINI_MODEL, GEMINI_MODEL_CHOSEN, _DEDUP_FEAT, _DEDUP_MIX, _DEDUP_NORM,
@@ -688,7 +689,7 @@ def check_gemini_key(key: str) -> bool:
     """Whether Google accepts this key. False: it couldn't be asked. Raises ValueError when it
     says no. Nothing but the key is sent, and no quota is used."""
     if re.search(r"\s", key) or len(key) < 20:
-        raise ValueError("That doesn't look like a Gemini key. Copy all of it, without spaces.")
+        raise ValueError("That doesn't look like a Google key. Copy all of it, without spaces.")
     if os.environ.get("CRATEMATE_OFFLINE"):
         return False
     try:
@@ -712,23 +713,23 @@ def _report_gemini_error(e: "requests.exceptions.HTTPError") -> bool:
             detail = resp.json().get("error", {}).get("message", "")
         except Exception:
             pass
-    print(f"    {C_RED}Gemini API error {status}{C_RESET}" + (f": {detail}" if detail else ""))
+    print(f"    {C_RED}Google answered with an error ({status}){C_RESET}" + (f": {detail}" if detail else ""))
     if status == 404:
         print(f"    {C_YELLOW}The model '{gemini_model()}' wasn't found. Set GEMINI_MODEL in "
               f"{CONFIG_DIR / '.env'} to a current model (see "
               f"https://ai.google.dev/gemini-api/docs/models){C_RESET}")
         return True
     if status in (400, 401, 403) and ("key" in detail.lower() or status != 400):
-        print(f"    {C_YELLOW}Check your Gemini API key in Settings (s).{C_RESET}")
+        print(f"    {C_YELLOW}Check your Google key in Settings (s).{C_RESET}")
         return True
     return False
 
 
 def gemini_fix_names(filenames):
-    """Send a batch of filenames to Gemini for AI-powered name parsing.
+    """Send a batch of filenames to Gemini to sort out the names.
     Returns a dict mapping filename -> (artist, title, mix) for successful parses."""
     if not GEMINI_API_KEY:
-        print("  Gemini API key not set — skipping AI name fixing")
+        print("  No Google key: names are not looked up")
         return {}
 
     results = {}
@@ -737,7 +738,7 @@ def gemini_fix_names(filenames):
         batch = filenames[i:i + GEMINI_BATCH_SIZE]
         batch_stems = [Path(f).stem for f in batch]
 
-        print(f"  Gemini: processing batch {i // GEMINI_BATCH_SIZE + 1} "
+        print(f"  Names: batch {i // GEMINI_BATCH_SIZE + 1} "
               f"({len(batch)} files)...")
 
         try:
@@ -751,7 +752,7 @@ def gemini_fix_names(filenames):
             parsed = json.loads(text)
 
             if not isinstance(parsed, list) or len(parsed) != len(batch):
-                print(f"    Gemini returned {len(parsed) if isinstance(parsed, list) else 'invalid'} "
+                print(f"    Google returned {len(parsed) if isinstance(parsed, list) else 'invalid'} "
                       f"results for {len(batch)} files — skipping batch")
                 continue
 
@@ -771,9 +772,9 @@ def gemini_fix_names(filenames):
             if _report_gemini_error(e):
                 break  # same error for every batch — don't repeat it
         except (json.JSONDecodeError, KeyError, IndexError) as e:
-            print(f"    Gemini response parsing error: {e}")
+            print(f"    Google's answer couldn't be read: {e}")
         except Exception as e:
-            print(f"    Gemini request failed: {e}")
+            print(f"    Google couldn't be asked: {e}")
 
     return results
 
@@ -783,14 +784,14 @@ def gemini_fix_names(filenames):
 
 def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
                   organize: bool = False) -> None:
-    """Classify library tracks by genre using Gemini AI and update tags.
+    """Classify library tracks by genre with Gemini and update tags.
 
     If organize=True, also moves files into genre subfolders under library_dir.
     """
     library_dir = Path(library_dir)
 
     if not GEMINI_API_KEY:
-        print(f"  {C_RED}Gemini API key not set — configure in Settings (s){C_RESET}")
+        print(f"  {C_RED}This needs a Google key. Add it in Settings (s){C_RESET}")
         return
 
     files = _music_files(library_dir)
@@ -805,7 +806,7 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
         tracks.append((artist, title, mix))
 
     total = len(files)
-    print(f"\n  AI genre tagging: {total} tracks\n")
+    print(f"\n  Tagging genres: {_many(total, 'song')}\n")
     genres: list[str | None] = []
     who = {str(f): t for f, t in zip(files, tracks)}
     progress = _start_progress(total, "Finding genres")
@@ -828,7 +829,7 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
         print(f"\n  {C_RED}No genre was found — nothing changed.{C_RESET}")
         return
     if failed:
-        print(f"\n  {C_YELLOW}{failed} track(s) could not be classified and will be left as-is.{C_RESET}")
+        print(f"\n  {C_YELLOW}No genre found for {_many(failed, 'song')}: left as they are.{C_RESET}")
 
     # Genre breakdown
     genre_counts: dict[str, int] = {}
@@ -847,7 +848,7 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
     # Write genre tags. Undo is saved even if the run is cancelled midway;
     # tag changes come first so undo (newest-first) moves files back before
     # restoring their genres at the original paths.
-    tag_undo: list[dict] = UndoLog("AI genre tagging")
+    tag_undo: list[dict] = UndoLog("Genre tagging")
     try:
         if dry_run:
             print(f"\n  {C_DIM}DRY RUN — no files will be modified{C_RESET}")
@@ -872,7 +873,7 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
                     print(f"    {C_RED}Error tagging {filepath.name}: {e}{C_RESET}")
                 write_progress.update(i)
             _end_progress(write_progress)
-            print(f"  Updated {tagged} file(s)")
+            print(f"  Updated {_many(tagged, 'file')}")
 
         # Organize into genre subfolders
         if not organize:
@@ -926,19 +927,19 @@ def ai_genre_tag(library_dir: str | Path, dry_run: bool = False,
         _end_progress(organize_progress)
 
         if dry_run:
-            print(f"\n  Would move {moved} file(s) into genre folders")
+            print(f"\n  Would move {_many(moved, 'file')} into genre folders")
         else:
-            print(f"  Moved {moved} file(s), skipped {skipped}")
+            print(f"  Moved {_many(moved, 'file')}, skipped {skipped}")
     finally:
         if not dry_run:
-            _save_undo("AI genre tagging + organize" if organize else "AI genre tagging",
+            _save_undo("Genre tagging + organize" if organize else "Genre tagging",
                        tag_undo)
 
 
 def _gemini_json(prompt, schema: dict | None = None, timeout: int = 60):
     """Ask Gemini for JSON. ``prompt`` is text or a list of request parts."""
     if not GEMINI_API_KEY:
-        raise ValueError("This needs a Gemini API key. Add it in Settings.")
+        raise ValueError("This needs a Google key. Add it in Settings.")
     config: dict = {"responseMimeType": "application/json", "temperature": 0.1}
     if schema:
         config["responseSchema"] = schema
@@ -948,19 +949,19 @@ def _gemini_json(prompt, schema: dict | None = None, timeout: int = 60):
         try:
             r = gemini_post(parts, config, timeout)
         except requests.RequestException as e:
-            raise ValueError(f"Gemini can't be reached ({e.__class__.__name__}).") from None
+            raise ValueError(f"Google can't be reached ({e.__class__.__name__}).") from None
         if r.status_code != 429 and r.status_code < 500:
             break
     try:
         r.raise_for_status()
     except requests.HTTPError as e:
         _report_gemini_error(e)
-        raise ValueError("Gemini's limit is reached. Try again later." if r.status_code == 429
-                         else f"Gemini answered with an error ({r.status_code}).") from None
+        raise ValueError("Google's limit is reached. Try again later." if r.status_code == 429
+                         else f"Google answered with an error ({r.status_code}).") from None
     try:
         return json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
     except (ValueError, KeyError, IndexError, TypeError):
-        raise ValueError("Gemini's answer couldn't be read.") from None
+        raise ValueError("Google's answer couldn't be read.") from None
 
 
 # ── MOOD ────────────────────────────────────────────────────────────────────
@@ -969,7 +970,7 @@ def detect_moods(paths: list[str] | None = None, again: bool = False, limit: int
     """Have Gemini name the mood of each track, from its artist and title: no sound is
     sent. Moods are kept in the library list only."""
     if not GEMINI_API_KEY:
-        raise ValueError("This needs a Gemini API key. Add it in Settings.")
+        raise ValueError("This needs a Google key. Add it in Settings.")
     if paths:
         tracks = [str(p) for p in paths]
     else:
@@ -999,7 +1000,7 @@ def detect_moods(paths: list[str] | None = None, again: bool = False, limit: int
         ahead.close()
         _end_progress(progress)
         save_catalog_cache()
-    print(f"  Found the mood of {done} track(s)")
+    print(f"  Found the mood of {_many(done, 'song')}")
     return done
 
 

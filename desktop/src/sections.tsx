@@ -93,14 +93,14 @@ export function SectionJumps({ track, player, disabled, jump }: { track: Track; 
     );
   return (
     <div className="row wrap jumps" role="group" aria-label="Jump to a section" data-testid="jumps">
-      {point("Mix-In", track.mix_in, "Start this track here: its main part lands 16 bars later")}
+      {point("Mix-In", track.mix_in, "Start this song here: its main part lands 16 bars later")}
       {[...kinds].map(([label, list]) => (
         <button key={label} className="jump" style={{ "--c": list[0].color } as React.CSSProperties} disabled={disabled} onClick={() => go(list)} title={list.length > 1 ? `Play ${label}. Click again for the next of ${list.length}` : `Play ${label}`} data-testid="jump">
           {label}
           {list.length > 1 && <small>×{list.length}</small>}
         </button>
       ))}
-      {point("Mix-Out", track.mix_out, "Start the next track here")}
+      {point("Mix-Out", track.mix_out, "Start the next song here")}
     </div>
   );
 }

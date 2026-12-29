@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.8.0 — New look
+
+- **Covers in your song list**, bigger waveforms and an amber look with far fewer boxes.
+- **Shorter, plainer words** on every page. A song is a song everywhere.
+- **“Ask your library”** is the new name of the Assistant.
+- **One clear line on what leaves your PC** (Settings → Online services and About): song names and tags, never your music.
+- The Gemini key is called **Google key**. Yours keeps working.
+
 ## v3.7.1 — Quicker sound checks
 
 - **Sound quality** measures several songs at once and remembers each result, so a second run only looks at new songs. The verdicts are the same.
