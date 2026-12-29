@@ -754,6 +754,7 @@ button.stat:hover {
   color: var(--on-accent);
 }
 .btn.primary:hover:not(:disabled) {
+  background: var(--accent-btn);
   filter: brightness(1.08);
 }
 .btn.danger {
@@ -2250,6 +2251,57 @@ svg.twist {
 }
 .next-list b {
   color: var(--green);
+}
+.next-list .close b {
+  color: var(--muted);
+}
+
+/* the set builder */
+.set-list {
+  max-height: min(46vh, 520px);
+  margin: 10px 0 14px;
+  padding: 0;
+  overflow-y: auto;
+  border-block: 1px solid var(--border);
+  list-style: none;
+}
+.set-row {
+  display: grid;
+  grid-template-columns: 26px 32px minmax(0, 1.3fr) minmax(0, 1fr) 84px 40px auto;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 4px;
+  border-bottom: 1px solid var(--border);
+  cursor: grab;
+}
+.set-row:last-child {
+  border-bottom: 0;
+}
+.set-why {
+  color: var(--text-2);
+}
+.set-row.rough .set-why {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+/* the Serato test and the report */
+.set-row .badge {
+  justify-self: start;
+}
+.dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+.input.report-text {
+  width: 100%;
+  height: min(48vh, 420px);
+  padding: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
 }
 
 /* the window's own buttons while it fills the screen */

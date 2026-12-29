@@ -44,6 +44,16 @@ export interface Track {
 }
 export type Filters = Record<string, string | number | string[] | undefined>;
 
+const VERSION_WORDS = /\b(clean|dirty|explicit|intro|outro|extended|radio|edit|mix|version|instrumental|inst|a ?cap+el+a|quick ?hit|short|live)\b|[\s\-,/&+]/gi;
+/** The title without what its badges say already: "Boda Boda (Clean)" → "Boda Boda". Who made
+ * a remix or an edit stays. */
+export function shortTitle(t: { title?: string; name?: string; versions?: string[] }): string {
+  const full = t.title || t.name || "";
+  if (!t.versions?.length) return full;
+  const short = full.replace(/\s*(?:\(([^()]*)\)|\[([^[\]]*)\])/g, (all, a, b) => ((a ?? b).replace(VERSION_WORDS, "") ? all : "")).trim();
+  return short || full;
+}
+
 /** Data from the engine, read again whenever `deps` or the library changes. */
 export function useEngine<T>(method: string, params: Record<string, unknown> | null, deps: unknown[] = []) {
   const rev = useStore((s) => s.rev);
@@ -193,10 +203,11 @@ export function TrackTable(props: {
                   <Cover path={t.path} has={!!t.has_art} />
                   {t.color && <span className="track-color" style={{ background: t.color }} title="Serato colour" />}
                   <span className="ellipsis">
-                    <strong>{t.title || t.name}</strong>
+                    <strong title={t.title || t.name}>{shortTitle(t)}</strong>
                   </span>
                 </div>
                 <div className="track-tags">
+                  {t.versions?.map((v) => <span className="badge" key={v}>{v}</span>)}
                   {t.exists === false && <span className="badge red">File missing</span>}
                   {t.error && (
                     <span className="badge red" title={t.error}>
@@ -558,7 +569,7 @@ export function TrackList(props: {
               <span role="cell" className="vt-title" title={t.path}>
                 <Cover path={t.path} has={!!t.has_art} />
                 {t.color && <span className="track-color" style={{ background: t.color }} title="Serato colour" />}
-                <strong className="ellipsis">{t.title || t.name}</strong>
+                <strong className="ellipsis">{shortTitle(t)}</strong>
                 {t.versions?.map((v) => <span className="badge" key={v} data-testid="version">{v}</span>)}
                 {t.exists === false && <span className="badge red">File missing</span>}
                 {t.error && (

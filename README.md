@@ -241,7 +241,9 @@ While the app is open, folders such as Downloads are checked every 20 seconds, a
 </p>
 
 - **Mood:** each track gets one of five DJ moods. It is looked up with the genre and written to the file; for songs nobody knows, it comes from the energy, key, drums and vocals.
-- **Compatible next tracks**, under the track view, lists what mixes well after the current song, and why: key, tempo, energy, genre, and how this song's outro goes over the other's intro, without two voices at once.
+- **Build a set** (in Crate Studio): choose a crate, a length and how the energy should go. You get an order that mixes in key and tempo, change it by dragging, and save it as a Serato crate.
+- **Compatible next tracks**, under the track view, lists what mixes well after the current song, and why: key, tempo, energy, genre, and how this song's outro goes over the other's intro, without two voices at once. When nothing fits, it shows the closest songs and what is off.
+- **Test with Serato** (on the djay Pro link page): makes a copy of one song with three cues, to see whether Serato shows them. **Report a problem** (Settings → About & updates) writes a report you read before you share it.
 - **Sound-alikes** compares tracks by sound, key, tempo and energy on your own PC.
 - **Ask your library** (Google Gemini writes the answers) finds songs and suggests crates, searches and tools. It can't change anything itself.
 

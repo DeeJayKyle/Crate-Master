@@ -53,6 +53,8 @@ test("quick search opens a track and a page", async ({ page }) => {
   await page.getByTestId("palette-input").fill("smart");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { name: "Crate Studio" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "New smart crate" })).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.getByTestId("quick-search").click();
   await page.getByTestId("palette-input").fill("skrillex");
   await page.getByTestId("palette-list").getByText("Skrillex Remix").click();

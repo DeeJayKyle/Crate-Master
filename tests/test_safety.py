@@ -235,7 +235,7 @@ def test_next_tracks(world):
     assert got and all(t["path"] != p and t["why"] and 0 < t["score"] <= 100 for t in got)
     assert got[0]["title"] == "Free Mind" and got[0]["why"] == ["-2.2% tempo", "key one down", "energy -1"]
     assert "key one up" in next(t for t in got if t["title"] == "Kiwani")["why"]
-    assert "Original Nuttah" not in {t["title"] for t in got}
+    assert "Original Nuttah" not in {t["title"] for t in got if not t["close"]}
     assert [t["score"] for t in got] == sorted((t["score"] for t in got), reverse=True)
     with pytest.raises(ValueError):
         cm.next_tracks("nowhere.mp3")

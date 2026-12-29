@@ -646,15 +646,38 @@ def _blend(me: dict, t: dict, speed: float) -> tuple[float, str]:
     return (min(room, 16) / 2, f"{me['outro']}-bar outro into {t['intro']}-bar intro") if room >= 8 else (0.0, "")
 
 
+def tempo_step(a: float | None, b: float | None) -> dict | None:
+    """From one tempo to another, at half or double count when that is nearer:
+    {"ratio": 0.02, "speed": 1, "text": "+2.0% tempo"}. None when one isn't known."""
+    if not a or not b:
+        return None
+    ratio, speed = min(((b * k / a - 1, k) for k in (1, 2, 0.5)), key=lambda x: abs(x[0]))
+    text = "same tempo" if abs(ratio) < 0.005 else f"{ratio * 100:+.1f}% tempo"
+    return {"ratio": ratio, "speed": speed, "text": ("half/double tempo, " if speed != 1 else "") + text}
+
+
+_KEY_STEPS = {(0, True): (40, "same key"), (1, True): (36, "key one up"), (11, True): (34, "key one down"),
+              (0, False): (33, "major/minor swap"), (2, True): (24, "energy boost, two keys up"),
+              (7, True): (22, "energy boost, a semitone up")}
+
+
+def key_step(a: str | None, b: str | None) -> dict | None:
+    """From one Camelot key to another: {"points", "text", "far"}; no points when they clash."""
+    if not a or not b:
+        return None
+    points, text = _KEY_STEPS.get(((int(b[:-1]) - int(a[:-1])) % 12, a[-1] == b[-1]), (0, f"keys clash, {a} to {b}"))
+    return {"points": points, "text": text, "far": _camelot_distance(a, b)}
+
+
 def next_tracks(path: str, limit: int = 12) -> list[dict]:
     """What mixes well after a track, best first: key by the Camelot wheel, energy the
     same or a step up, a tempo the pitch fader reaches (half and double count), and
     then genre, mood, sound and how this song's outro goes over the other's intro.
-    Every track says why."""
+    Every track says why. When fewer than three fit, the nearest others follow, marked "close"."""
     me = library_query({"paths": [path]}, limit=1)["tracks"]
     if not me:
-        raise ValueError("This track isn't in the library list yet. Scan the library first.")
-    me, out = me[0], []
+        raise ValueError("This song isn't in the library list yet. Scan the library first.")
+    me, out, close = me[0], [], []
     near = {}
     try:
         near = {t["path"]: t["score"] for t in similar_tracks(path, limit=200)["tracks"]}
@@ -664,26 +687,17 @@ def next_tracks(path: str, limit: int = 12) -> list[dict]:
     for t in library_query({}, limit=100000)["tracks"]:
         if _path_key(t["path"]) == _path_key(path) or f"{t['artist']}|{t['title']}".lower() == name:
             continue
-        score, why, speed = 0.0, [], 1
-        if me["bpm"] and t["bpm"]:
-            ratio, speed = min(((t["bpm"] * k / me["bpm"] - 1, k) for k in (1, 2, 0.5)), key=lambda x: abs(x[0]))
-            half = speed != 1
-            if abs(ratio) > 0.08:
-                continue
-            score += 30 * (1 - abs(ratio) / 0.08) - 8 * half
-            why.append(("half/double tempo, " if half else "") + ("same tempo" if abs(ratio) < 0.005 else f"{ratio * 100:+.1f}% tempo"))
-        if me["camelot"] and t["camelot"]:
-            step = (int(t["camelot"][:-1]) - int(me["camelot"][:-1])) % 12
-            same = t["camelot"][-1] == me["camelot"][-1]
-            points, text = {(0, True): (40, "same key"), (1, True): (36, "key one up"), (11, True): (34, "key one down"),
-                            (0, False): (33, "major/minor swap"), (2, True): (24, "energy boost, two keys up"),
-                            (7, True): (22, "energy boost, a semitone up")}.get((step, same), (0, ""))
-            if not points:
-                continue
-            score += points
-            why.append(text)
-        if not why:
+        tempo, key = tempo_step(me["bpm"], t["bpm"]), key_step(me["camelot"], t["camelot"])
+        if not tempo and not key:
             continue
+        fits = not (tempo and abs(tempo["ratio"]) > 0.08 or key and not key["points"])
+        score, why = 0.0, []
+        if tempo:
+            score += 30 * (1 - abs(tempo["ratio"]) / 0.08) - 8 * (tempo["speed"] != 1)
+            why.append(tempo["text"])
+        if key:
+            score += key["points"] or 12 - 6 * key["far"]
+            why.append(key["text"])
         if me["energy"] and t["energy"]:
             up = t["energy"] - me["energy"]
             score += {0: 15, 1: 18, 2: 12, -1: 10}.get(up, 0)
@@ -698,11 +712,23 @@ def next_tracks(path: str, limit: int = 12) -> list[dict]:
         if near.get(t["path"], 0) >= 60:
             score += (near[t["path"]] - 50) / 5
             why.append("sounds alike")
-        points, text = _blend(me, t, speed)
+        if not fits:
+            if tempo and abs(tempo["ratio"]) > 0.08:  # said the way it is dialled in
+                by = t["bpm"] * tempo["speed"] - me["bpm"]
+                why[0] = f"{abs(by):.0f} BPM {'faster' if by > 0 else 'slower'}"
+            close.append((score, t, why))
+            continue
+        points, text = _blend(me, t, tempo["speed"] if tempo else 1)
         score += points
         if text:
             why.insert(0, text)
-        out.append({**{k: t[k] for k in ("path", "artist", "title", "genre", "country", "bpm", "camelot", "energy", "mood",
-                                         "intro", "duration", "rating")}, "score": max(1, round(min(100, score))), "why": why, "raw": score})
-    out.sort(key=lambda t: (-t.pop("raw"), t["artist"].lower()))
-    return out[:limit]
+        out.append((score, t, why))
+    fields = ("path", "artist", "title", "genre", "country", "bpm", "camelot", "energy", "mood", "intro", "duration", "rating", "versions")
+
+    def best(found: list, n: int, top: int, is_close: bool) -> list[dict]:
+        found.sort(key=lambda x: (-x[0], x[1]["artist"].lower()))
+        return [{**{k: t[k] for k in fields}, "score": max(1, round(min(top, score))), "why": why, "close": is_close}
+                for score, t, why in found[:n]]
+    good = best(out, limit, 100, False)
+    # Never above a song that does fit.
+    return good + (best(close, min(6, limit - len(good)), min([39, *(t["score"] for t in good)]), True) if len(good) < 3 else [])

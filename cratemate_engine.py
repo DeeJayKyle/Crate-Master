@@ -576,6 +576,26 @@ class Engine:
         """What Serato will find in this file."""
         return cm.check_cues(p.get("path") or "")
 
+    def m_build_set(self, p):
+        """{"crate"} or {"paths"}, "minutes", "shape", "per_song" → songs in order, nothing written."""
+        return cm.build_set(p.get("crate") or "", p.get("paths"), p.get("minutes") or 60, p.get("shape") or "rise",
+                            p.get("per_song") or 0)
+
+    def m_set_links(self, p):
+        return cm.set_links(p.get("paths") or [], p.get("per_song") or 0)
+
+    def m_serato_test(self, p):
+        return cm.serato_test(p.get("path") or "")
+
+    def m_serato_test_report(self, p):
+        return cm.serato_test_report(p.get("file") or "", p.get("seen") or "", str(p.get("version") or ""))
+
+    def m_problem_report(self, p):
+        return {"text": cm.problem_report(str(p.get("said") or ""))}
+
+    def m_save_report(self, p):
+        return {"path": str(cm.save_report(p.get("text") or ""))}
+
     def m_check_crate(self, p):
         return cm.check_crate(p.get("file") or "")
 
@@ -900,6 +920,7 @@ class Engine:
             status, error = "error", str(e) or e.__class__.__name__
             if not isinstance(e, ValueError):
                 traceback.print_exc(file=sys.stderr)
+                cm.note_error(info["title"], traceback.format_exc())
             print(f"Error: {error}")
         finally:
             if cm.core._active_progress is not None:
@@ -950,6 +971,8 @@ class Engine:
                 self.ch.send({"id": rid, "result": fn(req.get("params") or {})})
             except Exception as e:  # noqa: BLE001
                 self.ch.send({"id": rid, "error": str(e) or e.__class__.__name__})
+                if not isinstance(e, ValueError):
+                    cm.note_error(str(req.get("method")), traceback.format_exc())
             finally:
                 with self._inflight_lock:
                     self.inflight -= 1

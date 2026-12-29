@@ -1,5 +1,15 @@
 # Changelog
 
+## v3.9.0 — Ready for the gig
+
+- **Build a set** (Crate Studio): choose a crate, a length and how the energy should go. You get an order that mixes in key and tempo, change it by dragging, and save it as a Serato crate.
+- **What to play next** always has an answer: when nothing fits, it shows the closest songs and what is off, such as “12 BPM faster, same key”.
+- **Test with Serato** (djay Pro link): makes a copy of one song with three cues, and tells you what it means when Serato doesn't show them.
+- **Report a problem** (Settings → About & updates): a report you read and change first. Nothing is sent by itself.
+- **Shorter titles:** “Boda Boda (Clean)” with a Clean badge is now just “Boda Boda” in the lists. Your files and tags stay as they are.
+- **SA Amapiano** is from South Africa. CrateMate no longer asks.
+- Covers are remembered between starts, and amber buttons stay readable when you point at them.
+
 ## v3.8.0 — New look
 
 - **Covers in your song list**, bigger waveforms and an amber look with far fewer boxes.
